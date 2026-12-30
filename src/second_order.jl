@@ -788,13 +788,19 @@ struct PerturbedRecombination{I1,I2}
 end
 
 """
-    perturbed_recombination(c, rec, p; x_start = 0.995, z_end = 20)
+    perturbed_recombination(c, rec, p; x_start = 0.995)
 
 Solve the STZ system — eq. (38) for δ_e with the escape-probability
 perturbation δ_H of eq. (40), and eq. (51) for δT_M — for the solved mode `p`,
 as a post-processing ODE over the stored first-order solution. The rates are those
 of the hydrogen model `rec` was computed with. Before x_e falls to `x_start` the gas
 is taken to be in Saha equilibrium at the perturbed density and temperature.
+
+Reionization is a given function of time in the background, which does not say how it varies from
+place to place. Here every gas element reionizes at the same proper time since the Big Bang. This
+is exact for modes beyond the horizon, where regions differ only by their age, and has no free
+parameter; inside the horizon it means a nearly uniform ionized fraction, without the bubbles of a
+patchy reionization.
 """
 function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
     p::PerturbationSolution; kws...)
@@ -807,27 +813,30 @@ function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
         φ, ψ, φ̇ = metric(u, x)
         (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=u[3], θ_b=u[4], δ_γ=u[L.iγ], ψ, φ̇)
     end
-    _perturbed_recombination(c, rec, p.k, inputs; kws...)
+    _perturbed_recombination(c, rec, p.k, inputs; x_early=first(p.sol.t), x_late=last(p.sol.t), kws...)
 end
 
-"The same for any first-order solution, given as `inputs(x) -> (; a, ℋ_, δ_b, θ_b, δ_γ, ψ, φ̇)`."
+"The same for any first-order solution, given as `inputs(x) -> (; a, ℋ_, δ_b, θ_b, δ_γ, ψ, φ̇)` for
+`x_early` ≤ x ≤ `x_late`, starting in the radiation era."
 function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, inputs;
-    x_start=0.995, z_end=20.0)
+    x_early, x_late=0.0, x_start=0.995)
     rec.dm === nothing || throw(ArgumentError(
         "second order does not include dark matter-baryon scattering"))
     _has_injection(rec.injection) && throw(ArgumentError(
         "second order does not include exotic energy injection"))
+    # the ionization that recombination alone leaves; reionization is added at the end
+    residual(z) = rec.x_rec_interp(log(1 + z))
     # hydrogen starts to recombine here; helium is done
     lo, hi = 1000.0, 2500.0
     for _ in 1:60
         mid = (lo + hi) / 2
-        x_e(rec, mid) < x_start ? (lo = mid) : (hi = mid)
+        residual(mid) < x_start ? (lo = mid) : (hi = mid)
     end
     z_start = lo
     # background thermal state at redshift z
     function thermal(z)
         nH = n_H_of_z(c, z)
-        xe = x_e(rec, z)
+        xe = residual(z)
         (; nH, n_e=xe * nH, T_M=T_matter(rec, z), T_R=c.Tcmb * (1 + z),
             Hz=H_SI(c, z))
     end
@@ -841,15 +850,15 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
     function rhs!(du, y, _, x)
         a = exp(x)
         z = 1 / a - 1
-        δ_e, δTM = y
+        δ_e, δTM = y[1], y[2]
         In = inputs(x)
         th = thermal(z)
         n_n = th.nH * (1 + fHe_)              # H + He nuclei
         n_t0 = n_n + th.n_e
         # STZ eq. 37: Q⁰ = dn_e/dt + 3H n_e = n_H dx_e/dt, from the background history itself.
         # Differentiating x_e and not n_e leaves nothing when the ionization is frozen.
-        dz = 2e-3 * (1 + z)
-        Q0 = -(1 + z) * th.Hz * th.nH * (x_e(rec, z + dz) - x_e(rec, z - dz)) / 2dz
+        dz = min(2e-3 * (1 + z), z)
+        Q0 = dz > 0 ? -(1 + z) * th.Hz * th.nH * (residual(z + dz) - residual(z - dz)) / 2dz : 0.0
 
         # δ̇_b from continuity; δ_H per STZ eq. 40
         δ̇_b = -In.θ_b + 3 * In.φ̇                     # conformal-time derivative
@@ -895,10 +904,11 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
 
         du[1] = dδe_dη / In.ℋ_
         du[2] = dTM_dη / In.ℋ_
+        du[3] = In.a * In.ψ / In.ℋ_                    # ∫aΨdη, the perturbation of the proper time
         nothing
     end
 
-    x0, x1 = -log(1 + z_start), -log(1 + z_end)
+    x0, x1 = -log(1 + z_start), min(x_late, 0.0)
     # δ_e = δ_b + δln x_e^Saha, the logarithmic derivatives from the Saha equation itself
     function saha(x)
         In, nH, T = inputs(x), n_H_of_z(c, exp(-x) - 1), c.Tcmb * exp(-x)
@@ -907,10 +917,27 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
         In.δ_b * (1 + d(s -> _saha_xe_of(nH * s, T, fHe_))) +
         In.δ_γ / 4 * d(s -> _saha_xe_of(nH, T * s, fHe_))
     end
-    y0 = [saha(x0), inputs(x0).δ_γ / 4 * T_matter(rec, z_start)]
+    # Ψ is constant and a ∝ η before `x_early`
+    clock(x) = (In = inputs(x); In.a * In.ψ / In.ℋ_)
+    age = clock(x_early) / 2 + quadgk(clock, x_early, x0; rtol=1e-6)[1]
+    y0 = [saha(x0), inputs(x0).δ_γ / 4 * T_matter(rec, z_start), age]
     sol = solve(ODEProblem(rhs!, y0, (x0, x1)), Rodas5P(autodiff=false); dt=1e-5,
         reltol=1e-8, abstol=1e-10)
-    PerturbedRecombination(k, x -> x < x0 ? saha(x) : sol(min(x, x1))[1],
+    # x_e = x_reio(x_rec, η): the residual fraction and the clock are both perturbed
+    reio = rec.reionization
+    function electrons(x)
+        u, δ_b = sol(x), inputs(x).δ_b
+        reio.enabled || return u[1]
+        z, a = exp(-x) - 1, exp(x)
+        x_rec = residual(z)
+        full(z, x_rec) = reionization_x_e(reio, c, z, x_rec)
+        δx = full(z, x_rec * (1 + ε)) - full(z, x_rec * (1 - ε))
+        # at fixed x_rec; dz/dη = -ℋ/a
+        dz = 1e-4 * (1 + z)
+        rise = -(full(z + dz, x_rec) - full(z - dz, x_rec)) / 2dz * inputs(x).ℋ_ / a
+        δ_b + (δx / 2ε * (u[1] - δ_b) + rise * u[3] / a) / full(z, x_rec)
+    end
+    PerturbedRecombination(k, x -> x < x0 ? saha(x) : electrons(min(x, x1)),
         x -> x < x0 ? inputs(x).δ_γ / 4 * T_matter(rec, exp(-x) - 1) : sol(min(x, x1))[2])
 end
 

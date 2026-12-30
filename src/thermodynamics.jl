@@ -389,6 +389,8 @@ struct RecombinationSolution{C,I1,I2,I3,I4,I5,S}
     dm::S              # dark-matter temperature and scattering model, or nothing
     injection::Injection
     atom::@NamedTuple{hydrogen::Symbol, fudge_H::Float64, gaussian_H::Bool}   # hydrogen model
+    x_rec_interp::I1   # log(1+z) -> the x_e that recombination alone would leave
+    reionization::Reionization
 end
 
 "RECFAST 1.5 double-Gaussian correction to the Lyman-α escape rate."
@@ -733,7 +735,7 @@ function recombination(c::Cosmology;
     end
     RecombinationSolution(c, table(xes), table(tms), table(τs), table(τds), table(τrs),
         float(z_end), float(z_start), dm, injection,
-        (; hydrogen, fudge_H=float(fudge_H), gaussian_H=Bool(gaussian_H)))
+        (; hydrogen, fudge_H=float(fudge_H), gaussian_H=Bool(gaussian_H)), table(xes_rec), reionization)
 end
 
 """

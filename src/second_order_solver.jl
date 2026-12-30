@@ -412,7 +412,7 @@ function _so_electron_density(L::HelicityLayout, Y, k, bg, t::SecondOrderTimes)
         v = ntuple(c -> sum(w[p] * V[c, p, j] for p in 1:4), 5)
         (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=v[1], θ_b=v[2], δ_γ=v[3], ψ=v[4], φ̇=v[5])
     end
-    pr = _perturbed_recombination(bg.cosmo, bg.rec, k, inputs)
+    pr = _perturbed_recombination(bg.cosmo, bg.rec, k, inputs; x_early=t.x[1])
     # helium recombines before the photons that are seen today last scatter
     [t.a[i, j] * 3500 < 1 ? Y[L.b0, i, j] : pr.δ_e(t.xs[i, j]) for i in 1:3, j in 1:nt]
 end

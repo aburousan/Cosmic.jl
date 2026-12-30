@@ -104,8 +104,10 @@ limit is used.
 Flat space, adiabatic initial conditions, photons, baryons, cold dark matter, massless neutrinos
 and a cosmological constant; anything else is refused. The bispectrum uses the scalar (``m=0``)
 modes and temperature only: `second_order_evolution` evolves vectors and tensors (`m = 1, 2`), but
-they are not projected. The pressure of the baryons is neglected at second order. The electron
-perturbation is not modelled during reionization, so use `no_reionization` for precise work.
+they are not projected. The pressure of the baryons is neglected at second order. During
+reionization every gas element is taken to be ionized at the same proper time, which is exact beyond the
+horizon and leaves out the bubbles of a patchy reionization. The photons scattered then carry high
+multipoles, which the sources cut off at `lmax_los`, so use `no_reionization` for precise bispectra.
 
 ## API
 

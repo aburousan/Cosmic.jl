@@ -453,6 +453,27 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test maximum(abs, second_order_evolution(flat, rec, 0.05, 0.04, 0.03).constraint) < 2e-5
         @test size(second_order_evolution(flat, rec, 0.05, 0.04, 0.03; m=1).I, 1) == 15
 
+        # Electrons through recombination and reionization. Beyond the horizon regions differ by their
+        # age alone, so δ_e/δ_b = 1 - (d ln x_e/d ln a)/3; ionized gas has δ_e = δ_b.
+        ionized = recombination(flat)
+        bg = Cosmic.BackgroundCache(flat, ionized)
+        t = Cosmic.SecondOrderTimes(bg; growth=1.02)
+        layout = Cosmic.HelicityLayout(0, 14, 14, 17)
+        for k in (2e-5, 0.05)
+            Y = Cosmic._so_first_mode(layout, k, bg, t)
+            δe = Cosmic._so_electron_density(layout, Y, k, bg, t)
+            for z in (1100, 100, 15, 9, 7.6, 7, 5, 3.5, 1, 0)
+                j = argmin(abs.(1 ./ t.a[3, :] .- 1 .- z))
+                x, q = t.xs[3, j], δe[3, j] / Y[layout.b0, 3, j]
+                if k < 1e-4 && z > 0
+                    lnx(x) = log(x_e(ionized, exp(-x) - 1))
+                    @test q ≈ 1 - (lnx(x + 1e-3) - lnx(x - 1e-3)) / 6e-3 atol = 2e-2
+                elseif z <= 5
+                    @test q ≈ 1 atol = 5e-3
+                end
+            end
+        end
+
         @test multipole_nodes(6) == 2:6
         ns = multipole_nodes(500)
         @test first(ns) == 2 && last(ns) == 500 && issorted(ns; lt=<=)
