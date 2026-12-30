@@ -36,9 +36,20 @@ parameterization ``\langle\sigma v\rangle/m_{\rm DM}`` with the injected power
 and decay (`Γ_dec`, `f_dec`) into the pre-reionization gas. The extra
 ionization and heating widen the visibility function and raise the residual
 ``x_e`` at ``z \sim 100``–600, which is precisely how the CMB constrains these
-processes. The trace nuclear energy release computed by the BBN network can
+processes. The same energy also distorts the CMB spectrum: `distortion_amplitudes` and
+`thermalization_distortions` include the injection that `r` was computed with. The trace nuclear energy release computed by the BBN network can
 also be propagated (`trace_nuclear_history`, `nuclear_deposition_rate`),
 closing the loop between nucleosynthesis and recombination physics.
+
+## Dark matter that scatters on baryons
+
+`recombination(c; scattering = DarkMatterScattering(m = 1.0, σ0 = 1e-25, n = 0))` evolves the
+temperatures of dark matter and gas together (`T_dark_matter`), and the perturbations feel
+the drag between the two fluids. The mass is in GeV, the cross section σ₀vⁿ in cm². P(k)
+agrees with CLASS 3.4.5 to 0.1% where the suppression is mild. For a particle of 1 MeV the
+temperatures of the two codes differ by 7% at ``z = 5000``; a separate integration of the
+temperature equation gives the value found here. Scattering on helium is not included, and
+second-order perturbations refuse a model with scattering.
 
 ## Reference
 

@@ -123,25 +123,6 @@ function _lensing_kernel(c::Cosmology, bg::BackgroundCache, rec::RecombinationSo
     linear_interpolation(ηs, W; extrapolation_bc=0.0)
 end
 
-"""
-    Θφ_ℓ_of_k(S, iℓ, B, η0)
-
-Lensing-potential transfer:  Δ^φ_ℓ(k) = ∫ dη S_L(η) j_ℓ(k(η₀-η)), with the
-source S_L = -W(χ)·(φ+ψ) built in `source_function`.
-"""
-function Θφ_ℓ_of_k(S::SourceFunction, iℓ::Int, B::BesselTable, η0)
-    isempty(S.S_L) && return 0.0
-    acc = 0.0
-    η, SL = S.η, S.S_L
-    @inbounds for i in 1:(length(η)-1)
-        dη = η[i+1] - η[i]
-        f1 = SL[i] * B(iℓ, S.k * (η0 - η[i]))
-        f2 = SL[i+1] * B(iℓ, S.k * (η0 - η[i+1]))
-        acc += 0.5 * (f1 + f2) * dη
-    end
-    acc
-end
-
 # --- Wigner d-functions -------------------------------------------------------
 
 """
@@ -416,10 +397,8 @@ default 500 across the whole range; lensed BB is a pure off-diagonal EE→BB
 transfer that draws power from a broad band of ℓ', so its top ~`dl_buffer/2`
 multipoles are under-converged -- with buffer 500, BB is trustworthy to about
 ℓ = lmax − 300 and falls ~20% low at ℓ = lmax itself. Ask for BB out to some ℓ
-by giving `lmax` a few hundred above it, or raise `dl_buffer`. Reaching φφ (and
-thus lensed BB) to high ℓ also needs a large `kmax` in the sweep: the lensing
-kernel maps ℓ to k ≈ ℓ/χ over a range of χ down to small values, so C_ℓ^φφ at
-ℓ = 2000 wants `kmax ≈ 0.7`, not the `2.2·lmax/η₀` that suffices for TT.
+by giving `lmax` a few hundred above it, or raise `dl_buffer`. C_ℓ^φφ is computed from the
+linear matter spectrum.
 """
 function lensed_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     lmax=2000, dl_buffer=500, kernel::Symbol=:lastscatter, nmu=0, kwargs...)

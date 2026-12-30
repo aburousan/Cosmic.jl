@@ -126,9 +126,12 @@ function silk_heating_rate(c::Cosmology, rec::RecombinationSolution, z;
     𝒟 = 1 / (Hz * κ̇) * (16 / 15 + R^2 / (1 + R)) / (6 * (1 + R))   # Mpc²
     kD = damping_scale(c, rec, a)
 
-    ρν = _Ω_or_zero(c, MasslessNeutrinos) / a^4
-    ργ = Ω_γ(c) / a^4
-    f_ν = ρν / (ρν + ργ)
+    # f_ν counts every free-streaming relativistic species. A 0.06 eV neutrino is
+    # radiation throughout the distortion eras, so leaving out the massive slots
+    # (as an earlier version did) lowers f_ν from 0.409 to 0.315 in the default
+    # cosmology and overstates the heating by 4%. ρ_radiation takes the 3P share of
+    # each massive species; CLASS defines the same number as 1 - ρ_γ/ρ_r.
+    f_ν = 1 - (Ω_γ(c) / a^4) / ρ_radiation(c, a)
     A = 1 / (1 + 4 * f_ν / 15)
 
     # Integrate in u = k/k_D, not k. The envelope e^{-2u²} sits at u ~ 1 whatever
@@ -188,13 +191,31 @@ function adiabatic_cooling_rate(c::Cosmology, rec::RecombinationSolution, z)
 end
 
 """
-    heating_rate(c, rec, z; silk = true, cooling = true, nuclear = true)
+    injection_heating_rate(c, rec, z)
 
-Total fractional heating rate (dQ/dz)/ρ_γ, summing the guaranteed sources.
+Fractional heating (dQ/dz)/ρ_γ from the [`Injection`](@ref) that `rec` was computed with.
+While the gas is ionized all the deposited energy ends in the photons; later only the part
+that heats the gas, (1 + 2x_e)/3, is counted.
+"""
+function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z)
+    inj = rec.injection
+    _has_injection(inj) || return 0.0
+    # the barrier keeps the compiler from unrolling nested adaptive integrals, which takes minutes
+    t = inj.Γ_dec > 0 ? Base.inferencebarrier(age)(c, z)::Float64 * Constants.Gyr_SI : 0.0
+    χ = (1 + 2 * min(x_e(rec, z), 1.0)) / 3
+    ργ = Constants.a_rad_SI * (c.Tcmb * (1 + z))^4
+    χ * injection_rate(inj, c, z, t) / (ργ * H_SI(c, z) * (1 + z))
+end
+
+"""
+    heating_rate(c, rec, z; silk = true, cooling = true, nuclear = true, injection = true)
+
+Total fractional heating rate (dQ/dz)/ρ_γ: the guaranteed sources and the energy injection
+of `rec`.
 """
 function heating_rate(c::Cosmology, rec::RecombinationSolution, z;
-    silk=true, cooling=true, nuclear=true, nuclear_history=nothing)
-    q = 0.0
+    silk=true, cooling=true, nuclear=true, injection=true, nuclear_history=nothing)
+    q = injection ? injection_heating_rate(c, rec, z) : 0.0
     silk && (q += silk_heating_rate(c, rec, z))
     cooling && (q += adiabatic_cooling_rate(c, rec, z))
     nuclear && (q += nuclear_heating_rate(c, rec, z; history=nuclear_history))
@@ -204,7 +225,7 @@ end
 # --- Distortion amplitudes --------------------------------------------------
 
 """
-    distortion_amplitudes(c, rec; silk = true, cooling = true, nuclear = true)
+    distortion_amplitudes(c, rec; silk = true, cooling = true, nuclear = true, injection = true)
 
 Compute all spectral-distortion amplitudes at once by convolving the heating
 history with the exact branching ratios:
@@ -213,27 +234,26 @@ history with the exact branching ratios:
 
 Returns a NamedTuple `(g, y, μ, residual)` where `residual` is the vector of PCA
 residual amplitudes μ_k. The integral runs over the redshift range of the
-branching-ratio table (z ≈ 10³–5×10⁶), which brackets the μ and y eras.
+branching-ratio table (z ≈ 10³–5×10⁶), which brackets the μ and y eras. The ratios are
+linear between the rows of the table, so each interval gets its own Gauss rule of `order`
+points, shared by all the components.
 """
 function distortion_amplitudes(c::Cosmology, rec::RecombinationSolution;
-    silk=true, cooling=true, nuclear=true, rtol=1e-5)
+    silk=true, cooling=true, nuclear=true, injection=true, order=3)
     br = _branching()
-    lo, hi = log(br.zmin + 1), log(br.zmax + 1)
     nh = nuclear ? trace_nuclear_history(c, rec) : nothing
-
-    # ∫ J_X(z) rate(z) dz, integrated in ln(1+z) with the (1+z) Jacobian.
-    conv(J) = quadgk(lo, hi; rtol) do lz
-        z = exp(lz) - 1
-        J(lz) * heating_rate(c, rec, z; silk, cooling, nuclear,
-            nuclear_history=nh) * (z + 1)
-    end[1]
-
-    (
-        g=conv(br.J_T),
-        y=conv(br.J_y),
-        μ=conv(br.J_mu),
-        residual=[conv(Ek) for Ek in br.E],
-    )
+    l = log.(br.z .+ 1)
+    x, w = gauss(order)
+    lz = [(l[i] + l[i+1] + (l[i+1] - l[i]) * t) / 2 for i in 1:length(l)-1 for t in x]
+    wz = [(l[i+1] - l[i]) / 2 * t for i in 1:length(l)-1 for t in w]
+    q = similar(lz)
+    Threads.@threads for i in eachindex(lz)
+        z = exp(lz[i]) - 1
+        q[i] = wz[i] * (z + 1) * heating_rate(c, rec, z; silk, cooling, nuclear, injection,
+            nuclear_history=nh)
+    end
+    conv(J) = sum(J(lz[i]) * q[i] for i in eachindex(lz))
+    (g=conv(br.J_T), y=conv(br.J_y), μ=conv(br.J_mu), residual=[conv(Ek) for Ek in br.E])
 end
 
 "μ chemical-potential distortion. Planck-cosmology ΛCDM ≈ 2e-8; FIRAS |μ| < 9e-5."

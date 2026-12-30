@@ -89,6 +89,7 @@ function trace_nuclear_history(c::Cosmology, rec::RecombinationSolution;
     b === nothing && return nothing
 
     lock(_TRACE_HISTORY_LOCK) do
+        length(_TRACE_HISTORY_CACHE) > 32 && empty!(_TRACE_HISTORY_CACHE)
         get!(_TRACE_HISTORY_CACHE, rec) do
             Hs(z) = H_SI(c, z)
 

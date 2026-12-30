@@ -1,3 +1,4 @@
+import KernelAbstractions
 using Cosmic
 using Test
 using QuadGK: quadgk
@@ -58,6 +59,15 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test age(c) ≈ 13.787 rtol = 1e-3          # Planck: 13.787 ± 0.020 Gyr
         @test z_equality(c) ≈ 3387 rtol = 5e-3     # Planck: 3387 ± 21
         @test conformal_time_today(c) ≈ 14160 rtol = 5e-3
+
+        # CLASS defines the radiation-like share of a massive species as 3P
+        # and the matter-like share as ρ-3P. For one 1 eV neutrino this gives
+        # the live CLASS 3.3 background equality value below; assigning all of
+        # ρν to radiation instead misses equality by about eight percent.
+        c1eV = cosmology(m_ν=[1.0, 0.0, 0.0], Yp=0.24568)
+        @test z_equality(c1eV) ≈ 3581.126945 rtol = 5e-6
+        @test Ω_m(c1eV) > Ω_b(c1eV) + Ω_c(c1eV)
+        @test Ω_r(c1eV) < Ω_γ(c1eV) + Ω_ν(c1eV)
 
         # Etherington distance-duality: D_L = (1+z)² D_A. Holds identically.
         z = 1.5
@@ -193,9 +203,17 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         p = solve_perturbations(c, bg, 1e-4)
 
         # Superhorizon potential in radiation domination, from the ℛ = 1
-        # normalisation. This pins the initial conditions.
-        @test Φ(p, 1e-5) ≈ φ_pred rtol = 1e-3
-        @test Ψ(p, 1e-5) ≈ ψ_pred rtol = 5e-3
+        # normalisation. Tested a decade after the start (a = 1e-8), so the solver has
+        # to hold it rather than hand back its own initial condition.
+        @test Φ(p, 1e-7) ≈ φ_pred rtol = 1e-4
+        @test Ψ(p, 1e-7) ≈ ψ_pred rtol = 1e-4
+        # By a = 1e-5 matter is already 3% of the density and the potential has started
+        # its drop towards 9/10. With y = a/a_eq the exact superhorizon solution without
+        # anisotropic stress is Φ/Φ(0) = (16√(1+y) + 9y³ + 2y² - 8y - 16)/(10y³).
+        y_eq = 1e-5 * Ω_m(c) / Ω_r(c)
+        drop = (16sqrt(1 + big(y_eq)) + 9y_eq^3 + 2y_eq^2 - 8y_eq - 16) / (10 * big(y_eq)^3)
+        # (Neutrino stress steepens the drop slightly, hence the tolerance.)
+        @test Φ(p, 1e-5) / φ_pred ≈ Float64(drop) rtol = 5e-4
 
         # THE canonical check on a Boltzmann hierarchy: a superhorizon potential
         # drops by exactly 9/10 across matter-radiation equality. It is sensitive
@@ -496,15 +514,12 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         camb_TT = Dict(50 => 1423.4, 100 => 2704.1, 220 => 5765.1,
             400 => 1740.4, 1000 => 1033.8)   # D_ℓ, μK²
 
-        # nk must resolve the 2π/η₀ ≈ 4.4e-4 oscillation of Θ_ℓ(k). At nk = 2500
-        # the amplitudes are good to ~10% but the peak still sits a little low;
-        # full convergence onto CAMB needs nk ≈ 5000, which is too slow for CI.
-        s = cmb_spectra(c, r; lmax=1100, nk=2500, ℓs=ℓs)
+        s = cmb_spectra(c, r; lmax=1100, ℓs=ℓs)
         D = D_ℓ(s, :TT)
 
         for (i, ℓ) in enumerate(ℓs)
             haskey(camb_TT, ℓ) || continue
-            @test D[i] ≈ camb_TT[ℓ] rtol = 0.12
+            @test D[i] ≈ camb_TT[ℓ] rtol = 3e-3
         end
 
         # The first acoustic peak. Its position is fixed by θ_*, which the
@@ -534,8 +549,8 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         # interpolation error, and at 600 solve points it must sit well below
         # the physics tolerances above.
         ℓ_fast = [50, 220, 400]
-        s_fast = cmb_spectra(c, r; lmax=500, nk=2000, ℓs=ℓ_fast, nk_solve=600)
-        s_full = cmb_spectra(c, r; lmax=500, nk=2000, ℓs=ℓ_fast)
+        s_fast = cmb_spectra(c, r; lmax=500, nk=2000, ℓs=ℓ_fast)
+        s_full = cmb_spectra(c, r; lmax=500, nk=2000, ℓs=ℓ_fast, nk_solve=nothing)
         for w in (:TT, :EE)
             @test all(abs.(D_ℓ(s_fast, w) ./ D_ℓ(s_full, w) .- 1) .< 5e-3)
         end
@@ -581,18 +596,15 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test out.TE[3:251] == TE0[3:251]
         @test all(out.BB .== 0)
 
-        # End-to-end at low resolution. The φφ amplitude is the strongest
+        # End-to-end. The φφ amplitude is the strongest
         # physics gate here. Converged, CLASS 3.3.4 gives [ℓ(ℓ+1)]²C_ℓ^φφ/2π =
-        # 1.353e-7 at ℓ = 50 for this cosmology; at this CI resolution the
-        # small kmax cuts the high-k (small-χ) tail of the lensing kernel and
-        # the value lands ~2% below, at 1.328e-7. The converged comparison
-        # (0.4% of CLASS to ℓ = 400) was run against CLASS directly.
+        # 1.353e-7 at ℓ = 50 for this cosmology.
         c = cosmology(m_ν=Float64[])
         r = recombination(c; hydrogen=:hyrec)
-        res = lensed_cmb_spectra(c, r; lmax=250, dl_buffer=150, nk=900, nη=3000)
+        res = lensed_cmb_spectra(c, r; lmax=250, dl_buffer=150)
         u = res.unlensed
         i50 = findfirst(==(50), u.ℓ)
-        @test (50 * 51)^2 * u.φφ[i50] / (2π) ≈ 1.328e-7 rtol = 0.03
+        @test (50 * 51)^2 * u.φφ[i50] / (2π) ≈ 1.353e-7 rtol = 5e-3
         @test u.Tφ[i50] > 0                       # ISW × lensing correlation
         @test all(res.lensed.BB .>= 0)            # lensing B-modes are a power transfer
         i100 = findfirst(==(100), res.lensed.ℓ)
@@ -708,6 +720,257 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test ΔN ≈ (8 / 7) * (11 / 4)^(4 / 3) * (1e-6 / c.h^2) * log(10) / Cosmic.Ω_γ(c) rtol = 1e-6
     end
 
+    @testset "Standard Model g_*(T) and the horizon" begin
+        # below 10 MeV: the decoupling solve of PRyMordial (its thermodynamics module)
+        for (T, g) in ((0.05, 3.40556), (0.1, 4.32579), (0.2, 7.34970), (0.3, 8.92935),
+            (0.5, 10.04674), (1.0, 10.58395), (3.0, 10.72715), (5.0, 10.73394))
+            @test g_star_ρ(T) ≈ g rtol = 3e-4
+        end
+        # g_s follows from the expansion; it must also be the entropy of what is there
+        for T in (0.05, 0.3, 1.0, 5.0)
+            Te, Tμ = Cosmic.nu_temperatures(T)
+            s = (Cosmic._ρ_plasma(T) + Cosmic._P_plasma(T)) / T + 7π^2 / 90 * (Te^3 + 2Tμ^3)
+            @test g_star_s(T) ≈ 45 / (2π^2) * s / T^3 rtol = 5e-5
+        end
+        @test g_star_ρ(1e-6) ≈ 2 * (1 + 7 / 8 * (4 / 11)^(4 / 3) * N_eff_sm()) rtol = 1e-5
+        for T in (10.0, 20.0), g in (g_star_ρ, g_star_s)        # the join to the table
+            @test g(T * (1 + 1e-6)) ≈ g(T * (1 - 1e-6)) rtol = 1e-6
+        end
+        # Saikawa & Shirai (2018): late-time limits, their table, continuity at 120 MeV
+        @test g_star_ρ(1e-6) ≈ 3.383 rtol = 1e-3
+        @test g_star_s(1e-6) ≈ 3.931 rtol = 1e-3
+        @test g_star_ρ(1e8) ≈ 104.38719 rtol = 5e-3          # their table at 10⁵ GeV
+        @test g_star_ρ(119.999) ≈ g_star_ρ(120.0) rtol = 1e-3
+        @test g_star_s(119.999) ≈ g_star_s(120.0) rtol = 1e-3
+        c = cosmology(Yp=0.24568)
+        T = horizon_temperature(c, 1e6)
+        # H² = ρ/(3 M_pl²) from the plasma itself, against the k it was solved for
+        Mpl_MeV = 2.435323e21
+        H_MeV = sqrt(π^2 / 90 * g_star_ρ(T)) * T^2 / Mpl_MeV
+        per_Mpc = Cosmic.Constants.Mpc_SI / 1.973269804e-13
+        @test Cosmic._a_of_T(c, T) * H_MeV * per_Mpc ≈ 1e6 rtol = 1e-3
+        # Radiation of massive neutrinos counts, and g_* dilutes early modes by 0.39
+        late = Cosmic.Ω_γ(c) * 3.383 / 2 * c.h^2
+        @test Cosmic._gw_dilution(c, 1e12, nothing) / late ≈ 0.39 rtol = 0.02
+        @test Cosmic._gw_dilution(c, 1e12, k -> 1.0) ≈ late rtol = 1e-3
+    end
+
+    @testset "halos and kinetic decoupling" begin
+        c = cosmology(Yp=0.24568)
+        for model in (:press_schechter, :sheth_tormen)      # all mass sits in halos
+            @test Cosmic.quadgk(x -> Cosmic._multiplicity(exp(x), model), -60, 4)[1] ≈ 1 rtol = 1e-6
+        end
+        # read off Fig. 3.8 of Facchinetti (2021): k_fs today for m = 10 GeV [1/pc]
+        @test free_streaming_k(c; m=1e4, T_kd=1e2) / 1e6 ≈ 1.0 rtol = 0.1
+        @test free_streaming_k(c; m=1e4, T_kd=1.0) / 1e6 ≈ 0.11 rtol = 0.1
+        # k_fs ∝ (m T_kd)^{1/2} up to the logarithm, exactly ∝ m^{1/2}
+        @test free_streaming_k(c; m=4e4, T_kd=1.0) ≈ 2 * free_streaming_k(c; m=1e4, T_kd=1.0)
+        P = matter_power_spectrum(c, recombination(c); kmax=5.0)
+        M8 = 4π / 3 * Cosmic._ρ_halo(c) * (8 / c.h)^3
+        @test σ_M(c, P, M8) ≈ σ8(P) rtol = 1e-5
+        slope = (log(σ_M(c, P, M8 * 1.001)) - log(σ_M(c, P, M8 / 1.001))) / (2log(1.001))
+        @test -Cosmic._σ_and_slope(P, 8 / c.h)[2] / 3 ≈ slope rtol = 1e-4
+        @test halo_mass_function(c, P, 1e14) > halo_mass_function(c, P, 1e15) > 0
+        @test_throws ArgumentError halo_mass_function(c, P, 1e3)      # P(k) does not reach
+    end
+
+    @testset "thermal relic density" begin
+        # Saikawa & Shirai, arXiv:2005.03544, data file of Fig. 2 (Majorana, Ω h² = 0.12)
+        c = cosmology(Yp=0.24, Ω_c=0.12 / 0.6766^2)
+        for (m, σv) in ((10.03, 3.90776e-26), (1009.0, 4.34273e-26), (98560.0, 2.11008e-26))
+            @test thermal_cross_section(c; m) ≈ σv rtol = 3e-3
+        end
+        @test relic_density(c; m=1e5, σv=2.1e-26) ≈ relic_density(c; m=1e5, σv=T -> 2.1e-26)
+        # p_ann = σv/m for a self-conjugate particle: 3e-26 cm³/s, 10 GeV
+        @test Injection(1e4, 3e-26).p_ann ≈ 3e-32 / 1.78266e-26 rtol = 1e-5
+    end
+
+    @testset "kinetic decoupling" begin
+        # reference: an independent velocity hierarchy (Hermite moments of the same
+        # Fokker-Planck equation), δ per unit ζ at T = 0.2 MeV for T_kd = 20 MeV
+        c = cosmology(Yp=0.24)
+        d = KineticDecoupling(c; m=1e5, T_kd=20.0)
+        kd = Cosmic._aH_radiation(c, 20.0)
+        a_end = Cosmic._a_of_T(c, 0.2)
+        for (x, δ) in ((3.0, -20.09753), (8.0, 27.29276))
+            t = Cosmic._decoupling_history(d, x * kd; nstep=60, a_end)
+            @test Cosmic._density_today(t, x * kd, true) ≈ δ rtol = 2e-3
+        end
+        @test decoupling_transfer(d, 1e5) ≈ 1 atol = 0.02
+        @test abs(decoupling_transfer(d, 1e7)) < 1e-6
+        @test Cosmic._decoupling_temperature(d) ≈ 20 rtol = 1e-8
+        @test_throws ArgumentError decoupling_transfer(d, 10.0)
+        @test_throws ArgumentError KineticDecoupling(c; m=1e5)
+    end
+
+    @testset "energy injection reaches the distortions" begin
+        c = cosmology(m_ν=Float64[])
+        only_injection = (silk=false, cooling=false, nuclear=false)
+        total(r) = Cosmic.quadgk(x -> heating_rate(c, r, exp(x) - 1; only_injection...) * exp(x),
+            log(1e3), log(5e6); rtol=1e-4)[1]
+        r = recombination(c; injection=Injection(1e4, 3e-26))
+        amp = distortion_amplitudes(c, r; only_injection...)
+        @test 4amp.g + 4amp.y + amp.μ / 1.401 ≈ total(r) rtol = 5e-3
+        # decay in the radiation era: ΔE/ρ_γ = Γ(3/2) f ρ_c/ρ_γ at t = τ
+        r = recombination(c; injection=Injection(Γ_dec=1e-10, f_dec=1e-3))
+        zτ = Cosmic.find_zero(z -> age(c, z) * Cosmic.Constants.Gyr_SI - 1e10, (1.0, 1e9))
+        @test total(r) ≈ 1e-3 * Cosmic.Ω_c(c) / Cosmic.Ω_γ(c) / (1 + zτ) * sqrt(π) / 2 rtol = 0.01
+        @test distortion_amplitudes(c, recombination(c); only_injection...).μ == 0
+    end
+
+    @testset "dark matter-baryon scattering" begin
+        # CLASS 3.4.5 (idm_b, high precision): m = 1 GeV, σ = 1e-25 cm², n = 0
+        c = cosmology(h=0.6766, m_ν=Float64[], Yp=0.246)
+        r0 = recombination(c)
+        r = recombination(c; scattering=DarkMatterScattering(m=1.0, σ0=1e-25))
+        # coupled to the plasma early on (the coupling grows as (1+z)^{3/2} over H), colder later
+        @test T_dark_matter(r, 3e7) ≈ c.Tcmb * (1 + 3e7) rtol = 0.01
+        @test T_dark_matter(r, 100.0) < T_matter(r, 100.0)
+        δ(rec, k) = Cosmic.δ_matter_comoving(solve_perturbations(c,
+                Cosmic.BackgroundCache(c, rec), k; saveat=[-0.01, 0.0]), 1.0)
+        for (k, ratio) in ((0.2, 0.910478), (0.5, 0.671751), (1.0, 0.298379))
+            @test (δ(r, k) / δ(r0, k))^2 ≈ ratio rtol = 3e-3
+        end
+        @test_throws ArgumentError DarkMatterScattering(m=1.0, σ0=1e-25, n=-5)
+    end
+
+    @testset "induced gravitational waves in the plasma" begin
+        c = cosmology(Yp=0.24)
+        ks = 3e6
+        P(q) = 0.01 / (sqrt(2π) * 0.5) * exp(-log(q / ks)^2 / 0.5)
+        # pure radiation: tabulated kernel against the analytic one of Kohri & Terada
+        R = Cosmic.RadiationHistory(sqrt(Cosmic._Ω_radiation_at(c, 2e-3)) * Cosmic._H0_Mpc(c))
+        a = sigw_spectrum(P, c; kmin=1e6, kmax=9e6, nk=3, plasma=R)
+        b = sigw_spectrum(P, c; kmin=1e6, kmax=9e6, nk=3, g_factor=k -> 1.0)
+        late = Cosmic._Ω_radiation_at(c, 2e-3) / (Cosmic.Ω_γ(c) * g_star_ρ(1e-6) / 2)
+        @test a.Ωh² ./ b.Ωh² ≈ fill(late, 3) rtol = 1e-3
+        # the QCD transition enhances scales just inside its horizon (cf. Abe, Tada & Ueda,
+        # arXiv:2010.06193): flat spectrum relative to constant w = 1/3
+        H = PlasmaHistory(c)
+        for T in (1e4, 150.0, 10.0, 0.5)
+            x = Cosmic.find_zero(l -> H.lna(l) - log(Cosmic._a_of_T(c, T)), H.lnη, Cosmic.Bisection())
+            slope = (H.lna(x + 1e-3) - H.lna(x - 1e-3)) / 2e-3
+            @test slope ≈ Cosmic._plasma(H, exp(x)).ℋ * exp(x) rtol = 1e-5
+        end
+        # a background strong enough to matter feeds the expansion, BBN and N_eff
+        s = Cosmic.SIGWSpectrum([1e5, 1e6], [1e-6, 1e-6], [1e-6, 1e-6])
+        ΔN = sigw_ΔNeff(s, c)
+        loud = cosmology(ΔN_eff=s)
+        @test Cosmic._N_eff_of(loud) - Cosmic._N_eff_of(cosmology()) ≈ ΔN rtol = 1e-3
+        @test loud.Yp ≈ cosmology(ΔN_eff=ΔN).Yp rtol = 1e-6
+        @test loud.Yp > cosmology().Yp
+        @test cosmology(τ_n=888.4).Yp > cosmology().Yp
+        # threshold parameters may depend on temperature
+        Pb(k) = 0.01 * exp(-log(k / 3e6)^2 / 0.2)
+        f(δc) = pbh_abundance(Pb, c; kmin=1e5, kmax=1e8, nk=20, δc).f_pbh
+        @test f(0.5) == f(T -> 0.5)
+        @test f(T -> 0.5 * (1 - 0.1 * exp(-log(T / 150)^2))) > f(0.5)
+    end
+
+    @testset "chain solver equals a dense solve" begin
+        for L in (Cosmic.Layout(25, 32; lmax_m=28, nq=10, nmν=1),
+            Cosmic.Layout(12, 14; lmax_m=8, nq=4, nmν=2, has_dcdm=true, has_fld=true),
+            Cosmic.Layout(12, 14; lmax_m=8, nq=4, nmν=1, has_mg=true))
+            pattern = Matrix(Cosmic._hierarchy_pattern(L))
+            A = [pattern[i, j] * sin(3i + 7j + i * j) for i in 1:L.n, j in 1:L.n]
+            for i in 1:L.n
+                A[i, i] -= 12
+            end
+            b = [cos(2.0i) for i in 1:L.n]
+            alg = Cosmic.ChainSolver(L)
+            m = length(alg.core)
+            F = Cosmic.ChainCache(zeros(L.n), zeros(L.n), zeros(m, m), zeros(m),
+                Ref(Cosmic.LU(zeros(m, m), zeros(Int, m), 0)))
+            Cosmic._factor!(F, alg, A)
+            @test Cosmic._solve!(similar(b), F, alg, A, b) ≈ A \ b rtol = 1e-12
+        end
+    end
+
+    @testset "Horndeski on a phantom-crossing background" begin
+        # The scalar's equation contains Ḣ. With w ≠ −1 that includes (1+w)ρ_DE; without
+        # it Φ+Ψ is wrong by percents here. The reference is the sub-horizon limit,
+        #   μ = [1 + (α_B+2α_M)²/(2 D c_s²)]/M²,  Σ from the matching result for Φ.
+        c = cosmology(m_ν=Float64[], Yp=0.24, w0=-0.7, wa=-0.7)
+        bg = Cosmic.BackgroundCache(c, recombination(c))
+        de = first(s for s in c.species if s isa Cosmic.AbstractDarkEnergy)
+        Ω(x) = Cosmic.ρ_over_ρc0(de, exp(x)) / Cosmic.E(c, exp(x))^2
+        dlnE(x) = (log(Cosmic.E(c, exp(x + 1e-3))) - log(Cosmic.E(c, exp(x - 1e-3)))) / 2e-3
+        cB, cM, k = 0.2, 0.1, 0.2
+        M2(x) = exp(cM * Cosmic.quadgk(Ω, -15.0, x; rtol=1e-8)[1])
+        D(x) = Ω(x) + 1.5 * (cB * Ω(x))^2
+        cs2(x) = ((2 - cB * Ω(x)) * (-dlnE(x) + cB * Ω(x) / 2 + cM * Ω(x)) +
+                  cB * (Ω(x + 1e-3) - Ω(x - 1e-3)) / 2e-3 -
+                  Cosmic._matter_enthalpy_over_H2(c, exp(x)) / M2(x)) / D(x)
+        hf = stable_basis_solve(c, HorndeskiEFT(D_kin=D, M_star2=M2, c_s2=cs2, α_B0=cB * Ω(0.0)); x_min=-1.35)
+        p = Cosmic.solve_perturbations(c, bg, k; lmax_ν=20, mg=hf)
+        H0 = Cosmic.Constants.H0_in_invMpc(c.h)
+        for z in (0.2, 0.5, 1.0)
+            x0 = -log(1 + z)
+            Σ = sum(range(x0 - 0.03, x0 + 0.03; length=61)) do x     # over the scalar's oscillation
+                a = exp(x)
+                abs(Φ(p, a) + Ψ(p, a)) * k^2 /
+                (3 * H0^2 * a^2 * ρ_matter(c, a) * abs(δ_matter_comoving(p, a)))
+            end / 61
+            αB, αM = cB * Ω(x0), cM * Ω(x0)
+            q = 2D(x0) * cs2(x0)
+            expected = (1 + (αB + 2αM)^2 / 2q + αB * (αB + 2αM) / 2q) / M2(x0)
+            @test Σ ≈ expected rtol = 4e-3
+        end
+    end
+
+    @testset "BBN expansion response" begin
+        r = bbn_density_response(T=exp.(range(log(1e-3), log(10.0); length=9)))
+        # the hats sum to one: together they rescale the whole density
+        s(q) = bbn(ρ_extra=T -> q / 50 * Cosmic._ρ_standard(T), T9_weak=120.0)
+        uniform = (s(1.05).DH - s(0.95).DH) / (log10(1.05) - log10(0.95))
+        @test sum(r.J[1, :]) ≈ uniform rtol = 0.05
+        @test bbn_χ²(bbn(ω_b=0.0224, ω_m=0.142)) > 0
+    end
+
+    @testset "low multipoles and P(k) against CAMB" begin
+        # CAMB 1.6.5, accuracy boosted, z_reio = 7.67. E modes below ℓ = 30 come from a
+        # source that oscillates quickly in k; a coarse solve grid gets them badly wrong.
+        c = cosmology(Yp=0.24568)
+        r = recombination(c; reionization=Reionization(z_reio=7.67))
+        s = cmb_spectra(c, r; lmax=600, ℓs=[5, 10, 20, 500])
+        @test D_ℓ(s, :EE) ≈ [2.29799431e-2, 3.04050034e-3, 5.05865887e-3, 8.14566405] rtol = 3e-3
+        @test D_ℓ(s, :TT) ≈ [876.777312, 818.009151, 906.064610, 2463.47560] rtol = 2e-3
+        P = matter_power_spectrum(c, r; kmax=1.2, total=true)
+        k = [0.010234114, 0.16446762, 1.0]
+        @test power.(Ref(P), k) ./ [79309.2322, 4217.45768, 86.8692526] ≈ ones(3) rtol = 1.5e-3
+
+        # The GPU projection, on the CPU backend of KernelAbstractions
+        g = cmb_spectra(c, r; lmax=600, ℓs=[5, 10, 20, 500], backend=KernelAbstractions.CPU())
+        @test g.TT ≈ s.TT rtol = 1e-11
+        @test g.EE ≈ s.EE rtol = 1e-11
+    end
+
+    @testset "tensor spectra against CAMB" begin
+        # CAMB 1.6.5, r = 0.01, n_t = −r/8, accuracy boosts 2; D_ℓ in μK²
+        c = cosmology(Yp=0.24568)
+        r = recombination(c; reionization=Reionization(z_reio=7.67))
+        t = tensor_cmb_spectra(c, r; r=0.01, lmax=100, ℓs=[8, 80])
+        D(C) = [ℓ * (ℓ + 1) / 2π * x for (ℓ, x) in zip(t.ℓ, C)]
+        @test D(t.BB) ≈ [3.4783831e-5, 6.5068593e-4] rtol = 5e-3
+        @test D(t.EE) ≈ [2.3157465e-5, 8.8068954e-4] rtol = 5e-3
+        @test D(t.TT) ≈ [3.7109855, 1.7613856] rtol = 5e-3
+    end
+
+    @testset "Planck likelihood reader" begin
+        # the data are not shipped; run this where they are unpacked
+        dir = get(ENV, "COSMIC_PLANCK_DIR", "")
+        if isdir(dir)
+            c = cosmology(h=0.6732, Ω_b=0.022383 / 0.6732^2, Ω_c=0.12011 / 0.6732^2,
+                A_s=2.1005e-9, n_s=0.96605)
+            r = recombination(c; reionization=Reionization(z_reio=7.67))
+            s = lensed_cmb_spectra(c, r; lmax=2508).lensed
+            @test planck_lite_χ²(load_planck_lite(joinpath(dir, "pl")), s) ≈ 586.8 atol = 0.5
+            low = planck_lowℓ_χ²(load_planck_lowℓ(joinpath(dir, "lowT"), joinpath(dir, "lowE")), s)
+            @test low.TT ≈ 23.25 atol = 0.1
+            @test low.EE ≈ 396.04 atol = 0.1
+        end
+    end
+
     @testset "neutrino distribution (ξ, arbitrary f₀)" begin
         Tcmb = 2.7255
         h = 0.6766
@@ -719,8 +982,30 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         ξ = 0.5
         νξ = massive_neutrino(1e-6, Tcmb, h; ξ=ξ)
         ν0 = massive_neutrino(1e-6, Tcmb, h; ξ=0.0)
+        @test Cosmic.nu_dlnf0(FermiDirac(ξ), 1e3) == -1e3
+        @test νξ.F_norm / ν0.F_norm ≈ degenerate_Neff_factor(ξ) rtol = 1e-10
         @test Cosmic.ρ_over_ρc0(νξ, 1e-3) / Cosmic.ρ_over_ρc0(ν0, 1e-3) ≈
               degenerate_Neff_factor(ξ) rtol = 1e-5
+        # m_ν vectors shorter than three mean "remaining active slots are
+        # massless", as in CLASS/CAMB; longer vectors and an explicit slot
+        # count remain fully supported without changing total N_eff.
+        for masses in ([0.06], [0.06, 0.0], [0.06, 0.0, 0.0, 0.0])
+            cslots = cosmology(m_ν=masses, Yp=0.24568)
+            @test Cosmic._N_eff_of(cslots) ≈ 3.044 rtol = 1e-9
+        end
+        cone = cosmology(m_ν=[0.06], N_ν_slots=1, Yp=0.24568)
+        @test length(get_all_species(cone, MassiveNeutrinos)) == 1
+        @test Cosmic._N_eff_of(cone) ≈ 3.044 rtol = 1e-9
+        # Different distributions require different quadrature grids.
+        cmix = cosmology(m_ν=[0.05, 0.06, 0.07], ξ_ν=[0.0, 0.3, -0.5],
+            ξ_νe=0.0, Yp=0.24568)
+        mmix = Tuple(get_all_species(cmix, MassiveNeutrinos))
+        Gmix = Cosmic._massive_ν_grids(mmix, 12)
+        @test Gmix[1].f0 != Gmix[2].f0
+        @test Gmix[2].f0 != Gmix[3].f0
+        cambiguous = cosmology(m_ν=[0.05, 0.06, 0.07],
+            ξ_ν=[0.0, 0.3, -0.5], Yp=0.24568)
+        @test_throws ArgumentError Cosmic._electron_neutrino_xi(cambiguous)
         # a tabulated Fermi–Dirac reproduces the analytic one
         fd = FermiDirac(0.0)
         tab = TabulatedNu(q -> Cosmic.nu_f0(fd, q), q -> Cosmic.nu_dlnf0(fd, q))
@@ -752,6 +1037,11 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
             Γ_dcdm=50.0, Ω_dcdm_ini=0.2607)
         d2 = Cosmic.get_species(c2, DecayingCDM)
         r2 = Cosmic.get_species(c2, DecayRadiation)
+        # The solved history extends through the BBN scale-factor range rather
+        # than clamping at a=1e-9; its parent approaches the stable a^-3 limit.
+        a_bbn = 1e-11
+        @test Cosmic.ρ_over_ρc0(d2, a_bbn) * a_bbn^3 ≈ 0.2607 rtol = 1e-5
+        @test Cosmic.ρ_over_ρc0(r2, a_bbn) > 0
         @test Cosmic.ρ_over_ρc0(d2, 1.0) < 0.14          # more than half decayed
         @test Cosmic.ρ_over_ρc0(r2, 1.0) > 0.05          # products present
         @test sum(Cosmic.ρ_over_ρc0(s, 1.0) for s in c2.species) ≈ 1 rtol = 1e-6
@@ -1010,6 +1300,23 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         r = recombination(c)
         bg = BackgroundCache(c, r)
 
+        # The massive-ν pressure, enthalpy, and pressure derivative are cached
+        # because the MG/PPF RHS uses them at every evaluation. Pin the tables
+        # to direct phase-space integrals and an independent small-step derivative.
+        mν = Tuple(get_all_species(c, MassiveNeutrinos))
+        for x in (-8.0, -4.0, -2.0, 0.0)
+            a = exp(x)
+            Pν = sum(Cosmic.P_over_ρc0(m, a) for m in mν)
+            rhoPν = sum(Cosmic.ρ_over_ρc0(m, a) +
+                        Cosmic.P_over_ρc0(m, a) for m in mν)
+            h = 1e-4
+            dPν_dx = (sum(Cosmic.P_over_ρc0(m, a * exp(h)) for m in mν) -
+                       sum(Cosmic.P_over_ρc0(m, a * exp(-h)) for m in mν)) / (2h)
+            @test bg.P_mν(x) ≈ Pν rtol = 1e-8
+            @test bg.dP_mν_dx(x) ≈ dPν_dx rtol = 2e-7
+            @test bg.rhoP_mν(x) ≈ rhoPν rtol = 1e-8
+        end
+
         # The whole coupled system -- momentum hierarchy, metric, other species --
         # must still conserve ℛ super-horizon. This is the strongest check that
         # the massive-ν moments feed back into the Einstein equations correctly.
@@ -1031,6 +1338,21 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         # Large scales are untouched -- neutrinos free-stream out of small scales
         # only, so P(k) at k ≪ k_fs must agree with CAMB tightly.
         @test power(P, 1e-3) > 0
+
+        # Unequal ξ values must use genuinely distinct phase-space grids in both
+        # scalar and tensor hierarchies. The short evolution is a regression for
+        # both the old shared-first-grid bug and the tensor species-index/curvature
+        # function name collision.
+        cmix = cosmology(m_ν=[0.05, 0.06, 0.07], ξ_ν=[0.0, 0.3, -0.5],
+            ξ_νe=0.0, Yp=0.24568)
+        rmix = recombination(cmix)
+        bgmix = BackgroundCache(cmix, rmix)
+        pmix = solve_perturbations(cmix, bgmix, 0.1;
+            nq=10, lmax_m=6, lmax_γ=10, lmax_ν=12, a_end=0.01)
+        tmix = solve_tensor_perturbations(cmix, bgmix, 0.1;
+            nq=10, lmax_m=6, lmax_γ=8, lmax_ν=10, a_end=0.01)
+        @test all(isfinite, pmix.sol(log(0.01)))
+        @test all(isfinite, tmix.sol(log(0.01)))
     end
 
     @testset "gauges" begin
@@ -1244,6 +1566,26 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test growth_rate(c, r, 0.0) ≈ Ω_m(c)^0.55 rtol = 0.1
     end
 
+    @testset "sigma integration knots" begin
+        # sigma_R integrates a piecewise-linear transfer function. Every log-k
+        # knot must be an explicit quadrature breakpoint; otherwise adaptive
+        # error estimates drift with grid density and contaminate f*sigma8.
+        c = cosmology(Yp=0.24568, m_ν=Float64[])
+        logk = collect(range(log(1e-4), log(0.7); length=13))
+        delta = [isodd(i) ? 0.7 + 0.1i : 2.0 + 0.2i for i in eachindex(logk)]
+        interp = Cosmic.linear_interpolation(logk, delta;
+            extrapolation_bc=Cosmic.Line())
+        P = MatterPowerSpectrum(c, 0.0, logk, delta, interp)
+        R = 8.0 / c.h
+        integrand(x) = begin
+            k = exp(x)
+            dimensionless_power(P, k) * top_hat_window(k * R)^2
+        end
+        reference = sqrt(sum(quadgk(integrand, logk[i], logk[i + 1]; rtol=1e-10)[1]
+                             for i in 1:(length(logk) - 1)))
+        @test σ_R(P, R; rtol=1e-8) ≈ reference rtol = 1e-9
+    end
+
     FULL_TESTS && @testset "HMcode-2020 (CAMB-validated)" begin
         # The non-linear boost P_HMcode/P_lin, validated against CAMB's own
         # mead2020 (halofit.f90) to <0.5% across 0.05 < k[h] < 10. These pins
@@ -1282,9 +1624,9 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         c = cosmology(m_ν=[0.06, 0.0, 0.0], Yp=0.24568)
         @test !isempty(get_all_species(c, MassiveNeutrinos))
         bg = Cosmic._halofit_background(c, 0.0)   # threw a FieldError before
-        # Σm_ν = 0.06 eV ⇒ Ω_ν h² = 0.06/93.14, so f_ν = Ω_ν/(Ω_m+Ω_ν) ≈ 4.5e-3
+        # Σm_ν = 0.06 eV ⇒ Ω_ν h² = 0.06/93.14, so f_ν = Ω_ν/Ω_m ≈ 4.5e-3
         Ω_ν = (0.06 / 93.14) / c.h^2
-        @test bg.fν ≈ Ω_ν / (Ω_m(c) + Ω_ν) rtol = 0.02
+        @test bg.fν ≈ Ω_ν / Ω_m(c) rtol = 0.02
         @test 0.0 < bg.fν < 0.05
         # a massless model must give exactly zero
         c0 = cosmology(m_ν=Float64[], Yp=0.24568)
@@ -1321,98 +1663,6 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         Ptl = matter_power_spectrum(cml, rml; z=0.0, kmin=1e-4, kmax=5.0, nk=60, total=true)
         @test Pcl.δm == Ptl.δm
     end
-end
-
-@testset "BBN" begin
-    # The neutrino temperature is not put in by hand: it comes from entropy
-    # conservation in the γ-e± plasma, and must reproduce (4/11)^(1/3) once the
-    # positrons are gone.
-    @test Cosmic.T_nu_over_T_gamma(10.0) ≈ 1.0 atol = 1e-4
-    @test Cosmic.T_nu_over_T_gamma(1e-3) ≈ (4 / 11)^(1 / 3) rtol = 1e-6
-
-    # The weak rates are normalised by the neutron lifetime, so as T → 0 the n→p
-    # rate must collapse onto free decay.
-    @test weak_rate(0.005, 0.005, 878.4; direction=1) ≈ 1 / 878.4 rtol = 1e-3
-    # and p→n must shut off entirely (no positrons, no neutrinos to capture)
-    @test weak_rate(0.005, 0.005, 878.4; direction=-1) < 1e-30
-
-    # Born phase-space factor: the literature value is 1.6360.
-    @test Cosmic._LAMBDA0 ≈ 1.6360 rtol = 1e-4
-
-    # The forward rates are measured cross-sections and cannot be derived -- but
-    # the *thermal averaging* that turned σ(E) into the tabulated N_A<σv> can be
-    # redone from scratch. Recompute the three deuterium-burning rates by direct
-    # Gamow integration of the published S-factor polynomials (Pisanti et al 2021,
-    # Appendix A -- the exact fits behind PArthENoPE 3.0, LUNA data included) and
-    # demand the tables reproduce them. This is the strongest check a measured
-    # rate admits: the physics layer (barrier penetration + Maxwell average) is
-    # verified, the data layer is pinned to its published source.
-    @testset "forward rates vs S-factors" begin
-        function NA_sigmav(S_MeVb, Z1Z2, μ_u, T9)
-            kT = 0.086173332621 * T9
-            bG = 0.9895339 * Z1Z2 * sqrt(μ_u)          # 2πη = bG/√E, E in MeV
-            I = quadgk(E -> S_MeVb(E) * exp(-bG / sqrt(E) - E / kT), 0.0, 40kT;
-                rtol=1e-8)[1]
-            6.02214076e23 * 1e-24 * 2.99792458e10 *
-                sqrt(8 / (π * μ_u * 931.49410242)) * kT^(-1.5) * I
-        end
-        S_dpγ(E) = (0.2121 + 5.975E + 5.463E^2 - 1.665E^3) * 1e-6
-        S_ddn(E) = 0.05225 + 0.3655E - 0.1799E^2 + 0.05832E^3 - 0.007393E^4
-        S_ddp(E) = 0.05520 + 0.2151E - 0.02555E^2
-        μ_dp = 2.01355321 * 1.00727647 / (2.01355321 + 1.00727647)
-        μ_dd = 2.01355321 / 2
-        r_dpγ = Cosmic._load_rate("d_p__He3_g")
-        r_ddn = Cosmic._load_rate("d_d__He3_n")
-        r_ddp = Cosmic._load_rate("d_d__t_p")
-        for T9 in (0.3, 0.5, 0.8, 1.0)
-            @test NA_sigmav(S_dpγ, 1.0, μ_dp, T9) ≈ r_dpγ(T9) rtol = 0.02
-            @test NA_sigmav(S_ddn, 1.0, μ_dd, T9) ≈ r_ddn(T9) rtol = 0.02
-            @test NA_sigmav(S_ddp, 1.0, μ_dd, T9) ≈ r_ddp(T9) rtol = 0.02
-        end
-    end
-
-    # Every stored reverse-rate coefficient set must agree with the one derived
-    # from masses and spins. α to 0.5% (the stored values carry 5 digits and
-    # slightly different mass tables), β exactly, γ to 0.15 (≈ 13 keV in Q).
-    for r in Cosmic._network(:full)
-        α, β, γ = Cosmic.detailed_balance(r.reactants, r.products)
-        @test isapprox(α, r.α; rtol=5e-3)
-        @test β == r.β
-        @test isapprox(γ, r.γ; atol=0.15)
-    end
-    # Charge and baryon number balance in every reaction (γ carries neither).
-    for r in Cosmic._network(:full)
-        @test sum(Cosmic.NUC_A[i] for i in r.reactants) ==
-              sum(Cosmic.NUC_A[i] for i in r.products)
-        @test sum(Cosmic.NUC_Z[i] for i in r.reactants) ==
-              sum(Cosmic.NUC_Z[i] for i in r.products)
-    end
-
-    b = bbn(ω_b=0.02242, N_eff=3.044)
-    # baryon number: conserved by construction, so this measures stiff-solver
-    # drift, which is hardware dependent (2.7e-8 observed on GitHub runners
-    # where 1e-10 is typical locally)
-    @test sum(Cosmic.NUC_A .* b.Y) ≈ 1.0 rtol = 1e-7
-    # References must match the rate compilation they test. The default chain is
-    # PRIMAT throughout, so the references are PRIMAT's: CLASS's sBBN_2025_primat.dat
-    # for Y_p (0.245683 at ω_b = 0.02242, τ_n = 878.4) and PRyMordial run on these
-    # exact inputs with the same compilation (D/H = 2.4368e-5, Li7/H = 5.551e-10).
-    @test b.Y_p ≈ 0.245683 rtol = 1.5e-3
-    @test b.DH ≈ 2.4368e-5 rtol = 0.01
-    @test b.Li7H ≈ 5.551e-10 rtol = 0.05
-    # The PArthENoPE 3.0 core fits are the post-LUNA D/H reference (Pisanti et al
-    # 2021, eq. 16: 2.51e-5 at ω_b = 0.02242, rescaled to τ_n = 878.4). The ~2.6%
-    # D/H and ~13% Li7 differences between the two compilations are genuine spread
-    # in the fitted cross-sections, and both configurations must land on their own
-    # compilation's reference.
-    bp = bbn(ω_b=0.02242, N_eff=3.044, rates=:parthenope)
-    @test bp.DH ≈ 2.509e-5 rtol = 0.01
-    # Y_p rises with N_eff (faster expansion, earlier freeze-out, more neutrons)
-    @test bbn(ω_b=0.02242, N_eff=4.044).Y_p > b.Y_p
-
-    # cosmology(Yp = :bbn) must close the loop: helium consistent with its own ω_b
-    c = cosmology(Yp=:bbn)
-    @test 0.24 < c.Yp < 0.25
 end
 
 @testset "neutrino flavour-density matrices" begin
@@ -1524,3 +1774,154 @@ end
     @test mass_Neff ≈ qke_neff(standard) atol=6e-5
 end
 
+@testset "BBN" begin
+    # First-use initialization is shared safely by threaded rate/cache builders.
+    ntasks = min(Threads.nthreads(), 8)
+    dec_tasks = [Threads.@spawn nu_temperatures(0.5) for _ in 1:ntasks]
+    dec_temps = fetch.(dec_tasks)
+    @test all(t -> t == first(dec_temps), dec_temps)
+
+    # The neutrino temperature is not put in by hand: it comes from entropy
+    # conservation in the γ-e± plasma, and must reproduce (4/11)^(1/3) once the
+    # positrons are gone.
+    @test Cosmic.T_nu_over_T_gamma(10.0) ≈ 1.0 atol = 1e-4
+    @test Cosmic.T_nu_over_T_gamma(1e-3) ≈ (4 / 11)^(1 / 3) rtol = 1e-6
+
+    # The weak rates are normalised by the neutron lifetime, so as T → 0 the n→p
+    # rate must collapse onto free decay.
+    @test weak_rate(0.005, 0.005, 878.4; direction=1) ≈ 1 / 878.4 rtol = 1e-3
+    # and p→n must shut off entirely (no positrons, no neutrinos to capture)
+    @test weak_rate(0.005, 0.005, 878.4; direction=-1) < 1e-30
+
+    # With equal photon and neutrino temperatures, a chemical potential changes
+    # the detailed-balance ratio by exp(-ξ). Taking the ratio to ξ=0 isolates
+    # this exact factor from the separately truncated O(1/m_N) recoil series.
+    Tdb = 5.0
+    ξdb = 0.4
+    Γnp = weak_rate(Tdb, Tdb, 878.4; direction=1, thermal=false, ξ_ν=ξdb)
+    Γpn = weak_rate(Tdb, Tdb, 878.4; direction=-1, thermal=false, ξ_ν=ξdb)
+    Γnp0 = weak_rate(Tdb, Tdb, 878.4; direction=1, thermal=false)
+    Γpn0 = weak_rate(Tdb, Tdb, 878.4; direction=-1, thermal=false)
+    @test (Γpn / Γnp) / (Γpn0 / Γnp0) ≈ exp(-ξdb) rtol = 2e-4
+    # Direct low-order smoke gate for ξ propagation through every Brown-Sawyer
+    # thermal term. Production tables use n=256; n=16 is enough to catch a
+    # dropped keyword or accidental reuse of the ξ=0 integrand cheaply.
+    th0 = thermal_weak_correction(1.0, 0.9; direction=1, n=16)
+    thξ = thermal_weak_correction(1.0, 0.9; direction=1, n=16, ξ_ν=ξdb)
+    @test isfinite(thξ)
+    @test thξ != th0
+    if FULL_TESTS
+        # Current PRIMAT's deterministic dblquad unit-test point: Tγ=10^10 K,
+        # fixed Tν/Tγ=0.7138. These are raw Brown-Sawyer integrals before the
+        # common neutron-lifetime normalization, so they test the quadrature
+        # and every thermal sub-term directly.
+        Tth = 1e10 * 8.617333262e-11
+        Lth_np = Cosmic._thermal_weak_converged(
+            Tth, 0.7138Tth; direction=1, n=256)
+        Lth_pn = Cosmic._thermal_weak_converged(
+            Tth, 0.7138Tth; direction=-1, n=256)
+        @test Lth_np ≈ -1.6784941 rtol = 0.01
+        @test Lth_pn ≈ 0.48664922 rtol = 0.01
+
+        # The shipped table is uniform in ln(T). Its cubic interpolation must
+        # preserve the strongly curved real/virtual cancellation near 1 MeV.
+        Ttab = 0.9482413484124507
+        Tνtab, _ = nu_temperatures(Ttab)
+        direct_np = Cosmic._thermal_weak_converged(
+            Ttab, Tνtab; direction=1, n=256)
+        direct_pn = Cosmic._thermal_weak_converged(
+            Ttab, Tνtab; direction=-1, n=256)
+        @test Cosmic._thermal_lookup(Ttab, 1) ≈ direct_np rtol = 0.01
+        @test Cosmic._thermal_lookup(Ttab, -1) ≈ direct_pn rtol = 0.01
+    end
+
+    # Born phase-space factor: the literature value is 1.6360.
+    @test Cosmic._LAMBDA0 ≈ 1.6360 rtol = 1e-4
+
+    # The forward rates are measured cross-sections and cannot be derived -- but
+    # the *thermal averaging* that turned σ(E) into the tabulated N_A<σv> can be
+    # redone from scratch. Recompute the three deuterium-burning rates by direct
+    # Gamow integration of the published S-factor polynomials (Pisanti et al 2021,
+    # Appendix A -- the exact fits behind PArthENoPE 3.0, LUNA data included) and
+    # demand the tables reproduce them. This is the strongest check a measured
+    # rate admits: the physics layer (barrier penetration + Maxwell average) is
+    # verified, the data layer is pinned to its published source.
+    @testset "forward rates vs S-factors" begin
+        function NA_sigmav(S_MeVb, Z1Z2, μ_u, T9)
+            kT = 0.086173332621 * T9
+            bG = 0.9895339 * Z1Z2 * sqrt(μ_u)          # 2πη = bG/√E, E in MeV
+            I = quadgk(E -> S_MeVb(E) * exp(-bG / sqrt(E) - E / kT), 0.0, 40kT;
+                rtol=1e-8)[1]
+            6.02214076e23 * 1e-24 * 2.99792458e10 *
+                sqrt(8 / (π * μ_u * 931.49410242)) * kT^(-1.5) * I
+        end
+        S_dpγ(E) = (0.2121 + 5.975E + 5.463E^2 - 1.665E^3) * 1e-6
+        S_ddn(E) = 0.05225 + 0.3655E - 0.1799E^2 + 0.05832E^3 - 0.007393E^4
+        S_ddp(E) = 0.05520 + 0.2151E - 0.02555E^2
+        μ_dp = 2.01355321 * 1.00727647 / (2.01355321 + 1.00727647)
+        μ_dd = 2.01355321 / 2
+        r_dpγ = Cosmic._load_rate("d_p__He3_g")
+        r_ddn = Cosmic._load_rate("d_d__He3_n")
+        r_ddp = Cosmic._load_rate("d_d__t_p")
+        for T9 in (0.3, 0.5, 0.8, 1.0)
+            @test NA_sigmav(S_dpγ, 1.0, μ_dp, T9) ≈ r_dpγ(T9) rtol = 0.02
+            @test NA_sigmav(S_ddn, 1.0, μ_dd, T9) ≈ r_ddn(T9) rtol = 0.02
+            @test NA_sigmav(S_ddp, 1.0, μ_dd, T9) ≈ r_ddp(T9) rtol = 0.02
+        end
+    end
+
+    # Every stored reverse-rate coefficient set must agree with the one derived
+    # from masses and spins. α to 0.5% (the stored values carry 5 digits and
+    # slightly different mass tables), β exactly, γ to 0.15 (≈ 13 keV in Q).
+    for r in Cosmic._network(:full)
+        α, β, γ = Cosmic.detailed_balance(r.reactants, r.products)
+        @test isapprox(α, r.α; rtol=5e-3)
+        @test β == r.β
+        @test isapprox(γ, r.γ; atol=0.15)
+    end
+    # Charge and baryon number balance in every reaction (γ carries neither).
+    for r in Cosmic._network(:full)
+        @test sum(Cosmic.NUC_A[i] for i in r.reactants) ==
+              sum(Cosmic.NUC_A[i] for i in r.products)
+        @test sum(Cosmic.NUC_Z[i] for i in r.reactants) ==
+              sum(Cosmic.NUC_Z[i] for i in r.products)
+    end
+
+    # The fast lane reads the exact standard solution generated by
+    # derivations/bbn_standard_store.jl. Scheduled/manual full-physics CI below
+    # reruns the live networks, so the stored result cannot mask solver drift.
+    c = cosmology(Yp=:bbn)
+    b = primordial_bbn(c)
+    # baryon number: conserved by construction, so this measures stiff-solver
+    # drift, which is hardware dependent (2.7e-8 observed on GitHub runners
+    # where 1e-10 is typical locally)
+    @test sum(Cosmic.NUC_A .* b.Y) ≈ 1.0 rtol = 1e-7
+    # References must match the rate compilation they test. The default chain is
+    # PRIMAT throughout, so the references are PRIMAT's: CLASS's sBBN_2025_primat.dat
+    # for Y_p (0.245683 at ω_b = 0.02242, τ_n = 878.4) and PRyMordial run on these
+    # exact inputs with the same compilation (D/H = 2.4365e-5, Li7/H = 5.493e-10).
+    @test b.Y_p ≈ 0.245683 rtol = 1.5e-3
+    @test b.DH ≈ 2.4365e-5 rtol = 2e-3
+    @test b.Li7H ≈ 5.493e-10 rtol = 5e-3
+    # The PArthENoPE 3.0 core fits are the post-LUNA D/H reference (Pisanti et al
+    # 2021, eq. 16: 2.51e-5 at ω_b = 0.02242, rescaled to τ_n = 878.4). The ~2.6%
+    # D/H and ~13% Li7 differences between the two compilations are genuine spread
+    # in the fitted cross-sections, and both configurations must land on their own
+    # compilation's reference.
+    if FULL_TESTS
+        # Same inputs as the stored key. Rounding ω_b to 0.02242 and dropping matter
+        # moves D/H by 2e-4, forty times the tolerance.
+        b_live = bbn(c)
+        @test b_live.Y_p ≈ b.Y_p rtol = 5e-6
+        @test b_live.DH ≈ b.DH rtol = 5e-6
+        @test b_live.Li7H ≈ b.Li7H rtol = 5e-6
+
+        bp = bbn(ω_b=0.02242, N_eff=3.044, rates=:parthenope)
+        @test bp.DH ≈ 2.509e-5 rtol = 0.01
+        # Y_p rises with N_eff (faster expansion, earlier freeze-out, more neutrons)
+        @test bbn(ω_b=0.02242, N_eff=4.044).Y_p > b.Y_p
+    end
+
+    # cosmology(Yp = :bbn) must close the loop: helium consistent with its own ω_b
+    @test 0.24 < c.Yp < 0.25
+end

@@ -15,10 +15,23 @@ formation, which makes it both a discovery channel and a constraint.
 
 ## Implementation
 
-The calculation is the semianalytic Kohri–Terada one: gravitational waves
-generated during radiation domination, the source integrated analytically
-against the exact Green's function, leaving a two-dimensional integral of a
-universal kernel against the primordial spectrum,
+The waves are generated in the real plasma. `PlasmaHistory` follows the expansion, the
+equation of state ``w`` and the sound speed ``c_s^2`` of the Standard Model from 10⁸ MeV to
+the end of electron–positron annihilation. Below 10 MeV this is the plasma of the neutrino
+decoupling solve; above, it comes from the ``g_*(T)`` table of Saikawa & Shirai (2018), which
+contains the lattice QCD equation of state. `sigw_kernel` solves the potential and the
+Green's function on that background, including the damping of the potential by neutrino
+viscosity. When the plasma is pure radiation again, the rest of the time integral is done in
+closed form, with the resonance logarithm.
+
+For a flat spectrum the waves that enter near the QCD transition change by several tens of
+percent. Relative to a constant ``w = 1/3`` with the ``g_*`` dilution below, the ratio is
+0.93 at ``k = 10^6``/Mpc and 1.33 at ``5\times10^6``/Mpc. Not included: free streaming of the
+neutrinos, which matters below ``k \sim 10^5``/Mpc, and the damping of the gravitational waves
+themselves.
+
+`sigw_spectrum` and `sigw_spectrum_ng` use this kernel for ``k > 10^5``/Mpc. Below that, or when
+`g_factor` is given, they use the kernel for pure radiation of Kohri & Terada (2018),
 
 ```math
 \Omega_{\rm GW,RD}(k) \;=\; \frac{1}{12}\int_0^\infty \!dt \int_{-1}^{1}\!ds\;
@@ -35,10 +48,22 @@ result ``\Omega_{\rm GW} = 0.8222\,A_\zeta^2``, the power-law coefficients
 ``Q(n_s)``, and the monochromatic closed form (`sigw_monochromatic`), against
 which the numerical kernel converges in the delta-function limit.
 
-`sigw_spectrum` maps the radiation-era result to today,
-``\Omega_{\rm GW,0} = \Omega_{\rm GW,RD}\,\Omega_{r,0}`` with an optional
-``g_*`` correction hook, and returns frequencies in Hz
-(``f = 1.55\times10^{-15}\,k\,\mathrm{Mpc}``).
+The radiation-era result maps to today through
+
+```math
+\Omega_{\rm GW,0} = \Omega_{\rm GW,RD}\;\Omega_{\gamma,0}\,\frac{g_\rho(T_k)}{2}
+\left(\frac{g_{s,0}}{g_s(T_k)}\right)^{4/3},
+```
+
+and returns frequencies in Hz (``f = 1.55\times10^{-15}\,k\,\mathrm{Mpc}``). ``T_k`` is the
+temperature at horizon entry (`horizon_temperature`). `g_star_ρ` and `g_star_s` are the
+Standard Model values. Above 10 MeV they are the table of Saikawa & Shirai (2018), since
+lattice QCD cannot be recomputed here. Below 10 MeV they are calculated from the QED plasma
+and the solved neutrino decoupling. The table is 0.5% low near 0.3 MeV, where it only
+adjusts the instantaneous-decoupling formula; the decoupling solve of PRyMordial agrees with
+the calculation here to 0.03%. The same functions set
+the horizon mass and the dilution in `pbh_abundance`, whose threshold parameters may be
+functions of temperature.
 
 ## The integrated bound
 
@@ -51,9 +76,8 @@ counts toward ``N_{\rm eff}``:
 ```
 
 `sigw_ΔNeff` evaluates this, and because the BBN network lives in the same
-package, the bound can be applied self-consistently: feed the result back
-through `cosmology(N_eff = 3.044 + ΔN)` and check the helium and deuterium
-abundances directly, rather than quoting a detached limit. Spectra with large
+package, the background can be fed straight back: `cosmology(ΔN_eff = gw)` adds it to the
+expansion, to nucleosynthesis and to the CMB. Spectra with large
 peaks that clear a detector's sensitivity curve but fail this integral
 constraint are not viable, and checking is one function call.
 
@@ -61,6 +85,6 @@ constraint are not viable, and checking is one function call.
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["sigw.jl"]
+Pages   = ["sigw.jl", "sigw_plasma.jl", "gstar.jl"]
 Private = false
 ```

@@ -29,7 +29,7 @@ const a_rad_SI  = 7.565733e-16        # J m^-3 K^-4
 
 # Length / time
 const Mpc_SI    = 3.0856775814913673e22  # m
-const Gyr_SI    = 3.1556952e16           # s (Julian year × 1e9)
+const Gyr_SI    = 3.15576e16             # s (Julian year × 1e9)
 const km_SI     = 1.0e3
 
 # Electron mass in temperature-friendly units
@@ -41,6 +41,9 @@ const m_e_eV    = m_e_SI * c_SI^2 / eV_SI     # 510998.95 eV
 # measured spectroscopically and how RECFAST/CAMB carry them. Converting to eV
 # and back would only lose digits. Use `T_of_wavenumber` to turn one into the
 # equivalent temperature, which is the form the Boltzmann factors want.
+
+# The values below are those of RECFAST 1.5 as distributed with CLASS (wrap_recfast.h); the
+# names are the primary sources that RECFAST credits.
 
 # Hydrogen (Drake 1993 / NIST)
 const L_H_ion    = 1.096787737e7      # H ionization (13.598 eV)

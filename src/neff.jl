@@ -49,7 +49,7 @@ no extra input:
 
 using QuadGK: quadgk, gauss
 using OrdinaryDiffEq: ODEProblem, solve, Tsit5, ContinuousCallback, terminate!
-using Interpolations: linear_interpolation, Line
+using Interpolations: linear_interpolation, cubic_spline_interpolation, gradient, Line
 using DelimitedFiles: readdlm
 
 # --- the two Fermi integrals ------------------------------------------------
@@ -93,19 +93,29 @@ function δP_e3(T)
 end
 
 "O(e⁴) two-loop exchange pressure. Small (~1% of δP_a); included for completeness."
-function δP_e4(T; rtol=1e-7)
+function δP_e4(T; n=96)
+    # The integrand is symmetric, so integrate p₂ = p₁t over t < 1 and double. Then
+    # t = 1 - v⁴ turns the logarithm at p₁ = p₂ into v³·ln v, and fixed Gauss rules
+    # converge. Do not write this as quadgk inside quadgk: inferring the nested closure
+    # types takes the compiler many minutes, and every caller of `qed_pressure` pays
+    # that whether or not it asks for `order = 4`.
     x = _ME_MEV / T
-    f(p1, p2) = begin
-        (p1 <= 0 || p2 <= 0 || abs(p1 - p2) < 1e-12) && return 0.0
-        e1 = sqrt(p1^2 + x^2)
-        e2 = sqrt(p2^2 + x^2)
-        (e1 > 300 || e2 > 300) && return 0.0
-        (_ALPHA_FS / π^3) * x^2 * p1 * p2 / (e1 * e2) *
-        log(abs((p1 + p2) / (p1 - p2))) / ((exp(e1) + 1) * (exp(e2) + 1))
+    g(p) = (e = sqrt(p^2 + x^2); e > 300 ? 0.0 : p / (e * (exp(e) + 1)))
+    nodes, weights = _gauss_rule(n)
+    # The occupation numbers fall as exp(-(√(p²+x²) - x)): p ~ √(80x + 1600) is e⁻⁴⁰.
+    hi = sqrt(80x + 1600)
+    acc = 0.0
+    @inbounds for i in eachindex(nodes)
+        p1 = hi * (nodes[i] + 1) / 2
+        inner = 0.0
+        for j in eachindex(nodes)
+            v = (nodes[j] + 1) / 2
+            t = 1 - v^4
+            inner += weights[j] / 2 * 4v^3 * g(p1 * t) * log((1 + t) / v^4)
+        end
+        acc += weights[i] * hi / 2 * g(p1) * p1 * inner
     end
-    hi = 40 + 5x
-    inner(p1) = quadgk(p2 -> f(p1, p2), 0.0, p1 - 1e-9, p1 + 1e-9, hi; rtol)[1]
-    T^4 * quadgk(inner, 0.0, hi; rtol)[1]
+    2 * (_ALPHA_FS / π^3) * x^2 * T^4 * acc
 end
 
 """
@@ -395,7 +405,8 @@ neutrinos would decouple instantaneously and this would return exactly 3.
 function neff(; order=3, T_start=10.0, T_end=5e-3, nT=24, reltol=1e-10, abstol=1e-14,
     n_ann=48, n_scat=28, nang=16)
     # F_ann and F_scat are expensive collision integrals and depend only on T. Tabulate.
-    Ts = exp.(range(log(T_end / 2), log(T_start * 1.5); length=nT))
+    lnT = range(log(T_end / 2), log(T_start * 1.5); length=nT)
+    Ts = exp.(lnT)
     Fa_e = zeros(nT); Fs_e = zeros(nT); Fa_m = zeros(nT); Fs_m = zeros(nT)
     Threads.@threads for i in eachindex(Ts)
         Fa_e[i] = F_ann(Ts[i]; flavour=:e, n=n_ann)
@@ -403,11 +414,8 @@ function neff(; order=3, T_start=10.0, T_end=5e-3, nT=24, reltol=1e-10, abstol=1
         Fs_e[i] = F_scat(Ts[i]; flavour=:e, n=n_scat, nang=nang)
         Fs_m[i] = F_scat(Ts[i]; flavour=:mu, n=n_scat, nang=nang)
     end
-    lnT = log.(Ts)
-    ia_e = linear_interpolation(lnT, Fa_e; extrapolation_bc=Line())
-    ia_m = linear_interpolation(lnT, Fa_m; extrapolation_bc=Line())
-    is_e = linear_interpolation(lnT, Fs_e; extrapolation_bc=Line())
-    is_m = linear_interpolation(lnT, Fs_m; extrapolation_bc=Line())
+    spline(x, y) = cubic_spline_interpolation(x, y; extrapolation_bc=Line())
+    ia_e, ia_m, is_e, is_m = (spline(lnT, F) for F in (Fa_e, Fa_m, Fs_e, Fs_m))
     clamp01(v) = clamp(v, 0.0, 1.0)
 
     # Tabulate the plasma thermodynamics. ρ_plasma calls qed_energy_density, which runs
@@ -416,20 +424,15 @@ function neff(; order=3, T_start=10.0, T_end=5e-3, nT=24, reltol=1e-10, abstol=1
     # background integrals inside an ODE RHS is the single most reliable way to turn a
     # two-second problem into one that never finishes, and it is the third time in this
     # codebase. Tabulate once; the plasma depends on T_γ and nothing else.
-    lnTp = collect(range(log(T_end / 3), log(T_start * 2); length=400))
+    lnTp = range(log(T_end / 3), log(T_start * 2); length=400)
     ρp_t = [_ρ_plasma(exp(x); order) for x in lnTp]
     Pp_t = [_P_plasma(exp(x); order) for x in lnTp]
-    ρp_i = linear_interpolation(lnTp, log.(ρp_t); extrapolation_bc=Line())
-    Pp_i = linear_interpolation(lnTp, log.(Pp_t); extrapolation_bc=Line())
+    ρp_i = spline(lnTp, log.(ρp_t))
+    Pp_i = spline(lnTp, log.(Pp_t))
     ρp(T) = exp(ρp_i(log(T)))
     Pp(T) = exp(Pp_i(log(T)))
-    # dρ/dT from the tabulated log-log slope: dρ/dT = (ρ/T)·dlnρ/dlnT
-    function dρp_dT(T)
-        h = 1e-4
-        x = log(T)
-        dlnρ = (ρp_i(x + h) - ρp_i(x - h)) / (2h)
-        ρp(T) / T * dlnρ
-    end
+    # dρ/dT from the log-log slope of the spline: dρ/dT = (ρ/T)·dlnρ/dlnT
+    dρp_dT(T) = ρp(T) / T * gradient(ρp_i, log(T))[1]
 
     pref = _GF^2 / π^5
 
@@ -462,7 +465,8 @@ function neff(; order=3, T_start=10.0, T_end=5e-3, nT=24, reltol=1e-10, abstol=1
     # slack for the photon reheating during annihilation.
     span = (0.0, log(T_start / T_end) + 1.0)
     cb_T = ContinuousCallback((u, t, i) -> u[1] - T_end, terminate!)
-    sol = solve(ODEProblem(rhs!, u0, span), Tsit5(); reltol, abstol, callback=cb_T)
+    sol = solve(ODEProblem(rhs!, u0, span), Tsit5(); reltol, abstol, callback=cb_T,
+        saveat=_DECOUP_STEP)
 
     Tg, Te, Tm = sol.u[end]
     ργ = (π^2 / 15) * Tg^4
@@ -489,6 +493,7 @@ end
 #
 # The decoupling solve produces that path directly, so use it. The ramp is gone.
 
+const _DECOUP_STEP = 2e-3            # in ln a
 const _DECOUP_CACHE = joinpath(_BBN_DIR, "neutrino_decoupling.dat")
 
 "Compute (or load) the tabulated neutrino decoupling history T_νe(T_γ), T_νμ(T_γ)."
@@ -530,7 +535,7 @@ function decoupling_history()
     # whole calculation exists to say the neutrinos are hotter than that (0.7169, not
     # 0.7138). Using it here puts a 0.4% error into the scale factor, 1.3% into n_b, and
     # ~2% into D/H, while leaving every temperature ratio looking perfectly correct.
-    T_γ0 = 2.7255 * 8.617333262e-11              # MeV
+    T_γ0 = _TCMB_REF * 8.617333262e-11           # MeV
     i_end = argmin(lnTg)                          # coldest point = latest time
     δ = log(T_γ0) - lnTg[i_end] - lna[i_end]
     lna_abs = lna .+ δ
@@ -544,9 +549,17 @@ function decoupling_history()
         linear_interpolation(lnTg, lna_abs; extrapolation_bc=Line()))
 end
 
-const _DEC_E = Ref{Any}(nothing)
-const _DEC_M = Ref{Any}(nothing)
-const _DEC_A = Ref{Any}(nothing)
+# One concretely typed record, published in a single assignment. Three separate
+# references let a second thread see the first one filled and the others still empty.
+const _LogLine = typeof(linear_interpolation([0.0, 1.0], [0.0, 1.0]; extrapolation_bc=Line()))
+const _TCMB_REF = 2.7255      # K, the anchor of the tabulated ln a
+struct DecouplingHistory
+    lnT_e::_LogLine
+    lnT_μ::_LogLine
+    ln_a::_LogLine
+end
+const _DEC = Ref{Union{Nothing,DecouplingHistory}}(nothing)
+const _DEC_LOCK = ReentrantLock()
 
 """
     nu_temperatures(T_γ)
@@ -555,19 +568,18 @@ const _DEC_A = Ref{Any}(nothing)
 This *is* the non-instantaneous decoupling: no ramp, no (4/11)^{1/3} assumption.
 """
 function nu_temperatures(T_γ)
-    _load_decoupling()
+    h = _load_decoupling()
     x = log(T_γ)
-    (exp(_DEC_E[](x)), exp(_DEC_M[](x)))
+    (exp(h.lnT_e(x)), exp(h.lnT_μ(x)))
 end
 
 function _load_decoupling()
-    if _DEC_E[] === nothing
-        a, b, c = decoupling_history()
-        _DEC_E[] = a
-        _DEC_M[] = b
-        _DEC_A[] = c
+    h = _DEC[]
+    h === nothing || return h
+    lock(_DEC_LOCK) do
+        _DEC[] === nothing && (_DEC[] = DecouplingHistory(decoupling_history()...))
+        _DEC[]::DecouplingHistory
     end
-    nothing
 end
 
 """
@@ -575,11 +587,11 @@ end
 
 Scale factor (a = 1 today) at photon temperature `T_γ` (MeV), from the decoupling solve.
 Normalised by a·T_γ = const *after* e± annihilation, which is the only epoch in which
-that statement is exactly true.
+that statement is exactly true. `Tcmb` is the photon temperature today, which fixes that
+constant; the baryon density at a given T_γ goes as Tcmb⁻³.
 """
-function scale_factor_at(T_γ)
-    _load_decoupling()
-    exp(_DEC_A[](log(T_γ)))
+function scale_factor_at(T_γ; Tcmb=_TCMB_REF)
+    exp(_load_decoupling().ln_a(log(T_γ))) * (Tcmb / _TCMB_REF)
 end
 
 
@@ -595,7 +607,7 @@ const _NEFF_CACHE = joinpath(_BBN_DIR, "neff_sm.dat")
     N_eff_sm()
 
 The Standard-Model prediction for N_eff, from [`neff`](@ref). Cached: the underlying solve
-is a several-minute collision-integral computation whose answer never changes.
+is a collision-integral computation whose answer never changes.
 
     cosmology(N_eff = :derived)
 

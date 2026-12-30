@@ -31,19 +31,27 @@ include("modified_gravity.jl")
 include("bbn.jl")
 include("bbn_thermal.jl")
 include("neff.jl")
+include("bbn_expansion.jl")
 include("neutrino_qke.jl")
 include("hyrec.jl")
 include("thermodynamics.jl")
 include("nuclear_deposition.jl")
 include("perturbations.jl")
+include("chain_solver.jl")
 include("gauges.jl")
 include("observables.jl")
+include("gstar.jl")
+include("halos.jl")
 include("inflation.jl")
 include("sigw.jl")
+include("sigw_plasma.jl")
+include("kinetic_decoupling.jl")
+include("freeze_out.jl")
 include("pbh.jl")
 include("second_order.jl")
 include("cmb.jl")
 include("lensing.jl")
+include("planck.jl")
 include("nonlinear.jl")
 include("hmcode.jl")
 include("eft.jl")
@@ -73,6 +81,7 @@ export age, lookback_time, conformal_time, conformal_time_today
 export z_equality, scale_factor_of_time, ρ_matter, ρ_radiation
 
 # Thermodynamics
+export DarkMatterScattering, T_dark_matter
 export RecombinationSolution, recombination, saha_x_e, saha_x_H, saha_state
 export Reionization, no_reionization, reionization_x_e, τ_reio, z_reio_from_τ
 export Injection, no_injection, injection_rate
@@ -81,6 +90,7 @@ export TraceNuclearHistory, trace_nuclear_history, nuclear_deposition_rate,
 export x_e, T_matter, n_e, n_H_of_z, f_He, α_H, α_He
 export optical_depth, drag_optical_depth, recombination_optical_depth, visibility, dτ_dz, τ_dot, z_star, z_drag
 export R_baryon, sound_speed, sound_horizon, r_drag, r_star, θ_star
+export bbn_density_response, bbn_expansion_modes, bbn_χ², BBN_OBSERVED
 export bbn, bbn_mc, BBNSolution, Y_He_bbn, primordial_bbn, weak_rate, T_nu_over_T_gamma, NUCLIDES, detailed_balance
 export thermal_weak_correction, generate_thermal_cache
 export qed_pressure, qed_energy_density, F_ann, F_scat, neff, N_eff_sm, nu_temperatures, decoupling_history, scale_factor_at
@@ -107,10 +117,15 @@ export EFTSpectrum, eft_power, p22, p13
 export CMBSpectra, cmb_spectra, D_ℓ, SourceFunction, source_function, PrimordialMatrix
 export InflatonSpectrum, inflaton_spectrum, inflation_background, tensor_power
 export SIGWSpectrum, sigw_spectrum, Ω_gw_rd, sigw_monochromatic, sigw_ΔNeff
+export PlasmaHistory, sigw_kernel
 export sigw_spectrum_ng, sigw_hybrid, sigw_gnl_factor, sigw_omega_g_kernel
 export sigw_Z_connected, sigw_C_connected, sigw_f4_reducible, sigw_gnl_reducible
+export g_star_ρ, g_star_s, horizon_temperature
+export free_streaming_k, acoustic_k, KineticDecoupling, decoupling_transfer, relic_density, thermal_cross_section, minimal_halo_mass, halo_mass_function, σ_M
 export PBHAbundance, pbh_abundance, pbh_β, pbh_moments
 export pbh_β_ng, pbh_compaction_variances
+export PlanckLite, load_planck_lite, planck_lite_bandpowers, planck_lite_χ²
+export PlanckLowℓ, load_planck_lowℓ, planck_lowℓ_χ²
 export LensedCMBSpectra, lensed_cmb_spectra, lensed_from_cls
 export TensorPerturbationSolution, solve_tensor_perturbations, tensor_h, tensor_hdot
 export TensorSourceFunction, TensorCMBSpectra, tensor_cmb_spectra

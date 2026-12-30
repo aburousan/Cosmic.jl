@@ -169,6 +169,21 @@ end
 @inline nu_dlnf0(d::TabulatedNu, q) = d.dlnf0(q)
 
 """
+    WarmRelic(dist)
+
+Marks a massive species as (warm) dark matter rather than a neutrino. The momentum
+distribution is `dist`, so its background and hierarchy are those of any other massive
+species; the mark only tells the matter power spectrum to count it with the cold matter
+and the halo models not to count it in the neutrino fraction f_ν.
+"""
+struct WarmRelic{D<:NeutrinoDistribution} <: NeutrinoDistribution
+    dist::D
+end
+_is_warm(m) = m.dist isa WarmRelic
+@inline nu_f0(d::WarmRelic, q) = nu_f0(d.dist, q)
+@inline nu_dlnf0(d::WarmRelic, q) = nu_dlnf0(d.dist, q)
+
+"""
     nu_ρ_integral(y, dist = FermiDirac())
 
 The dimensionless energy integral
@@ -312,7 +327,7 @@ function warm_dark_matter(m_keV, Ω_wdm, Tcmb, h)
                    "this mass/abundance needs a hotter-than-neutrino relic; " *
                    "lower Ω_wdm or raise m.")
     Ω_rel = β^4 * (7 / 8) * Constants.T_ν_over_T_γ^4 * Ωγ
-    MassiveNeutrinos(Ω_rel, m_eV / (β * T_ν0_eV), FermiDirac(0.0))
+    MassiveNeutrinos(Ω_rel, m_eV / (β * T_ν0_eV), WarmRelic(FermiDirac(0.0)))
 end
 
 # --- Decaying dark matter ----------------------------------------------------

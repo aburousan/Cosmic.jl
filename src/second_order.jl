@@ -685,7 +685,7 @@ function _J_T(Ls::Int, l::Int, m::Int, x::Real)
     (isodd(m) ? -1.0 : 1.0) * (2l + 1) * acc
 end
 
-"Polarization projectors (J_EE=J_BB, J_EB=-J_BE), thesis eqs. (5.102-5.103)."
+"Polarization projectors (J_EE=J_BB, J_EB=-J_BE), thesis eqs. (5.103)-(5.104)."
 function _J_pol(Ls::Int, l::Int, m::Int, x::Real; cross::Bool=false)
     (Ls >= 2 && l >= 2 && abs(m) <= min(Ls, l)) || return 0.0
     acc = 0.0
@@ -841,24 +841,20 @@ Saha coupling (δ_e = δ_b, δT_M = ¼δ_γ T_M).
 """
 function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
     p::PerturbationSolution; z_start=3500.0, z_end=20.0, fudge=1.14)
+    rec.dm === nothing || throw(ArgumentError(
+        "second order does not include dark matter-baryon scattering"))
     k = p.k
     bg = BackgroundCache(c, rec)
     L = _layout(p)
     H0 = Constants.H0_in_invMpc(c.h)
 
+    metric = _metric_evaluator(p)
     # per-instant first-order inputs from the stored mode
     function inputs(x)
         a = exp(x)
         u = p.sol(x)
         ℋ_ = bg.ℋ(x)
-        ργ = Ω_γ(c) / a^4
-        ρν = _Ω_or_zero(c, MasslessNeutrinos) / a^4
-        ρb = Ω_b(c) / a^3
-        ρc = Ω_c(c) / a^3
-        G = MassiveNuGrid(L.nq == 0 ? 1 : L.nq)
-        mν = Tuple(get_all_species(c, MassiveNeutrinos))
-        φ, ψ, φ̇ = _metric(u, L, k, spatial_curvature_K(c), a, ℋ_, H0,
-            ργ, ρν, ρb, ρc, G, mν)
+        φ, ψ, φ̇ = metric(u, x)
         (; a, ℋ_, δ_b=u[3], θ_b=u[4], δ_γ=u[L.iγ], ψ, φ̇)
     end
 
@@ -873,7 +869,7 @@ function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
     ε = 1e-5
     fHe_ = f_He(c)
     T0fid3 = (2.7255 / c.Tcmb)^3
-    dω_cb = ((Ω_b(c) + Ω_c(c)) * c.h^2 - 0.14175) * T0fid3
+    dω_cb = (_ω_cb_rec(c) - 0.14175) * T0fid3
     dω_bH = (Ω_b(c) * c.h^2 * (1 - c.Yp) - 0.02242 * (1 - 0.246738546372)) * T0fid3
     dNeff = _N_eff_of(c) - 3.046
     function rhs!(du, y, _, x)

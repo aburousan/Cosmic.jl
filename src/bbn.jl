@@ -62,14 +62,33 @@ Three pieces:
 Validated against CLASS's `sBBN_2025_primat.dat`.
 """
 
-using OrdinaryDiffEq: ODEProblem, solve, TRBDF2, ReturnCode
+using OrdinaryDiffEq: ODEProblem, ODEFunction, solve, KenCarp4, ReturnCode
 using ADTypes: AutoFiniteDiff
-using Interpolations: linear_interpolation, cubic_spline_interpolation, Line
+using Interpolations: linear_interpolation, cubic_spline_interpolation, Line, Free, OnGrid
 using DelimitedFiles: readdlm
 using QuadGK: quadgk, gauss
 using SpecialFunctions: gamma
 import Random
 import Statistics
+
+"""
+Cubic spline of a smooth tabulated function on a uniform grid. The end cells continue
+the neighbouring cubic (not-a-knot). The library default sets the second derivative to
+zero at both ends, which costs several digits in the first and last few cells -- and
+the last cell of a table in ln a is today.
+"""
+_smooth_table(xs, ys) = cubic_spline_interpolation(xs, ys; bc=Free(OnGrid()), extrapolation_bc=Line())
+
+"""
+Return `sol` if the integration reached its end point and throw otherwise. A solver that
+gives up still returns an object, and evaluating it past its last step extrapolates to
+numbers that look like output.
+"""
+function _finished(sol, what)
+    sol.retcode in (ReturnCode.Success, ReturnCode.Terminated) || error(
+        "$what: the integrator stopped at t = $(sol.t[end]) with $(sol.retcode)")
+    sol
+end
 
 const _BBN_DIR = joinpath(@__DIR__, "..", "data", "bbn")
 
@@ -124,8 +143,10 @@ struct Reaction{I}
 end
 
 const _RATE_TABLES = Dict{String,NTuple{3,Vector{Float64}}}()
+const _RATE_TABLES_LOCK = ReentrantLock()      # bbn_mc reads rates from many threads
 
 function _rate_table(name, subdir="")
+    lock(_RATE_TABLES_LOCK) do
     get!(_RATE_TABLES, joinpath(subdir, name)) do
         raw = readdlm(joinpath(_BBN_DIR, "rates", subdir, name * ".txt"), comments=true, comment_char='#')
         T9 = Float64.(raw[:, 1])
@@ -133,6 +154,7 @@ function _rate_table(name, subdir="")
         # Column 3 is the 1σ multiplicative envelope: rate·σ^±1 brackets the band.
         σ = size(raw, 2) >= 3 ? max.(Float64.(raw[:, 3]), 1.0) : ones(length(T9))
         (log.(T9), log.(R), log.(σ))
+    end
     end
 end
 
@@ -356,7 +378,7 @@ end
 
 """
 Fermi-Coulomb factor F(b) for an electron emitted into the field of the daughter
-proton (Sirlin 1967; Pitrou et al. Phys. Rep. §III.D):
+proton (Sirlin 1967; Pitrou et al. Phys. Rep. §III.E):
 
     F(b) = (1 + Γ/2)·4·(2 r_p b/λ_C)^{2Γ} / Γ(3+2Γ)² · e^{πα/b} / (1-b²)^Γ · |Γ(1+Γ+iα/b)|²
 
@@ -664,17 +686,24 @@ backend with arbitrary flavour ordering.
 The integration variable is ln T9 rather than time. Time never appears explicitly:
 a·T_ν is constant, so H = -dln T_ν/dt gives dt/dln T_γ = -(dln T_ν/dln T_γ)/H, and the
 whole thermal history follows from the entropy of the γ-e± plasma.
+
+`Tcmb` (K) is the photon temperature today. The baryon-to-photon ratio, the quantity
+the network responds to, is ω_b/Tcmb³ up to constants.
 `ω_m` supplies the present physical matter density to the Friedmann rate;
 `bbn(cosmology)` passes the cosmology's baryon-plus-CDM value automatically.
+
+`ρ_extra(T_γ)` adds any further energy density (MeV⁴, photon temperature in MeV), and
+`friedmann(ρ)` replaces the map from total density (g/cm³) to H (1/s).
 """
 function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
+    Tcmb=_TCMB_REF,
     qke_history=nothing, qke_electron_flavor=1,
     ρ_extra=_zero_ρ, friedmann=_gr_friedmann,
     thermal_weak=true,
     network=:full,          # :full (63 reactions, 12 nuclides) or :small (12, 8)
     rates=:primat,          # rate compilation: :primat (consistent chain) or :parthenope core
     T9_weak=100.0, T9_start=10.0, T9_end=0.005,
-    reltol=1e-10, abstol=1e-25, return_sol=false,
+    reltol=1e-10, abstol=1e-25, return_sol=false, alg=KenCarp4(autodiff=AutoFiniteDiff()),
     _net=nothing)           # a pre-sampled network, for bbn_mc
 
     qke_history !== nothing && !iszero(ξ_ν) &&
@@ -689,7 +718,6 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     sym = [_symmetry(r.reactants) for r in net]
     symp = [_symmetry(r.products) for r in net]
 
-    K_MEV_PER_T9 = 8.617333262e-2 / 1000 * 1e9 / 1e6   # k_B·10⁹K in MeV = 0.0861733
     T_of_T9(T9) = T9 * 0.086173332621
 
     # Nucleon number density today, from ω_b. The subtlety: ω_b measures the baryon
@@ -705,10 +733,10 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     Yp_today = 0.245
     m_per_nucleon = ((1 - Yp_today) * M_H_ATOM + Yp_today * M_HE4_ATOM / 4) * m_u
     n_b0 = ω_b * ρ_c0_over_h2 / m_per_nucleon   # cm⁻³, nucleon count
-    T_ν0 = 2.7255 * 8.617333262e-11 * (4 / 11)^(1 / 3)   # MeV  (k_B·T_cmb·(4/11)^⅓)
 
-    N_A = 6.02214076e23
-    MeV4_to_g_cm3 = 2.3201e17 * 1e-3            # not used; kept explicit below instead
+    # a(T_γ), normalised to the photon temperature this cosmology has today.
+    a_of(T_γ) = qke_history === nothing ?
+        scale_factor_at(T_γ; Tcmb) : qke_scale_factor(qke_history, T_γ; Tcmb)
 
     # ρ_b(T) from n_b ∝ a⁻³, with a taken from the decoupling solve.
     #
@@ -717,9 +745,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # what the decoupling solve is for. Using T_ν as a clock through the annihilation
     # quietly assumes the instantaneous limit one is trying to correct.
     function baryon_density(T_γ)                 # returns ρ_b in g/cm³
-        a = qke_history === nothing ?
-            scale_factor_at(T_γ) : qke_scale_factor(qke_history, T_γ)
-        n_b0 * a^-3 * m_u
+        n_b0 * a_of(T_γ)^-3 * m_u
     end
 
     # Expansion rate. G in cgs; energy densities converted from MeV⁴ to g/cm³.
@@ -780,8 +806,11 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         # flavour. Getting this factor wrong leaves ΔN = 0 untouched and quietly
         # triples out of the Y_p response to dark radiation.
         ρν *= 1 + ΔN_extra / reference_flavours
-        ρ_MeV4 = _ρ_γ(T_γ) + _ρ_epm(T_γ) + ρν + ρ_extra(T_γ)
-        ρ_m_gcm3 = ω_m * ρ_c0_over_h2 / scale_factor_at(T_γ)^3
+        # The plasma density includes the QED interaction energy, as it does in the
+        # decoupling solve that supplies T_ν(T_γ) and a(T_γ). Dropping it here only
+        # would run the network on a different expansion rate from its own clock.
+        ρ_MeV4 = _ρ_plasma(T_γ) + ρν + ρ_extra(T_γ)
+        ρ_m_gcm3 = ω_m * ρ_c0_over_h2 / a_of(T_γ)^3
         friedmann(ρ_MeV4 * MeV4_to_gcm3 + ρ_m_gcm3)
     end
 
@@ -795,9 +824,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # the time variable instead of the density.
     function dlna_dlnTγ(T_γ)
         δ = 1e-4
-        a_at(T) = qke_history === nothing ?
-            scale_factor_at(T) : qke_scale_factor(qke_history, T)
-        (log(a_at(T_γ * exp(δ))) - log(a_at(T_γ * exp(-δ)))) / (2δ)
+        (log(a_of(T_γ * exp(δ))) - log(a_of(T_γ * exp(-δ)))) / (2δ)
     end
 
     # Everything above depends only on temperature, and the right-hand side is
@@ -925,8 +952,15 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     end
     rnp0 = exp(-_Q_NP_MEV / Tγ_weak - ξ_term)
     w0 = [rnp0 / (1 + rnp0), 1 / (1 + rnp0)]
-    wsol = solve(ODEProblem(weak_rhs!, w0, (log(T9_weak), log(T9_start))),
-        TRBDF2(autodiff=AutoFiniteDiff()); reltol, abstol=1e-14)
+    weak_jac!(J, u, _, lnT9) = begin
+        d = dt_of(lnT9)
+        f, b = exp(Γnp_of(lnT9)) * d, exp(Γpn_of(lnT9)) * d
+        J[1, 1] = -f; J[1, 2] = b
+        J[2, 1] = f; J[2, 2] = -b
+        nothing
+    end
+    wsol = solve(ODEProblem(ODEFunction(weak_rhs!; jac=weak_jac!),
+            w0, (log(T9_weak), log(T9_start))), alg; reltol, abstol=1e-14)
 
     Y0 = zeros(length(NUCLIDES))
     Y0[IDX.n], Y0[IDX.p] = wsol.u[end]
@@ -944,8 +978,41 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     λr1 = λf1 * r1.α * T9_start^r1.β * exp(r1.γ / T9_start)
     Y0[IDX.d] = exp(ρb_of(log(T9_start))) * λf1 * Y0[IDX.n] * Y0[IDX.p] / λr1
 
-    prob = ODEProblem(rhs!, Y0, (log(T9_start), log(T9_end)))
-    sol = solve(prob, TRBDF2(autodiff=AutoFiniteDiff()); reltol, abstol)
+    # Exact ∂(dY)/∂Y: every flux is a product of abundances, so its derivative with
+    # respect to one factor is the product of the others.
+    function jac!(J, Y, _, lnT9)
+        T9 = exp(lnT9)
+        ρ_b = exp(ρb_of(lnT9))
+        fill!(J, 0.0)
+        Γnp = exp(Γnp_of(lnT9))
+        Γpn = exp(Γpn_of(lnT9))
+        J[IDX.n, IDX.n] -= Γnp; J[IDX.n, IDX.p] += Γpn
+        J[IDX.p, IDX.n] += Γnp; J[IDX.p, IDX.p] -= Γpn
+        @inbounds for (j, r) in enumerate(net)
+            λf = r.rate(T9)
+            cf = λf / sym[j] * ρ_b^(length(r.reactants) - 1)
+            cr = λf * r.α * T9^r.β * exp(r.γ / T9) / symp[j] *
+                 ρ_b^(length(r.products) - 1)
+            for (side, coef) in ((r.reactants, cf), (r.products, -cr)), m in eachindex(side)
+                d = coef
+                for l in eachindex(side)
+                    l == m || (d *= Y[side[l]])
+                end
+                for i in r.reactants
+                    J[i, side[m]] -= d
+                end
+                for i in r.products
+                    J[i, side[m]] += d
+                end
+            end
+        end
+        J .*= dt_of(lnT9)
+        nothing
+    end
+
+    prob = ODEProblem(ODEFunction(rhs!; jac=jac!), Y0,
+        (log(T9_start), log(T9_end)))
+    sol = solve(prob, alg; reltol, abstol, maxiters=10^7)
     return_sol && return sol
     sol.retcode == ReturnCode.Success ||
         @warn "BBN integration did not converge" sol.retcode
@@ -960,14 +1027,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         Y[IDX.d] / yH, Y[IDX.He3] / yH, (Y[IDX.Li7] + Y[IDX.Be7]) / yH)
 end
 
-"""
-    Y_He_bbn(ω_b, N_eff; ω_m = 0, ω_k = 0, ω_de = 0,
-        w0 = -1, wa = 0, τ_n = 878.4)
-
-Primordial helium mass fraction, for feeding straight into recombination.
-This is what `cosmology()` calls when `Y_He` is not given.
-"""
-const _STANDARD_BBN_CACHE = Dict{NTuple{8,Float64},BBNSolution}()
+const _STANDARD_BBN_CACHE = Dict{NTuple{9,Float64},BBNSolution}()
 const _STANDARD_BBN_CACHE_LOCK = ReentrantLock()
 
 # Shipped solutions for the standard parameter points (the `cosmology()`
@@ -978,14 +1038,15 @@ const _STANDARD_BBN_CACHE_LOCK = ReentrantLock()
 const _BBN_STORE_FILE = joinpath(@__DIR__, "..", "data", "bbn", "standard_solutions.dat")
 
 function _load_bbn_store()
-    isfile(_BBN_STORE_FILE) || return Vector{Tuple{NTuple{8,Float64},BBNSolution}}()
-    out = Vector{Tuple{NTuple{8,Float64},BBNSolution}}()
+    isfile(_BBN_STORE_FILE) || return Vector{Tuple{NTuple{9,Float64},BBNSolution}}()
+    out = Vector{Tuple{NTuple{9,Float64},BBNSolution}}()
     nY = length(NUCLIDES)
     for line in eachline(_BBN_STORE_FILE)
         (startswith(line, "#") || isempty(strip(line))) && continue
         v = parse.(Float64, split(line))
         length(v) == 8 + nY + 5 || continue
-        key = NTuple{8,Float64}(v[1:8])
+        # The stored points are all at the reference CMB temperature.
+        key = (NTuple{8,Float64}(v[1:8])..., _TCMB_REF)
         Y = v[9:8+nY]
         Y_p, Y_pn, DH, He3H, Li7H = v[(8+nY+1):end]
         push!(out, (key, BBNSolution(key[1], key[3], Y, Y_p, Y_pn, DH, He3H, Li7H)))
@@ -996,7 +1057,7 @@ end
 # Loaded lazily at first use: a `const = _load_bbn_store()` would run at
 # precompile time and freeze whatever the file contained THEN (including
 # nothing at all) into the compiled image.
-const _BBN_STORE = Ref{Union{Nothing,Vector{Tuple{NTuple{8,Float64},BBNSolution}}}}(nothing)
+const _BBN_STORE = Ref{Union{Nothing,Vector{Tuple{NTuple{9,Float64},BBNSolution}}}}(nothing)
 
 function _get_bbn_store()
     if _BBN_STORE[] === nothing
@@ -1008,7 +1069,7 @@ end
 function _stored_standard_bbn(key)
     for (k, sol) in _get_bbn_store()
         ok = true
-        for i in 1:8
+        for i in eachindex(key)
             if abs(k[i] - key[i]) > 1e-10 * max(abs(key[i]), 1e-30)
                 ok = false
                 break
@@ -1031,19 +1092,19 @@ function _solve_standard_bbn_key(key; use_store=true)
     ħc_MeVcm = 197.3269804e-13
     MeV4_to_gcm3 = 1.602176634e-6 / ħc_MeVcm^3 / (2.99792458e10)^2
     function composition_extra(Tγ)
-        a = scale_factor_at(Tγ)
+        a = scale_factor_at(Tγ; Tcmb=key[9])
         de = key[6] * a^(-3 * (1 + key[7] + key[8])) *
             exp(-3 * key[8] * (1 - a))
         1.87834e-29 * (key[5] / a^2 + de) / MeV4_to_gcm3
     end
-    bbn(; ω_b=key[1], ω_m=key[2], N_eff=key[3], τ_n=key[4],
+    bbn(; ω_b=key[1], ω_m=key[2], N_eff=key[3], τ_n=key[4], Tcmb=key[9],
         ρ_extra=composition_extra)
 end
 
 function _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n;
-    ω_k=0.0, ω_de=0.0, w0=-1.0, wa=0.0)
+    ω_k=0.0, ω_de=0.0, w0=-1.0, wa=0.0, Tcmb=_TCMB_REF)
     key = (Float64(ω_b), Float64(ω_m), Float64(N_eff), Float64(τ_n),
-        Float64(ω_k), Float64(ω_de), Float64(w0), Float64(wa))
+        Float64(ω_k), Float64(ω_de), Float64(w0), Float64(wa), Float64(Tcmb))
     stored = lock(_STANDARD_BBN_CACHE_LOCK) do
         get!(_STANDARD_BBN_CACHE, key) do
             _solve_standard_bbn_key(key)
@@ -1055,9 +1116,16 @@ function _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n;
     _copy_bbn(stored)
 end
 
+"""
+    Y_He_bbn(ω_b, N_eff; ω_m = 0, ω_k = 0, ω_de = 0,
+        w0 = -1, wa = 0, τ_n = 878.4)
+
+Primordial helium mass fraction, for feeding straight into recombination.
+This is what `cosmology()` calls when `Y_He` is not given.
+"""
 function Y_He_bbn(ω_b, N_eff; ω_m=0.0, ω_k=0.0, ω_de=0.0,
-    w0=-1.0, wa=0.0, τ_n=878.4)
-    _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n; ω_k, ω_de, w0, wa).Y_p
+    w0=-1.0, wa=0.0, τ_n=878.4, Tcmb=_TCMB_REF)
+    _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n; ω_k, ω_de, w0, wa, Tcmb).Y_p
 end
 
 "The full primordial abundance solution carried by `c`, or `nothing` for manual Yp."
@@ -1095,13 +1163,15 @@ therefore handed to the network without a radiation-era substitution.
 """
 function bbn(c::Cosmology; τ_n=878.4, ξ_νe=nothing, kwargs...)
     ω_b = Ω_b(c) * c.h^2
+    # Decaying CDM enters through `composition_extra` with its own ρ(a), and a warm relic
+    # is still relativistic here, so N_eff counts it.
     ω_m = (Ω_b(c) + Ω_c(c)) * c.h^2
     # N_eff from the actual neutrino content, not from a remembered input.
     N_eff = _N_eff_of(c)
     ξweak = ξ_νe === nothing ? _electron_neutrino_xi(c) : float(ξ_νe)
     if haskey(kwargs, :ρ_extra)
         # An explicit hook takes precedence, as documented by the low-level API.
-        return bbn(; ω_b, ω_m, N_eff, τ_n, ξ_ν=ξweak, kwargs...)
+        return bbn(; ω_b, ω_m, N_eff, τ_n, ξ_ν=ξweak, Tcmb=c.Tcmb, kwargs...)
     end
 
     # Preserve the cosmology's exact curvature and dark-energy history during
@@ -1115,13 +1185,14 @@ function bbn(c::Cosmology; τ_n=878.4, ξ_νe=nothing, kwargs...)
     ρc0_gcm3 = c.h^2 * 1.87834e-29
     function composition_extra(Tγ)
         qke = get(kwargs, :qke_history, nothing)
-        a = qke === nothing ? scale_factor_at(Tγ) : qke_scale_factor(qke, Tγ)
+        a = qke === nothing ? scale_factor_at(Tγ; Tcmb=c.Tcmb) :
+            qke_scale_factor(qke, Tγ; Tcmb=c.Tcmb)
         rel = sum((ρ_over_ρc0(s, a) for s in c.species
             if s isa Curvature || s isa AbstractDarkEnergy ||
                s isa DecayingCDM || s isa DecayRadiation); init=0.0)
         ρc0_gcm3 * rel / MeV4_to_gcm3
     end
-    bbn(; ω_b, ω_m, N_eff, τ_n, ξ_ν=ξweak,
+    bbn(; ω_b, ω_m, N_eff, τ_n, ξ_ν=ξweak, Tcmb=c.Tcmb,
         ρ_extra=composition_extra, kwargs...)
 end
 

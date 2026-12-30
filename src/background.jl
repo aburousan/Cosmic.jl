@@ -75,6 +75,22 @@ _Ω_or_zero(c, S) = (s = get_species(c, S); s === nothing ? 0.0 : s.Ω)
 Ω_k(c::Cosmology) = _Ω_or_zero(c, Curvature)
 Ω_m(c::Cosmology) = ρ_matter(c, 1.0)
 
+"Density today of all dark matter and baryons: `Ω_m` without the neutrinos."
+Ω_cb(c::Cosmology) = sum(ρ_over_ρc0(s, 1.0) for s in c.species
+    if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} ||
+       (s isa MassiveNeutrinos && _is_warm(s)); init=0.0)
+
+"""
+ω_cb = a³ρ_cb h² evaluated at recombination. Equal to `Ω_cb·h²` unless dark matter decays
+in between, in which case today's density understates what was there.
+"""
+function _ω_cb_rec(c::Cosmology; a=1 / 1101)
+    ρ = sum(ρ_over_ρc0(s, a) for s in c.species
+        if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} ||
+           (s isa MassiveNeutrinos && _is_warm(s)); init=0.0)
+    ρ * a^3 * c.h^2
+end
+
 "Dark-energy density today, whatever the flavour."
 Ω_de(c::Cosmology) = sum(Ω0(s) for s in c.species if s isa AbstractDarkEnergy; init=0.0)
 
@@ -167,9 +183,12 @@ different angle than it would in flat space, so
 Angular-diameter and luminosity distances are built on D_M, not D_C, which is
 the piece the old code was missing.
 """
-function transverse_comoving_distance(c::Cosmology, z::Real; kws...)
+transverse_comoving_distance(c::Cosmology, z::Real; kws...) =
+    _transverse_from_radial(c, comoving_distance(c, z; kws...))
+
+"Transverse comoving distance subtended at radial comoving distance `D_C`."
+function _transverse_from_radial(c::Cosmology, D_C)
     Ωk = Ω_k(c)
-    D_C = comoving_distance(c, z; kws...)
     D_H = hubble_distance(c)
     if Ωk > 0
         sq = sqrt(Ωk)
@@ -194,21 +213,15 @@ angular_diameter_distance(c::Cosmology, z::Real; kws...) =
     angular_diameter_distance(c, z₁, z₂)
 
 Angular-diameter distance between two redshifts, the quantity gravitational
-lensing needs. Note this is *not* D_A(z₂) - D_A(z₁); the curvature-correct
-form (Hogg 1999 eq. 19) is used.
+lensing needs. Note this is *not* D_A(z₂) - D_A(z₁): the radial separation is
+projected through the spatial curvature, which holds for every χ.
 """
 function angular_diameter_distance(c::Cosmology, z₁::Real, z₂::Real; kws...)
-    Ωk = Ω_k(c)
-    D_H = hubble_distance(c)
-    D_M1 = transverse_comoving_distance(c, z₁; kws...)
-    D_M2 = transverse_comoving_distance(c, z₂; kws...)
-    if Ωk ≈ 0
-        return (D_M2 - D_M1) / (1 + z₂)
-    end
-    # Curved case: propagate through the hyperbolic/trigonometric addition law.
-    term1 = D_M2 * sqrt(1 + Ωk * D_M1^2 / D_H^2)
-    term2 = D_M1 * sqrt(1 + Ωk * D_M2^2 / D_H^2)
-    return (term1 - term2) / (1 + z₂)
+    # Work from the radial separation, not from the two D_M values. The addition
+    # law written with square roots, D_M2·√(1+Ω_k D_M1²/D_H²) - ..., stands for
+    # sin(χ₂-χ₁) = sinχ₂cosχ₁ - sinχ₁cosχ₂ with cos χ replaced by +√(1-sin²χ),
+    # which has the wrong sign beyond the equator (χ > π/2) of a closed universe.
+    _transverse_from_radial(c, comoving_distance(c, z₁, z₂; kws...)) / (1 + z₂)
 end
 
 """
@@ -230,31 +243,33 @@ distance_modulus(c::Cosmology, z::Real; kws...) =
 """
     comoving_volume(c, z)
 
-All-sky comoving volume out to `z`, in Mpc³, with the curvature correction
-(Hogg 1999 eq. 29).
+All-sky comoving volume out to `z`, in Mpc³: V = 4π ∫₀^{D_C} S_K(r)² dr with S_K
+the sin/sinh projection. With s = √|Ω_k|/D_H and y = 2sD_C the integral is
+
+    V = π/s³ · (sinh y - y)   (open),      V = π/s³ · (y - sin y)   (closed).
+
+It is written in the radial distance because the usual form in terms of D_M needs
+an arcsine, whose principal branch is wrong past the equator of a closed universe.
 """
 function comoving_volume(c::Cosmology, z::Real; kws...)
     Ωk = Ω_k(c)
-    D_H = hubble_distance(c)
-    D_M = transverse_comoving_distance(c, z; kws...)
-    if Ωk ≈ 0
-        return 4π / 3 * D_M^3
-    end
-    x = sqrt(abs(Ωk)) * D_M / D_H
-    pref = 4π * D_H^3 / (2 * Ωk)
-    if Ωk > 0
-        return pref * (D_M / D_H * sqrt(1 + Ωk * D_M^2 / D_H^2) - asinh(x) / sqrt(Ωk))
-    else
-        return pref * (D_M / D_H * sqrt(1 + Ωk * D_M^2 / D_H^2) - asin(x) / sqrt(-Ωk))
-    end
+    D_C = comoving_distance(c, z; kws...)
+    iszero(Ωk) && return 4π / 3 * D_C^3
+    s = sqrt(abs(Ωk)) / hubble_distance(c)
+    y = 2s * D_C
+    # y³/6 (1 ± y²/20 + y⁴/840 ± ...): the closed forms cancel to nothing at small y.
+    sg = Ωk > 0 ? 1 : -1
+    bracket = y < 0.1 ? y^3 / 6 * (1 + sg * y^2 / 20 + y^4 / 840 + sg * y^6 / 60480) :
+              sg * ((Ωk > 0 ? sinh(y) : sin(y)) - y)
+    π / s^3 * bracket
 end
 
 # --- Times ------------------------------------------------------------------
 
 """
-    age(c, z; unit = :Gyr)
+    age(c, z)
 
-Age of the universe at redshift `z`: t = ∫₀^a da/(a H(a)).
+Age of the universe in Gyr at redshift `z`: t = ∫₀^a da/(a H(a)).
 """
 function age(c::Cosmology, z::Real=0.0; rtol=1e-10)
     a_end = scale_factor(z)
@@ -402,12 +417,14 @@ end
 # in the dark-energy closure (fixed point — converges in a few passes because DE
 # barely feeds back on the early expansion). Γ in 1/Mpc; Ω_ini is the density
 # parameter the dcdm *would* have today with Γ = 0.
-function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12), npass=4)
+function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12),
+    maxpass=50, closure_tol=1e-10)
     H0 = Constants.H0_in_invMpc(h)
     Ω_static0 = ρ_static(1.0)
     Ω_DE = 1.0 - Ω_static0 - Ω_ini            # first guess: as if no decay
     local sol, Ωd0, Ωr0
-    for _ in 1:npass
+    converged = false
+    for _ in 1:maxpass
         H(x, ρd, ρr) = H0 * sqrt(ρ_static(exp(x)) + ρd + ρr + Ω_DE * de_shape(exp(x)))
         function rhs!(du, u, p, x)
             ρd, ρr = exp(u[1]), exp(u[2])
@@ -425,14 +442,22 @@ function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12
             Tsit5(); reltol=1e-10, abstol=1e-12)
         Ωd0 = exp(sol(0.0)[1])
         Ωr0 = exp(sol(0.0)[2])
-        Ω_DE = 1.0 - Ω_static0 - Ωd0 - Ωr0
+        Ω_next = 1.0 - Ω_static0 - Ωd0 - Ωr0
+        converged = abs(Ω_next - Ω_DE) < closure_tol
+        Ω_DE = Ω_next
+        converged && break
     end
+    converged || error("decaying-dark-matter background: the dark-energy closure " *
+                       "did not converge in $maxpass passes")
     s = sol
     xi = x_ini
     lnρd = x -> s(clamp(x, xi, 0.0))[1]
     lnρr = x -> s(clamp(x, xi, 0.0))[2]
     (; lnρd, lnρr, Ω_dcdm0=Ωd0, Ω_dr0=Ωr0)
 end
+
+# radiation beyond the neutrinos, in units of N_eff
+_extra_Neff(ΔN::Real, Ωγ, h) = float(ΔN)
 
 """
     cosmology(; h, Ω_b, Ω_c, Ω_k, Tcmb, N_eff, m_ν, w0, wa, ...)
@@ -453,6 +478,10 @@ number of slots. `ξ_ν` sets mass-slot degeneracies; `ξ_νe` separately sets t
 electron-flavour degeneracy entering BBN weak rates. When every slot has the
 same ξ, `ξ_νe` is inferred from it.
 
+`ΔN_eff` adds radiation that never interacts, on top of the neutrinos: a number, or the
+gravitational-wave background returned by [`sigw_spectrum`](@ref). Like `N_eff` it enters
+the expansion, BBN and the CMB. `τ_n` is the neutron lifetime in seconds used for BBN.
+
 Dark energy: `w0`/`wa` select CPL. For anything more exotic, pass `w_func`,
 an arbitrary function of `a`.
 
@@ -472,6 +501,7 @@ function cosmology(;
     Ω_k=0.0,
     Tcmb=2.7255,
     N_eff=3.044,
+    ΔN_eff=0.0,
     m_ν=[0.06, 0.0, 0.0],
     ξ_ν=nothing,
     ξ_νe=nothing,
@@ -485,6 +515,7 @@ function cosmology(;
     dV_scf=nothing,
     φ0_scf=1.0,
     Yp=:bbn,
+    τ_n=878.4,
     w0=-1.0,
     wa=0.0,
     w_func=nothing,
@@ -550,7 +581,7 @@ function cosmology(;
     end
 
     ν_species = Species[]
-    N_massless_eff = 0.0
+    N_massless_eff = _extra_Neff(ΔN_eff, Ωγ, h)
     for (i, m) in enumerate(masses)
         ξ = ξs[i]
         di = ν_dists[i]
@@ -657,11 +688,11 @@ function cosmology(;
             # histories through bbn(seed), even when its decay is very slow.
             bbn_result = _cached_standard_bbn(Ω_b * h^2,
                 (Ω_b + Ω_c) * h^2,
-                N_eff_bbn, 878.4; ω_k=Ω_k * h^2, ω_de=Ω_DE * h^2, w0, wa)
+                N_eff_bbn, τ_n; ω_k=Ω_k * h^2, ω_de=Ω_DE * h^2, w0, wa, Tcmb)
         else
             # Arbitrary w(a), scalar-field histories, and nonzero electron-
             # neutrino chemical potentials are evaluated from the full model.
-            bbn_result = bbn(seed)
+            bbn_result = bbn(seed; τ_n)
         end
         Yp = bbn_result.Y_p
     end

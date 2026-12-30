@@ -1,8 +1,8 @@
 """
 Finite-temperature (plasma) QED corrections to the n <-> p weak rates.
 
-Brown & Sawyer (2001), as laid out in Pitrou et al. Phys. Rep. 754 (2018) eq. 107 and
-§5.15-5.16. This is the last correction of the four, and the one that closes the gap to
+Brown & Sawyer (2001), eq. (5.15), as laid out in Pitrou et al. Phys. Rep. 754 (2018),
+eq. (107). This is the last correction of the four, and the one that closes the gap to
 CLASS/PRIMAT.
 
 Everything above the Born rate so far has been a *zero-temperature* correction: the
@@ -335,8 +335,7 @@ function _thermal_interpolants()
         cubic_spline_interpolation(lnT, Float64.(d[:, 3]); extrapolation_bc=Line()))
 end
 
-const _TH_NP = Ref{Any}(nothing)
-const _TH_PN = Ref{Any}(nothing)
+const _TH_STD = Ref{Any}(nothing)      # (n→p, p→n) at ξ = 0, published together
 const _TH_XI = Dict{Float64,Tuple{Any,Any}}()
 const _TH_XI_LOCK = ReentrantLock()
 
@@ -344,13 +343,14 @@ const _TH_XI_LOCK = ReentrantLock()
 function _thermal_lookup(T_γ, s, ξ_ν=0.0)
     T_γ / 8.617333262e-11 < 10^8.2 && return 0.0
     if iszero(ξ_ν)
-        if _TH_NP[] === nothing
-            a, b = _thermal_interpolants()
-            _TH_NP[] = a
-            _TH_PN[] = b
+        std = _TH_STD[]
+        if std === nothing
+            std = lock(_TH_XI_LOCK) do
+                _TH_STD[] === nothing && (_TH_STD[] = _thermal_interpolants())
+                _TH_STD[]
+            end
         end
-        itp = s > 0 ? _TH_NP[] : _TH_PN[]
-        return itp(log(T_γ))
+        return (s > 0 ? std[1] : std[2])(log(T_γ))::Float64
     end
     key = Float64(ξ_ν)
     pair = lock(_TH_XI_LOCK) do

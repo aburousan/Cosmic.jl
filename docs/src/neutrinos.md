@@ -25,8 +25,9 @@ downstream — background density and pressure, and the momentum-resolved
 free-streaming hierarchy — is built from it.
 
 `FermiDirac(ξ)` carries a degeneracy parameter ``\xi = \mu/T`` (a lepton
-asymmetry). A nonzero ``\xi`` enhances the relativistic energy density by the
-exact factor
+asymmetry). Its ``f_0`` is the neutrino-plus-antineutrino pair average,
+``[f(q-\xi)+f(q+\xi)]/2``. A nonzero ``\xi`` enhances the relativistic energy
+density by the exact factor
 
 ```math
 \frac{\rho_\nu(\xi)}{\rho_\nu(0)} = 1 + \frac{30}{7}\left(\frac{\xi}{\pi}\right)^2
@@ -36,6 +37,14 @@ exact factor
 which is what `degenerate_Neff_factor` returns and what a degenerate species
 contributes as extra ``\Delta N_{\rm eff}``. Set per-species asymmetries with
 `cosmology(ξ_ν = [ξ1, ξ2, ξ3])` or one common value with `ξ_ν = 0.1`.
+Each massive species is evolved on its own distribution-specific momentum
+grid; no common-``f_0`` assumption is made.
+
+BBN charged-current rates require the electron-flavour chemical potential,
+which is not generally the same object as a list attached to mass slots.
+Cosmic infers `ξ_νe` only when every slot has a common ξ. For unequal values,
+pass `cosmology(ξ_νe=...)` explicitly; without a neutrino oscillation/QKE model
+there is no justified automatic mapping.
 
 `TabulatedNu(f0, dlnf0)` accepts an arbitrary distribution — non-thermal
 relics, sterile admixtures — as callables for ``f_0(q)`` and

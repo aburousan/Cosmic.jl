@@ -1,27 +1,26 @@
 """
 Scalar-induced gravitational waves (SIGW): the stochastic background sourced at
 second order by the primordial curvature spectrum, the smoking-gun counterpart
-of primordial-black-hole formation. Everything here is the exact semianalytic
-Kohri–Terada calculation (arXiv:1804.08577) — their eqs. (6), (17), (27) — with
-no fits: the two-dimensional (t,s) integral over the primordial spectrum is done
-by adaptive quadrature against any P_ζ(k), including a computed inflaton
+of primordial-black-hole formation. Any P_ζ(k) can be used, including a computed inflaton
 spectrum (`InflatonSpectrum`) or the `Cosmology.primordial` callable.
 
-During radiation domination the induced Ω_GW(k) freezes (GWs redshift like the
-radiation background), so the observable today is
+[`sigw_spectrum`](@ref) solves the potentials and the waves in the Standard Model plasma
+(sigw_plasma.jl). This file holds the analytic solution for w = c_s² = 1/3 (Kohri & Terada,
+arXiv:1804.08577, eqs. 6, 17, 27), which tests it and serves other particle contents. There
+Ω_GW(k) freezes after horizon entry, and today
 
-    Ω_GW,0(k) h² = Ω_GW,RD(k) · Ω_r,0 h² · (g_*(T_k)/g_{*,0})(g_{*s,0}/g_{*s}(T_k))^{4/3}
+    Ω_GW,0(k) h² = Ω_GW,RD(k) · Ω_γ,0 h² · (g_ρ(T_k)/2)(g_{s,0}/g_s(T_k))^{4/3}
 
-with the g_* factor an optional user hook (defaults to 1; the standard constant
-approximation for T ≫ 100 GeV multiplies by ≈ 0.39 — pass `g_factor` for
-precision work). Frequency map: f[Hz] = k[Mpc⁻¹] · c/(2π Mpc) = 1.5457e-15 · k.
+with the Standard Model g_ρ(T), g_s(T) (lattice QCD included) at horizon entry, T_k from
+[`horizon_temperature`](@ref). Around the QCD crossover this differs from the full
+calculation by tens of per cent. Frequency map: f[Hz] = k[Mpc⁻¹] · c/(2π Mpc) = 1.5457e-15 · k.
 
 The integrated background is radiation and counts toward N_eff:
 
     ΔN_eff = (8/7)(11/4)^{4/3} · (1/Ω_γ,0) ∫ Ω_GW,0(k) dln k,
 
-which `sigw_ΔNeff` evaluates — wire it against the BBN/CMB bound before
-believing any large peak — an integrated background this large is excluded regardless of any detector curve.
+which `sigw_ΔNeff` evaluates. Pass the spectrum itself as `cosmology(ΔN_eff = s)` to put its
+energy into the expansion, BBN and the CMB.
 """
 
 using QuadGK: quadgk
@@ -100,38 +99,61 @@ end
 const _f_of_k_Hz = Constants.c_SI / (2π * Constants.Mpc_SI)   # 1.546e-15 Hz per 1/Mpc
 
 """
-    sigw_spectrum(Pζ, c::Cosmology; kmin, kmax, nk = 60, g_factor = k -> 1.0)
+    sigw_spectrum(Pζ, c::Cosmology; kmin, kmax, nk = 60, plasma = PlasmaHistory(c),
+                  g_factor = nothing, rtol = 1e-4, kwargs...)
 
 Today's induced-GW spectrum Ω_GW,0(k)h² for primordial spectrum `Pζ` (callable;
 pass `k -> primordial_power(c, k)` to use the cosmology's own, or an
-[`InflatonSpectrum`](@ref) directly). `g_factor(k)` is the relative g_*
-correction (defaults to 1; ≈ 0.39 for modes entering above the electroweak
-scale — supply your own for precision).
+[`InflatonSpectrum`](@ref) directly). `ks` sets the wavenumbers explicitly.
+
+The kernel is solved in the Standard Model plasma, with its g_*(T), w(T), c_s²(T) and the
+viscosity of the neutrinos. `kwargs` go to [`sigw_kernel`](@ref); `backend = CUDABackend()`
+uses a GPU. Wavenumbers below 10⁵/Mpc enter the horizon after neutrino decoupling, when the
+plasma is not one fluid; those use the radiation-era kernel.
+
+For another particle content pass `g_factor(k)`, which multiplies today's radiation density
+(photons and three massless neutrinos) and also selects the radiation-era kernel.
 """
-function sigw_spectrum(Pζ, c::Cosmology; kmin, kmax, nk=60, g_factor=k -> 1.0,
-    rtol=1e-5)
-    Ωr = Ω_r(c) * c.h^2                 # radiation density today ×h²
-    ks = exp.(range(log(kmin), log(kmax); length=nk))
-    Ω = [Ω_gw_rd(Pζ, k; rtol) * Ωr * g_factor(k) for k in ks]
+function sigw_spectrum(Pζ, c::Cosmology; kmin, kmax, nk=60,
+    ks=exp.(range(log(kmin), log(kmax); length=nk)), g_factor=nothing, rtol=1e-4,
+    plasma=nothing, kwargs...)
+    H = _sigw_plasma(plasma, c, kmax, g_factor)
+    supp = _sigw_reach(Pζ, kmin, kmax)
+    Ω = map(ks) do k
+        H === nothing || k < _K_PLASMA ? Ω_gw_rd(Pζ, k; rtol) * _gw_dilution(c, k, g_factor) :
+        sigw_today(H, (p, q) -> Pζ(p) * Pζ(q), k, c; ksupp=supp, rtol, kwargs...)
+    end
     SIGWSpectrum(ks, _f_of_k_Hz .* ks, Ω)
 end
+
+# The support that matters for waves in kmin..kmax. At the edges a tiny 𝒫_ζ(q) can multiply
+# the peak of 𝒫_ζ(p), so the cut is far below the peak.
+_sigw_reach(Pζ, kmin, kmax) = _sigw_support(Pζ, 1e-3kmin, 80kmax; rel=1e-25, n=4000)
+
+_sigw_plasma(plasma, c, kmax, g_factor) =
+    g_factor !== nothing || kmax < _K_PLASMA ? nothing : something(plasma, PlasmaHistory(c))
+
+# Ω_GW,0 h² per unit Ω_GW at horizon entry. Neutrinos count as radiation whatever their
+# mass: they were relativistic when these modes entered.
+_gw_dilution(c::Cosmology, k, ::Nothing) = _Ω_radiation_at(c, horizon_temperature(c, k)) * c.h^2
+_gw_dilution(c::Cosmology, k, g_factor) = Ω_γ(c) * g_star_ρ(1e-6) / 2 * c.h^2 * g_factor(k)
 
 """
     sigw_ΔNeff(s::SIGWSpectrum, c::Cosmology)
 
 The integrated background as extra relativistic species,
-ΔN_eff = (8/7)(11/4)^{4/3} ∫ Ω_GW,0 dln k / Ω_γ,0. Check it against the
-BBN/CMB bound (≲ 0.3) before trusting large peaks — and for a real gate, feed
-it back into `cosmology(N_eff = 3.044 + ΔN_eff)` and rerun BBN.
+ΔN_eff = (8/7)(11/4)^{4/3} ∫ Ω_GW,0 dln k / Ω_γ,0. `cosmology(ΔN_eff = s)` adds it to the
+radiation, so that the expansion, BBN and the CMB all feel it.
 """
-function sigw_ΔNeff(s::SIGWSpectrum, c::Cosmology)
+sigw_ΔNeff(s::SIGWSpectrum, c::Cosmology) = _extra_Neff(s, Ω_γ(c), c.h)
+function _extra_Neff(s::SIGWSpectrum, Ωγ, h)
     lnk = log.(s.k)
-    Ω = s.Ωh² ./ c.h^2
+    Ω = s.Ωh² ./ h^2
     acc = 0.0
     for i in 1:(length(lnk)-1)
         acc += 0.5 * (Ω[i] + Ω[i+1]) * (lnk[i+1] - lnk[i])
     end
-    (8 / 7) * (11 / 4)^(4 / 3) * acc / Ω_γ(c)
+    (8 / 7) * (11 / 4)^(4 / 3) * acc / Ωγ
 end
 
 # --- primordial non-Gaussianity in the induced background --------------------
@@ -330,11 +352,10 @@ drawn ∝ 𝒫_ζ (cancelling the peaked factors), giving
     Ω_Z = (4/3)F_NL² A² · E[cos2φ₁ · I(u,v)I(u',v') · uu'/(vv'w³) · 𝒫_ζ(wk) · W_u W_u'],
 
 A = ∫𝒫_ζ dln k. Returns the estimate and its 1σ Monte-Carlo error; use
-`Threads.nthreads() > 1` for speed. This is *one* of the two connected f_NL²
-diagrams — the companion "C" term (their eq. 37) is not yet included; its free
-momentum has no direct spectrum leg and needs an angle-solving sampler.
+`Threads.nthreads() > 1` for speed. The other connected f_NL² diagram is
+[`sigw_C_connected`](@ref). `II` is the product of two kernels.
 """
-function sigw_Z_connected(Pζ, k; f_NL, ksupp, N=8_000_000, seed=12345)
+function sigw_Z_connected(Pζ, k; f_NL, ksupp, N=8_000_000, seed=12345, II=_sigw_II)
     F = 3 / 5 * f_NL
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
     lnk, cdf, A = _sigw_lnk_cdf(Pζ, es[1], es[2])
@@ -363,7 +384,7 @@ function sigw_Z_connected(Pζ, k; f_NL, ksupp, N=8_000_000, seed=12345)
             w2 = 1 + u^2 + up^2 + 2u * up * (st * stp * cos(φ) + ct * ctp) - 2u * ct - 2up * ctp
             w2 <= 0 && continue
             w = sqrt(w2)
-            val = cos(2φ) * _sigw_II(u, v, up, vp) * (u * up / (v * vp * w^3)) *
+            val = cos(2φ) * II(u, v, up, vp) * (u * up / (v * vp * w^3)) *
                   Pζ(w * k) * Wu * Wup
             isfinite(val) || continue
             s += val
@@ -402,7 +423,7 @@ the expectation over all trials (rejected samples count as 0). Returns the
 estimate and its 1σ Monte-Carlo error. Validated against the monochromatic
 collapse (independent 2D quadrature) as the spectrum narrows.
 """
-function sigw_C_connected(Pζ, k; f_NL, ksupp, N=32_000_000, seed=4242)
+function sigw_C_connected(Pζ, k; f_NL, ksupp, N=32_000_000, seed=4242, II=_sigw_II)
     F = 3 / 5 * f_NL
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
     lnk, cdf, A = _sigw_lnk_cdf(Pζ, es[1], es[2])
@@ -436,7 +457,7 @@ function sigw_C_connected(Pζ, k; f_NL, ksupp, N=32_000_000, seed=4242)
             abs(cφ) > 1 && continue
             sφ = sqrt(1 - cφ^2)
             sφ == 0 && continue
-            val = cos(2 * acos(cφ)) * _sigw_II(u, v, up, vp) * v * Wu * Wv /
+            val = cos(2 * acos(cφ)) * II(u, v, up, vp) * v * Wu * Wv /
                   (up^2 * vp * w * st * stp * sφ)
             isfinite(val) || continue
             s += val
@@ -510,7 +531,7 @@ end
 """
     sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk = 40, f_NL = 0, g_NL = 0,
                      connected = false, f4 = false, gnl_loops = false,
-                     N = 16_000_000, rtol = 1e-3, g_factor = k -> 1.0)
+                     N = 16_000_000, rtol = 1e-3, g_factor = nothing)
 
 Today's induced-GW spectrum Ω_GW,0(k)h² including the primordial-NG corrections.
 The default sums the Gaussian piece, the disconnected f_NL² ("hybrid") term, and
@@ -526,33 +547,46 @@ the linear-g_NL rescaling. The flags add the further validated contributions:
 `kmin`/`kmax` are the curvature-spectrum support. Still not included: the
 connected higher-order diagrams (f_NL⁴ planar/non-planar, g_NL² tri/ring,
 g_NL³ ring3 — see the module note). With `f_NL = g_NL = 0` this returns exactly
-the Gaussian [`sigw_spectrum`](@ref).
+the Gaussian [`sigw_spectrum`](@ref). Kernel, `plasma`, `g_factor` and `kwargs` are as there.
 """
-function sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk=40, f_NL=0.0, g_NL=0.0,
+function sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk=40,
+    ks=exp.(range(log(kmin), log(kmax); length=nk)), f_NL=0.0, g_NL=0.0,
     connected=false, f4=false, gnl_loops=false, N=16_000_000, rtol=1e-3,
-    g_factor=k -> 1.0)
-    Ωr = Ω_r(c) * c.h^2
+    g_factor=nothing, plasma=nothing, kwargs...)
     ksupp = _sigw_support(Pζ, kmin, kmax)   # trim to where 𝒫_ζ actually lives
     gfac = g_NL == 0 ? 0.0 :
            gnl_loops ? sigw_gnl_reducible(Pζ; kmin, kmax, g_NL) :
            sigw_gnl_factor(Pζ; kmin, kmax, g_NL)
-    conv = (f_NL == 0 && !f4) ? nothing :
+    conv = f_NL == 0 ? (x -> 0.0) :
            _sigw_conv_table(Pζ, ksupp[1], ksupp[2]; ksupp, rtol)
-    ks = exp.(range(log(kmin), log(kmax); length=nk))
+    F² = (3 / 5 * f_NL)^2
+    # all disconnected diagrams share the Gaussian kernel
+    source(p, q) = begin
+        a, b, ca, cb = Pζ(p), Pζ(q), conv(p), conv(q)
+        (1 + gfac) * a * b + F² * (ca * b + cb * a) + (f4 ? F²^2 * ca * cb : 0.0)
+    end
+    connected = connected && f_NL != 0
+    H = _sigw_plasma(plasma, c, kmax, g_factor)
+    supp = _sigw_reach(Pζ, kmin, kmax)
     Ω = map(ks) do k
-        # Gaussian piece via the fast validated (t,s) integrator; the (u,v) kernel
-        # form gives the identical number but is kept only as the cross-check.
-        Ωg = Ω_gw_rd(Pζ, k; rtol)
-        Ωng = Ωg * (1 + gfac)
-        if f_NL != 0
-            Ωng += sigw_hybrid(Pζ, k; f_NL, ksupp, conv, rtol)
-            if connected
-                Ωng += sigw_Z_connected(Pζ, k; f_NL, ksupp, N)[1]
-                Ωng += sigw_C_connected(Pζ, k; f_NL, ksupp, N)[1]
-            end
-            f4 && (Ωng += sigw_f4_reducible(Pζ, k; f_NL, ksupp, conv, rtol))
+        if H === nothing || k < _K_PLASMA
+            Ωk = _sigw_omega_ts(source, k; rtol)
+            connected && (Ωk += sigw_Z_connected(Pζ, k; f_NL, ksupp, N)[1] +
+                                sigw_C_connected(Pζ, k; f_NL, ksupp, N)[1])
+            return Ωk * _gw_dilution(c, k, g_factor)
         end
-        Ωng * Ωr * g_factor(k)
+        lo, hi = max(supp[1], 1e-3k), min(supp[2], 80k)
+        reach = connected ? (1e-3k, max(hi, 3ksupp[2] + k)) : (lo, hi)
+        reach[2] > reach[1] || return 0.0
+        K = sigw_kernel(H, k, reach; kwargs...)
+        Ωk = hi > lo && 2hi > k ?
+             _sigw_quadrature(K, source, k, lo, hi; rtol) * (k / _H0_Mpc(c))^2 / 12 * c.h^2 : 0.0
+        if connected
+            II = _plasma_II(K, c)
+            Ωk += sigw_Z_connected(Pζ, k; f_NL, ksupp, N, II)[1] +
+                  sigw_C_connected(Pζ, k; f_NL, ksupp, N, II)[1]
+        end
+        Ωk
     end
     SIGWSpectrum(ks, _f_of_k_Hz .* ks, Ω)
 end

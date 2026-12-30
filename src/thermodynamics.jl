@@ -41,7 +41,7 @@ using OrdinaryDiffEq: ODEProblem, solve, Rodas5P
 using Interpolations: linear_interpolation, Line
 using Roots: find_zero, Bisection
 using QuadGK: quadgk
-using SpecialFunctions: erfc
+using SpecialFunctions: erfc, gamma
 
 const _C = Constants
 
@@ -279,6 +279,62 @@ function injection_rate(inj::Injection, c::Cosmology, z, t_s)
 end
 
 """
+    DarkMatterScattering(; m, σ0, n = 0)
+
+Elastic scattering of dark matter of mass `m` (GeV) on protons with momentum-transfer cross
+section σ0 vⁿ, `σ0` in cm² and v in units of c. Pass it to [`recombination`](@ref): the
+temperatures of dark matter and gas are then evolved together, and the perturbations feel
+the drag between the two fluids,
+
+    θ̇_χ ∋ R_χ(θ_b − θ_χ),   R_χ = a ρ_b Y_H σ0 N_n v̄ⁿ⁺¹/(m + m_p),
+    v̄² = T_χ/m + T_b/m_p + ⟨V²⟩/3,   N_n = 2^{(5+n)/2} Γ(3+n/2)/(3√π)
+
+(Dvorkin, Blum & Kamionkowski, arXiv:1311.2937; Boddy et al., arXiv:1808.00001, eqs. 1-3, 9).
+⟨V²⟩ is the relative bulk velocity in ΛCDM, 10⁻⁸ before z = 10³ and ∝ (1+z)² after. It is
+negligible for n ≥ 0; for n < 0 it stands in for a non-linear term. Scattering on helium is
+not included.
+"""
+struct DarkMatterScattering
+    m::Float64
+    σ0::Float64
+    n::Int
+    function DarkMatterScattering(; m, σ0, n=0)
+        m > 0 && σ0 >= 0 || throw(ArgumentError("m must be positive and σ0 non-negative"))
+        n > -5 || throw(ArgumentError("n must be larger than -5"))
+        new(m, σ0, n)
+    end
+end
+
+const _GeV_SI = 1.602176634e-10                 # J
+# k_B T/mc² for a mass in GeV
+_thermal(T, m) = _C.k_B_SI * T / (m * _GeV_SI)
+const _m_p_GeV = 0.93827208816
+
+"Comoving drag rate R_χ (1/Mpc) of dark matter at `T_χ` on gas at `T_b` (K)."
+function drag_rate(s::DarkMatterScattering, c::Cosmology, z, T_b, T_χ)
+    N = 2^((5 + s.n) / 2) * gamma(3 + s.n / 2) / (3sqrt(π))
+    V² = 1e-8 * min(1.0, (1 + z) / 1e3)^2
+    v² = _thermal(T_χ, s.m) + _thermal(T_b, _m_p_GeV) + V² / 3
+    ρ_H = (1 - c.Yp) * Ω_b(c) * _C.ρ_crit_SI(c.h) * (1 + z)^3               # kg/m³
+    M = (s.m + _m_p_GeV) * _GeV_SI / _C.c_SI^2                              # kg
+    ρ_H * s.σ0 * 1e-4 / M * N * v²^((s.n + 1) / 2) * _C.Mpc_SI / (1 + z)
+end
+# rate at which T_χ relaxes to T_b, per e-fold
+_heat_exchange(s, c, z, T_b, T_χ) =
+    2 * s.m / (s.m + _m_p_GeV) * drag_rate(s, c, z, T_b, T_χ) * (1 + z) / H_Mpc(c, scale_factor(z))
+
+# T_χ/T_γ from a = 10⁻¹⁰ to `z_end`, while the gas is at the photon temperature
+function _early_dm_temperature(s::DarkMatterScattering, c::Cosmology, z_end)
+    xs = range(log(1e-10), -log(1 + z_end); length=2000)
+    rate(x, r) = (z = exp(-x) - 1; T = c.Tcmb * (1 + z); _heat_exchange(s, c, z, T, r * T))
+    r0 = find_zero(r -> rate(xs[1], r) * (1 - r) - r, (0.0, 1.0), Bisection())
+    f(u, _, x) = [rate(x, u[1]) * (1 - u[1]) - u[1]]
+    sol = _finished(solve(ODEProblem(f, [r0], (xs[1], xs[end])), Rodas5P(); reltol=1e-9,
+            abstol=1e-14, saveat=xs), "dark-matter temperature")
+    xs, [u[1] for u in sol.u]
+end
+
+"""
     reionization_x_e(reio, c, z, x_rec)
 
 Free-electron fraction including reionization, smoothly matched onto the residual
@@ -303,13 +359,25 @@ end
 
 # --- The RECFAST system -----------------------------------------------------
 
+"Running integral of samples `f` with spacing `h`; each cell uses the cubic through four nodes."
+function _cumulative(f, h)
+    n = length(f)
+    F = zeros(n)
+    F[2] = h / 24 * (9f[1] + 19f[2] - 5f[3] + f[4])
+    for i in 3:(n-1)
+        F[i] = F[i-1] + h / 24 * (-f[i-2] + 13f[i-1] + 13f[i] - f[i+1])
+    end
+    F[n] = F[n-1] + h / 24 * (9f[n] + 19f[n-1] - 5f[n-2] + f[n-3])
+    F
+end
+
 """
     RecombinationSolution
 
 Interpolated thermal history. Call the accessors rather than touching fields:
 [`x_e`](@ref), [`T_matter`](@ref), [`n_e`](@ref).
 """
-struct RecombinationSolution{C,I1,I2,I3,I4,I5}
+struct RecombinationSolution{C,I1,I2,I3,I4,I5,S}
     cosmo::C
     x_e_interp::I1     # log(1+z) -> x_e, including reionization
     T_m_interp::I2     # log(1+z) -> T_matter [K]
@@ -318,6 +386,8 @@ struct RecombinationSolution{C,I1,I2,I3,I4,I5}
     τrec_interp::I5    # log(1+z) -> optical depth from recombination alone
     z_min::Float64
     z_max::Float64
+    dm::S              # dark-matter temperature and scattering model, or nothing
+    injection::Injection
 end
 
 """
@@ -374,6 +444,7 @@ function recombination(c::Cosmology;
     triplets=true,          # 2³P₁ -> 1¹S₀ intercombination channel
     reionization=Reionization(),
     injection=no_injection,
+    scattering=nothing,     # DarkMatterScattering, or nothing
     hydrogen=:recfast,      # :recfast, or :hyrec for the HyRec-2020 SWIFT model
     reltol=1e-10, abstol=1e-12)
 
@@ -386,7 +457,7 @@ function recombination(c::Cosmology;
     # SWIFT correction-function sensitivities: offsets of this cosmology from the
     # fit's fiducial, scaled as in HyRec (wrap_hyrec.c / rec_swift_hyrec_dxHIIdlna).
     T0fid3 = (2.7255 / c.Tcmb)^3
-    dω_cb = ((Ω_b(c) + Ω_c(c)) * c.h^2 - 0.14175) * T0fid3
+    dω_cb = (_ω_cb_rec(c) - 0.14175) * T0fid3
     dω_bH = (Ω_b(c) * c.h^2 * (1 - c.Yp) - 0.02242 * (1 - 0.246738546372)) * T0fid3
     dNeff = _N_eff_of(c) - 3.046
     # HyRec's hydrogen model needs its rate tables (0.004 < T_R < 0.4 eV, i.e.
@@ -429,6 +500,14 @@ function recombination(c::Cosmology;
 
     m_He = _C.m_He_SI
 
+    # H(z) as a spline. With a massive neutrino E(a) contains an adaptive momentum
+    # integral, whose error jumps by roundoff-sized amounts whenever it subdivides.
+    # The stiff solver differentiates the right-hand side in z and at reltol = 1e-10
+    # it resolves those jumps: 270 000 steps and 30 s instead of 2 600 and 0.3 s.
+    # The spline reproduces the integral to better than 1e-11.
+    lnH_nodes = range(0.0, log(1 + z_start) + 0.01; length=2000)
+    lnH_of = _smooth_table(lnH_nodes, [log(H_SI(c, expm1(y))) for y in lnH_nodes])
+
     function rhs!(du, u, p, z)
         x_H = clamp(u[1], 0.0, 1.0)
         x_HeII = clamp(u[2], 0.0, 1.0)
@@ -437,7 +516,7 @@ function recombination(c::Cosmology;
         T_r = Tr(z)
         nH = n_H_of_z(c, z)
         n_He_tot = fHe * nH
-        Hz = H_SI(c, z)
+        Hz = exp(lnH_of(log(1 + z)))
         x_e = x_H + fHe * x_HeII
         Adb = _debroglie(T_m)
 
@@ -570,6 +649,15 @@ function recombination(c::Cosmology;
               (3 * _C.m_e_SI * _C.c_SI) * x_e / (1 + fHe + x_e)
         dTm = Γ_C * (T_m - T_r) / (Hz * (1 + z)) + 2 * T_m / (1 + z) - du_inj
 
+        if scattering !== nothing
+            T_χ = exp(u[4])
+            Γχ = _heat_exchange(scattering, c, z, T_m, T_χ)
+            μ_b = _C.m_H_SI * (1 + 3.9715 * fHe) / (1 + fHe + x_e) * _C.c_SI^2 / _GeV_SI
+            share = μ_b * Ω_c(c) / (scattering.m * Ω_b(c))       # n_χ/n_gas
+            dTm += share * Γχ * (T_m - T_χ) / (1 + z)
+            du[4] = (2 - Γχ * (T_m / T_χ - 1)) / (1 + z)
+        end
+
         du[1] = dxH
         du[2] = dxHe
         du[3] = dTm / T_m
@@ -578,9 +666,13 @@ function recombination(c::Cosmology;
 
     st = saha_state(c, z_start)
     u0 = [st.x_H, st.x_HeII, log(Tr(z_start))]
+    if scattering !== nothing
+        x_early, r_early = _early_dm_temperature(scattering, c, z_start)
+        push!(u0, log(r_early[end] * Tr(z_start)))
+    end
 
     prob = ODEProblem(rhs!, u0, (z_start, z_end))
-    sol = solve(prob, Rodas5P(); reltol, abstol)
+    sol = _finished(solve(prob, Rodas5P(); reltol, abstol), "recombination")
 
     # Resample onto a log(1+z) grid: x_e varies over five decades and a linear
     # z grid wastes almost all its points where nothing happens.
@@ -601,8 +693,8 @@ function recombination(c::Cosmology;
         tms[i] = exp(uu[3])
     end
 
-    # Accumulate the two optical depths once, on the same grid, by trapezoid in
-    # log(1+z). Recomputing τ from scratch inside every visibility() call is a
+    # Accumulate the two optical depths once, on the same grid, by a fourth-order
+    # rule in log(1+z). Recomputing τ from scratch inside every visibility() call is a
     # nested quadrature and turns any sweep over redshift into an O(N²) crawl --
     # and the perturbation layer evaluates τ and g at every step of every mode.
     #
@@ -621,26 +713,31 @@ function recombination(c::Cosmology;
         dτr[i] = xes_rec[i] * pre
     end
 
-    τs = similar(zs)
-    τds = similar(zs)
-    τrs = similar(zs)
-    τs[1] = τds[1] = τrs[1] = 0.0
-    for i in 2:length(zs)
-        h = lz[i] - lz[i-1]
-        τs[i] = τs[i-1] + 0.5 * h * (dτ[i] + dτ[i-1])
-        τds[i] = τds[i-1] + 0.5 * h * (dτd[i] + dτd[i-1])
-        τrs[i] = τrs[i-1] + 0.5 * h * (dτr[i] + dτr[i-1])
-    end
+    τs, τds, τrs = _cumulative.((dτ, dτd, dτr), step(lz))
 
-    RecombinationSolution(
-        c,
-        linear_interpolation(lz, xes; extrapolation_bc=Line()),
-        linear_interpolation(lz, tms; extrapolation_bc=Line()),
-        linear_interpolation(lz, τs; extrapolation_bc=Line()),
-        linear_interpolation(lz, τds; extrapolation_bc=Line()),
-        linear_interpolation(lz, τrs; extrapolation_bc=Line()),
-        float(z_end), float(z_start),
-    )
+    table(y) = _smooth_table(lz, y)
+    dm = nothing
+    if scattering !== nothing
+        # ln T_χ over ln(1+z), the early solution joined to the coupled one
+        l_early = -reverse(collect(x_early))
+        keep = findall(>(last(lz) + 1e-9), l_early)
+        l = vcat(collect(lz), l_early[keep])
+        lnT = vcat([sol(z)[4] for z in zs], (log.(reverse(r_early)) .+ log(c.Tcmb) .+ l_early)[keep])
+        dm = (; model=scattering,
+            lnT=interpolate(l, lnT, FritschCarlsonMonotonicInterpolation()))
+    end
+    RecombinationSolution(c, table(xes), table(tms), table(τs), table(τds), table(τrs),
+        float(z_end), float(z_start), dm, injection)
+end
+
+"""
+    T_dark_matter(r, z)
+
+Temperature (K) of dark matter that scatters on the gas; see [`DarkMatterScattering`](@ref).
+"""
+function T_dark_matter(r::RecombinationSolution, z)
+    r.dm === nothing && throw(ArgumentError("this history has no dark-matter scattering"))
+    exp(r.dm.lnT(clamp(log(1 + z), 0.0, log(1e10))))
 end
 
 """

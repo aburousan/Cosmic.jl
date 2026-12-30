@@ -30,6 +30,8 @@ using SpecialFunctions: sphericalbesselj
 using Interpolations: cubic_spline_interpolation, linear_interpolation, Line
 using QuadGK: quadgk
 
+const _SOURCE_A_MIN = 1e-5      # sources are tabulated from here to today
+
 """
     SourceFunction
 
@@ -58,7 +60,7 @@ the visibility function kills them away from last scattering -- so there is no
 cancellation to amplify and no tail to lose.
 """
 function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolution;
-    a_min=1e-5, nη=4000, sw=1.0, isw=1.0, dop=1.0, pol=1.0, Wlens=nothing)
+    a_min=_SOURCE_A_MIN, nη=4000, sw=1.0, isw=1.0, dop=1.0, pol=1.0, Wlens=nothing)
 
     k = p.k
     L = _layout(p)
@@ -75,11 +77,14 @@ function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolut
     gvb = zeros(nη)      # g · v_b
     gΠ = zeros(nη)      # g · Π
     ST0 = zeros(nη)      # the non-derivative part of S_T
+    φψ = zeros(nη)       # φ + ψ, for the ISW term
+    metric = _metric_evaluator(p)
+    u = zeros(L.n)
 
     for (i, x) in enumerate(xs)
         a = exp(x)
         z = redshift(a)
-        u = p.sol(x)
+        p.sol(u, x)
 
         κ̇ = bg.κ̇(x)
         τ = optical_depth(rec, z)
@@ -94,7 +99,8 @@ function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolut
 
         v_b = u[4] / k                      # v_b = θ_b / k
 
-        φ, ψ, φ̇ = _metric_at(c, p, u, L, a)
+        φ, ψ, _ = metric(u, x)
+        φψ[i] = φ + ψ
         # ψ' follows from φ' and the (slowly varying) anisotropic stress; taking
         # it numerically below is simpler and accurate enough for the ISW term,
         # which is a smooth, small contribution.
@@ -104,14 +110,6 @@ function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolut
         gvb[i] = g * v_b
         gΠ[i] = g * Π
         ST0[i] = g * (Θ0 + ψ + Π / 4)
-    end
-
-    # φ + ψ on the grid, for the ISW term (its η-derivative is taken numerically).
-    φψ = zeros(nη)
-    for (i, x) in enumerate(xs)
-        u = p.sol(x)
-        φ, ψ, _ = _metric_at(c, p, u, L, exp(x))
-        φψ[i] = φ + ψ
     end
 
     d_gvb = _ddη(gvb, ηs)
@@ -162,128 +160,258 @@ function _ddη(y, x)
     d
 end
 
-"Metric potentials and φ̇ at one grid point, reusing the perturbation state."
-function _metric_at(c::Cosmology, p::PerturbationSolution, u, L, a)
-    k = p.k
-    H0 = Constants.H0_in_invMpc(c.h)
-    ℋ_ = ℋ(c, a)
-    ργ = Ω_γ(c) / a^4
-    ρν = _Ω_or_zero(c, MasslessNeutrinos) / a^4
-    ρb = Ω_b(c) / a^3
-    ρc = Ω_c(c) / a^3
-    G = MassiveNuGrid(L.nq == 0 ? 1 : L.nq)
-    mν = Tuple(get_all_species(c, MassiveNeutrinos))
-    dc = _dcdm_params(c)
-    ρdc = dc === nothing ? 0.0 : exp(dc.lnρd(log(a)))
-    ρdr = dc === nothing ? 0.0 : exp(dc.lnρr(log(a)))
-    de = _fld_species(c)
-    ρfld = de === nothing ? 0.0 : ρ_over_ρc0(de, a)
-    wfld = de === nothing ? -1.0 : w(de, a)
-    mg = nothing
-    if p.mg !== nothing && log(a) >= p.mg.x_on
-        x = log(a)
-        αB = p.mg.α_B(x)
-        αK = p.mg.α_K(x)
-        begin
-            M2 = p.mg.M_star2(x)
-            rpm = (4 / 3) * (ργ + ρν) + ρb + ρc     # mg forbids dcdm/fld/mν
-            E2 = (ℋ_ / (a * H0))^2
-            mg = (αB, αK, p.mg.α_M(x), M2, -1.5 * rpm / E2,
-                3 * H0^2 * a^2 * rpm / (ℋ_^2 * M2))
-        end
-    end
-    _metric(u, L, k, spatial_curvature_K(c), a, ℋ_, H0, ργ, ρν, ρb, ρc, G, mν,
-        ρdc, ρdr, ρfld, wfld, false, 1.0, 0.0, mg)[1:3]
-end
-
 # --- Projection --------------------------------------------------------------
 
 """
     BesselTable
 
-Precomputed j_ℓ(x) on a uniform x grid, one row per ℓ.
+Precomputed j_ℓ(x) and j_ℓ′(x) on a uniform x grid, one row per ℓ.
 
 The projection integral evaluates j_ℓ at every (ℓ, k, η) triple, which for a real
-spectrum is order 1e9 calls -- far too many to compute from scratch. j_ℓ oscillates
-with period 2π in x, so a uniform grid with Δx ≈ 0.15 resolves it to well below the
-accuracy of everything else here, and linear interpolation off the table costs a
-few nanoseconds. This is what makes the whole calculation tractable, and is exactly
-what CAMB's `bessels.f90` exists to do.
+spectrum is order 1e9 calls -- far too many to compute from scratch. The table is read
+by cubic Hermite interpolation, whose error is dx⁴/384 ≈ 1e-6 at the default spacing.
+(Linear interpolation on the same nodes is off by dx²/8 ≈ 3e-3 at every extremum, always
+towards zero, and lowered C_ℓ by 0.3%.)
 """
 struct BesselTable
     ℓs::Vector{Int}
     xmax::Float64
     dx::Float64
-    tab::Matrix{Float64}    # [iℓ, ix]
+    tab::Matrix{Float64}    # j_ℓ  at [iℓ, ix]
+    dtab::Matrix{Float64}   # dx·j_ℓ′ at [iℓ, ix]
 end
 
-function BesselTable(ℓs::Vector{Int}, xmax; dx=0.15)
+function BesselTable(ℓs::AbstractVector{<:Integer}, xmax; dx=0.15)
     nx = ceil(Int, xmax / dx) + 2
     tab = zeros(length(ℓs), nx)
+    dtab = zeros(length(ℓs), nx)
     Threads.@threads for i in eachindex(ℓs)
         ℓ = ℓs[i]
-        for j in 1:nx
-            tab[i, j] = sphericalbesselj(ℓ, (j - 1) * dx)
+        tab[i, 1] = ℓ == 0 ? 1.0 : 0.0
+        dtab[i, 1] = ℓ == 1 ? dx / 3 : 0.0
+        for j in 2:nx
+            x = (j - 1) * dx
+            tab[i, j] = sphericalbesselj(ℓ, x)
+            dtab[i, j] = dx * (ℓ / x * tab[i, j] - sphericalbesselj(ℓ + 1, x))
         end
     end
-    BesselTable(ℓs, xmax, dx, tab)
+    BesselTable(collect(Int, ℓs), xmax, dx, tab, dtab)
 end
 
+"Cubic Hermite weights for (f₀, f₁, h f₀′, h f₁′) at fraction `t` of a cell."
+@inline _hermite(t) = ((1 + 2t) * (1 - t)^2, t^2 * (3 - 2t), t * (1 - t)^2, -t^2 * (1 - t))
+
 @inline function (B::BesselTable)(iℓ::Int, x::Float64)
-    x <= 0 && return 0.0
+    x < 0 && return 0.0
     t = x / B.dx
     j = floor(Int, t) + 1
     j >= size(B.tab, 2) && return 0.0
-    f = t - (j - 1)
-    @inbounds (1 - f) * B.tab[iℓ, j] + f * B.tab[iℓ, j+1]
+    w0, w1, d0, d1 = _hermite(t - (j - 1))
+    @inbounds w0 * B.tab[iℓ, j] + w1 * B.tab[iℓ, j+1] +
+              d0 * B.dtab[iℓ, j] + d1 * B.dtab[iℓ, j+1]
 end
 
-"""
-    Θ_ℓ_of_k(S, iℓ, B, η0)
+# The three flat projections, all of the form Θ_ℓ(k) = ∫ dη S(η) R_ℓ(k(η₀-η)):
+#
+#   temperature   S_T,  R = j_ℓ(x)
+#   E modes       g·Π,  R = (3/4)·√[(ℓ+2)!/(ℓ-2)!] · j_ℓ(x)/x²
+#   lensing       S_L,  R = j_ℓ(x)
+#
+# The 1/x² is why E-modes are sourced only by the *quadrupole* and vanish for a pure
+# monopole -- Thomson scattering polarizes only when the incident radiation is
+# anisotropic at ℓ = 2.
 
-Project the source onto multipole ℓ:  Θ_ℓ(k) = ∫ dη S_T(η) j_ℓ(k(η₀-η)).
-"""
-function Θ_ℓ_of_k(S::SourceFunction, iℓ::Int, B::BesselTable, η0)
-    acc = 0.0
-    η, ST = S.η, S.S_T
-    @inbounds for i in 1:(length(η)-1)
-        dη = η[i+1] - η[i]
-        f1 = ST[i] * B(iℓ, S.k * (η0 - η[i]))
-        f2 = ST[i+1] * B(iℓ, S.k * (η0 - η[i+1]))
-        acc += 0.5 * (f1 + f2) * dη
+_E_prefactor(ℓ) = ℓ < 2 ? 0.0 : 0.75 * sqrt(float((ℓ + 2) * (ℓ + 1) * ℓ * (ℓ - 1)))
+
+"Trapezoid weights of a non-uniform grid."
+function _trapezoid_weights(x)
+    w = zeros(length(x))
+    for i in 1:(length(x)-1)
+        h = (x[i+1] - x[i]) / 2
+        w[i] += h
+        w[i+1] += h
     end
-    acc
+    w
 end
 
 """
-    ΘE_ℓ_of_k(S, ℓ, η0)
-
-The E-mode transfer function. Polarization is generated only by the quadrupole Π
-at scattering, and its projection carries an extra geometric factor:
-
-    Θ^E_ℓ(k) = (3/4)·√[(ℓ+2)!/(ℓ-2)!] · ∫ dη g(η)Π(η) · j_ℓ(x)/x²,   x = k(η₀-η)
-
-The 1/x² is why E-modes are sourced only by the *quadrupole* and vanish for a pure
-monopole -- Thomson scattering polarizes only when the incident radiation is
-anisotropic at ℓ = 2.
+Source tables for all solved modes, `[iη, ik]`, plus the rule that reads them at the
+projection wavenumbers: mode `j` is Σ_m weight[m, j]·S[:, index[m, j]].
 """
-function ΘE_ℓ_of_k(S::SourceFunction, iℓ::Int, ℓ::Int, B::BesselTable, η0)
-    ℓ < 2 && return 0.0
-    # √[(ℓ+2)!/(ℓ-2)!] = √[(ℓ+2)(ℓ+1)ℓ(ℓ-1)]
-    pref = 0.75 * sqrt((ℓ + 2) * (ℓ + 1) * ℓ * (ℓ - 1))
-    acc = 0.0
-    η, SE = S.η, S.S_E
-    @inbounds for i in 1:(length(η)-1)
-        dη = η[i+1] - η[i]
-        f = 0.0
-        for (j, w) in ((i, 0.5), (i + 1, 0.5))
-            x = S.k * (η0 - η[j])
-            x < 1e-6 && continue
-            f += w * SE[j] * B(iℓ, x) / x^2
+struct ProjectionSources
+    η::Vector{Float64}
+    T::Matrix{Float64}
+    E::Matrix{Float64}
+    L::Matrix{Float64}          # no columns unless lensing is requested
+    index::Matrix{Int32}
+    weight::Matrix{Float64}
+end
+
+"Lagrange weights that read samples at `xs` off at `x`, through the nearest four nodes."
+function _lagrange4(xs, x)
+    n = length(xs)
+    i0 = clamp(searchsortedlast(xs, x) - 1, 1, n - 3)
+    idx = ntuple(m -> i0 + m - 1, 4)
+    w = ntuple(4) do m
+        prod(q == m ? 1.0 : (x - xs[idx[q]]) / (xs[idx[m]] - xs[idx[q]]) for q in 1:4)
+    end
+    idx, w
+end
+
+function _reading_rule(ks_solve, ks)
+    ks_solve == ks && return reshape(Int32.(eachindex(ks)), 1, :), ones(1, length(ks))
+    index = zeros(Int32, 4, length(ks))
+    weight = zeros(4, length(ks))
+    for (j, k) in enumerate(ks)
+        idx, w = _lagrange4(ks_solve, k)
+        index[:, j] .= idx
+        weight[:, j] .= w
+    end
+    index, weight
+end
+
+"""
+    _project_flat(backend, src, B, ks, η0) -> (ΘT, ΘE, ΘL)
+
+Project every source onto every multipole, `[iℓ, ik]`. `backend = nothing` runs on the
+CPU threads. The KernelAbstractions extension adds a method for GPU backends that does
+the same sums.
+"""
+function _project_flat(::Nothing, src::ProjectionSources, B::BesselTable, ks, η0)
+    nℓ, nη, nk = length(B.ℓs), length(src.η), length(ks)
+    lens = size(src.L, 2) > 0
+    ΘT, ΘE = zeros(nℓ, nk), zeros(nℓ, nk)
+    ΘL = zeros(lens ? nℓ : 0, lens ? nk : 0)
+    wη = _trapezoid_weights(src.η)
+    pE = _E_prefactor.(B.ℓs)
+    nx = size(B.tab, 2)
+    Threads.@threads for j in 1:nk
+        k = ks[j]
+        tT, tE, tL = zeros(nℓ), zeros(nℓ), zeros(nℓ)
+        @inbounds for i in 1:nη
+            x = k * (η0 - src.η[i])
+            x < 0 && continue
+            t = x / B.dx
+            n = floor(Int, t) + 1
+            n >= nx && continue
+            sT = sE = sL = 0.0
+            for m in axes(src.index, 1)
+                q, w = src.index[m, j], src.weight[m, j]
+                sT += w * src.T[i, q]
+                sE += w * src.E[i, q]
+                lens && (sL += w * src.L[i, q])
+            end
+            sT *= wη[i]
+            sE = x < 1e-6 ? 0.0 : sE * wη[i] / x^2
+            sL *= wη[i]
+            w0, w1, d0, d1 = _hermite(t - (n - 1))
+            @simd ivdep for l in 1:nℓ
+                jl = w0 * B.tab[l, n] + w1 * B.tab[l, n+1] +
+                     d0 * B.dtab[l, n] + d1 * B.dtab[l, n+1]
+                tT[l] += sT * jl
+                tE[l] += sE * jl
+                tL[l] += sL * jl
+            end
         end
-        acc += f * dη
+        ΘT[:, j] .= tT
+        ΘE[:, j] .= pE .* tE
+        lens && (ΘL[:, j] .= tL)
     end
-    pref * acc
+    ΘT, ΘE, ΘL
+end
+
+# Lowest wavenumber in units of 1/η₀. The quadrupole still collects 0.25% of its power from
+# below kη₀ = 0.7.
+const _K_MIN_ETA0 = 0.1
+
+"""
+Wavenumbers for the projection integrals. Θ_ℓ(k) oscillates with period 2π/η₀ ≈ 4.4e-4
+/Mpc at every k, and an under-sampled grid aliases: it returns a plausible spectrum with
+peaks in the wrong place. The default is linear at 1/12 of that period, going over to
+logarithmic where that is finer. An integer `nk` gives 10% log and 90% linear points
+split at k = 0.02 /Mpc.
+"""
+function _projection_k_grid(η0, kmax, nk)
+    kmin = _K_MIN_ETA0 / η0
+    if nk === nothing
+        Δk, Δlnk = 2π / η0 / 12, 0.01
+        k_split = min(Δk / Δlnk, kmax / 2)
+        lo = exp.(range(log(kmin), log(k_split); length=ceil(Int, log(k_split / kmin) / Δlnk) + 1))
+        return vcat(lo, range(k_split, kmax; length=ceil(Int, (kmax - k_split) / Δk) + 1)[2:end])
+    end
+    k_split = min(0.02, kmax / 2)
+    n_lo = min(max(80, nk ÷ 10), nk - 2)
+    Δk = (kmax - k_split) / (nk - n_lo)
+    if Δk > 2π / η0 / 6
+        @warn "cmb_spectra: nk is too small to resolve the oscillation of Θ_ℓ(k); omit it to use the automatic grid" Δk Δk_automatic = 2π / η0 / 12 nk maxlog = 1
+    end
+    vcat(exp.(range(log(kmin), log(k_split); length=n_lo)),
+        range(k_split, kmax; length=nk - n_lo + 1)[2:end])
+end
+
+"""
+    _solve_k_grid(bg, rec, kmax; n = nothing, k_cmb = kmax)
+
+Wavenumbers at which the hierarchy is solved when the projection interpolates the sources.
+The line-of-sight sources oscillate in k with two periods, and the spacing follows both:
+
+* 2π/r_s ≈ 0.04 /Mpc, the acoustic oscillations at recombination;
+* 2π/(η_reio - η_*) ≈ 0.0014 /Mpc, the quadrupole that free-streams from recombination
+  to reionization. It is the whole source of the E-mode bump at ℓ < 30, which comes from
+  k ≲ 100/η₀. A grid that knows only the first period gets that bump wrong by a factor of
+  several while everything above ℓ = 30 looks fine.
+
+Below the finer spacing the grid is logarithmic. Above `k_cmb` only the lensing potential
+is needed. It is smooth there, and the grid is logarithmic again. `n` rescales the density
+to a given number of modes.
+"""
+function _solve_k_grid(bg, rec, kmax; n=nothing, k_cmb=kmax)
+    kmin = _K_MIN_ETA0 / bg.η(0.0)
+    Δ_fine = 2π / bg.η(-log(7.0)) / 12
+    Δ_acoustic = 2π / sound_horizon(rec.cosmo, z_star(rec)) / 20
+    k_t = 150 / bg.η(0.0)
+    density(lk) = begin
+        k = exp(lk)
+        k > 1.05k_cmb && return 1 / 0.075
+        s = (1 + tanh((k - k_t) / (k_t / 4))) / 2
+        1 / min(0.075, (Δ_fine + s * (Δ_acoustic - Δ_fine)) / k)
+    end
+    lk = range(log(kmin), log(kmax); length=20_000)
+    N = _cumulative(density.(lk), step(lk))
+    m = n === nothing ? ceil(Int, N[end]) + 1 : Int(n)
+    m >= 4 || throw(ArgumentError("nk_solve must be at least 4"))
+    targets = range(0.0, N[end]; length=m)
+    ks = [exp(_interp_sorted(N, lk, t)) for t in targets]
+    ks[1], ks[end] = kmin, kmax
+    ks
+end
+
+function _interp_sorted(xs, ys, x)
+    i = clamp(searchsortedlast(xs, x), 1, length(xs) - 1)
+    ys[i] + (x - xs[i]) / (xs[i+1] - xs[i]) * (ys[i+1] - ys[i])
+end
+
+"Solve the modes `ks_solve`, build their sources, and project them at `ks`."
+function _flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic, mg=nothing,
+    nη=4000, sw=1.0, isw=1.0, dop=1.0, pol=1.0, Wlens=nothing, backend=nothing)
+    n = length(ks_solve)
+    lens = Wlens !== nothing
+    T, E = zeros(nη, n), zeros(nη, n)
+    L = zeros(nη, lens ? n : 0)
+    xs = range(log(_SOURCE_A_MIN), 0.0; length=nη)
+    η = [bg.η(x) for x in xs]
+    # High-k modes cost most and sit at the end of the grid, so hand modes out one by one.
+    _with_serial_blas() do
+        Threads.@threads :greedy for j in n:-1:1
+            p = solve_perturbations(c, bg, ks_solve[j]; lmax_γ, lmax_ν, ic, mg, saveat=xs)
+            S = source_function(c, bg, p; nη, sw, isw, dop, pol, Wlens)
+            T[:, j] .= S.S_T
+            E[:, j] .= S.S_E
+            lens && (L[:, j] .= S.S_L)
+        end
+    end
+    index, weight = _reading_rule(ks_solve, ks)
+    _project_flat(backend, ProjectionSources(η, T, E, L, index, weight), B, ks, bg.η(0.0))
 end
 
 "Unintegrated scalar sources required by the non-flat radial operators."
@@ -295,13 +423,14 @@ function _curved_scalar_source(c, bg, p; a_min=1e-5, nη=4000, Wlens=nothing)
     S0 = zeros(nη); S1 = similar(S0); S2 = similar(S0); SP = similar(S0)
     SL = Wlens === nothing ? Float64[] : zeros(nη)
     gtheta_b = zeros(nη)
+    metric = _metric_evaluator(p)
     for (i, x) in enumerate(xs)
         a = exp(x)
         u = p.sol(x)
         z = redshift(a)
         etau = exp(-optical_depth(p.rec, z))
         g = bg.κ̇(x) * etau
-        phi, psi, phidot = _metric_at(c, p, u, L, a)
+        phi, psi, phidot = metric(u, x)
         Wlens === nothing || (SL[i] = -Wlens(etas[i]) * (phi + psi))
         P = (u[L.iγ+2] + u[L.iG] + u[L.iG+2]) / 8
         # Exact integration-by-parts form of the Newtonian-gauge temperature
@@ -433,7 +562,7 @@ function D_ℓ(s::CMBSpectra, which::Symbol=:TT)
 end
 
 """
-    cmb_spectra(c, rec; lmax = 1500, nk = 3000, kmax = nothing, nk_solve = nothing)
+    cmb_spectra(c, rec; lmax = 1500, nk = nothing, kmax = nothing, nk_solve = :auto)
 
 Compute C_ℓ^TT, C_ℓ^EE and C_ℓ^TE.
 
@@ -448,35 +577,52 @@ Two grids matter and both are easy to under-resolve:
 * **k_max**. A multipole ℓ is sourced by k ≈ ℓ/η₀, so k_max must reach beyond
   ℓ_max/η₀ or the highest multipoles are simply missing power.
 
-Cost is one Boltzmann solve per k, threaded.
+The two scales of the problem get two grids. The fast oscillation belongs to the
+*projection* Θ_ℓ(k) = ∫ dη S(k,η) j_ℓ(k(η₀−η)), which is cheap. The sources S(k,η) vary
+more slowly in k and are what costs a Boltzmann solve, so the hierarchy is solved at ~300
+wavenumbers and the sources are read off cubically at the ~10⁴ projection wavenumbers.
 
-`nk_solve` decouples the two grids. The Bessel-scale oscillation above lives in
-the *projection* Θ_ℓ(k) = ∫ dη S(k,η) j_ℓ(k(η₀−η)); the line-of-sight source
-S(k,η) itself varies in k only on the sound-horizon scale Δk ≈ 2π/r_s ≈
-0.04 /Mpc. Passing `nk_solve = n` therefore solves the Boltzmann hierarchy on
-only `n` k-points, interpolates the source tables linearly onto the full
-`nk`-point grid, and projects densely — the exact integral, evaluated on
-interpolated sources. `nk_solve = 600` carries ~80 solve points per source
-oscillation and reproduces the all-k result to ≲0.1% while cutting the
-hierarchy cost ~8×. The default `nothing` solves at every k; tighten by raising
-`nk_solve` and confirming the spectra stop changing, same as any grid knob.
+* `nk = nothing` spaces the projection grid at 1/12 of 2π/η₀. An integer forces the older
+  grid with that many points.
+* `nk_solve = :auto` chooses the solved modes from the periods of the sources (see
+  `_solve_k_grid`). An integer rescales that grid to so many modes, and `nothing` solves
+  every projection wavenumber. Against 700 solved modes the default changes C_ℓ by less
+  than 0.1% at every ℓ ≤ 2500.
+
+In curved space every mode is solved, and `nk` defaults to 3000.
+
+`backend` moves the projection to a GPU. Load a GPU package and pass its
+KernelAbstractions backend, for example
+
+    using CUDA
+    cmb_spectra(c, rec; backend = CUDABackend())
+
+The sums are the same double-precision sums, so CPU and GPU agree to roundoff. The
+Boltzmann solves stay on the CPU threads.
 """
 function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
-    lmax=1500, nk=3000, kmax=nothing, lmax_γ=25, lmax_ν=32,
+    lmax=1500, nk=nothing, kmax=nothing, lmax_γ=25, lmax_ν=32,
     ℓs=nothing, nη=4000, sw=1.0, isw=1.0, dop=1.0, pol=1.0,
     lensing=false, lensing_kernel::Symbol=:lastscatter, ic::Symbol=:adiabatic,
-    nk_solve=nothing, mg::Union{Nothing,HorndeskiFunctions}=nothing)
+    nk_solve=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing, backend=nothing)
 
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
-    kmax === nothing && (kmax = 2.2 * lmax / η0)
+    # Θ_ℓ(k) starts at k = ℓ/η₀ and has a tail above it. A margin proportional to ℓ alone
+    # is too tight at small lmax, where Silk damping does not cut the tail: with 2.2·lmax
+    # and lmax = 1100, C_1000 comes out 0.6% low.
+    k_peaks = (1.5 * lmax + 2000) / η0
+    # A lens at distance χ < η₀ contributes to C_ℓ^φφ at k ≈ ℓ/χ. Cut at the peaks,
+    # C_ℓ^φφ comes out 9% low at ℓ = 150 for lmax = 400.
+    kmax === nothing && (kmax = lensing ? max(0.4, 6 * lmax / η0) : k_peaks)
+    k_cmb = lensing ? min(kmax, k_peaks) : kmax
     K = spatial_curvature_K(c)
     Wlens = lensing ? _lensing_kernel(c, bg, rec; kernel=lensing_kernel) : nothing
 
     if !iszero(K)
         (sw, isw, dop, pol) == (1.0, 1.0, 1.0, 1.0) || throw(ArgumentError(
             "effect switches are defined for the integrated flat source; curved spectra require all switches = 1"))
-        ks, qs, discrete = _scalar_mode_grid(K, nk, kmax)
+        ks, qs, discrete = _scalar_mode_grid(K, something(nk, 3000), kmax)
         ell_list = ℓs === nothing ? _default_ℓs(lmax) : collect(Int.(ℓs))
         nells = length(ell_list)
         ThetaT = zeros(nells, length(ks)); ThetaE = similar(ThetaT)
@@ -514,130 +660,48 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
         return CMBSpectra(ell_list, TT, EE, TE, φφ, Tφ)
     end
 
-    # Log-spaced at low k (where the spectrum is smooth and few modes matter),
-    # linear at high k (where the acoustic oscillations must be resolved).
-    #
-    # The linear spacing must be a small fraction of 2π/η₀ ≈ 4.4e-4. It is
-    # tempting to economise here and it does not fail loudly: at Δk = 4.8e-5 the
-    # first acoustic peak lands at ℓ = 180 instead of 221 and is 27% too high,
-    # which looks like a plausible spectrum rather than an artefact. Only at
-    # Δk ≲ 1.2e-5 does the peak converge onto CAMB's.
-    # For deliberately low-l runs kmax can lie below the usual 0.02/Mpc
-    # transition.  Keeping a fixed split in that case makes the second segment
-    # run backwards and invalidates the quadrature.
-    k_split = min(0.02, kmax / 2)
-    n_lo = min(max(80, nk ÷ 10), nk - 2)
-    n_hi = nk - n_lo
-    ks = vcat(exp.(range(log(5e-5), log(k_split); length=n_lo)),
-        range(k_split, kmax; length=n_hi + 1)[2:end])
-
-    # The acoustic peaks converge only for Δk ≲ 1.2e-5 in the linear segment
-    # (see the resolution note above). An under-resolved run does not fail
-    # loudly — it produces a plausible-looking spectrum with the first peak
-    # shifted and misweighted — and the error does NOT cancel between two
-    # cosmologies (different η₀ ⇒ different k-grids).
-    Δk_hi = (kmax - k_split) / n_hi
-    if Δk_hi > 1.5e-5
-        nk_need = ceil(Int, (kmax - k_split) / 1.2e-5 + n_lo)
-        @warn "cmb_spectra: k-grid under-resolved for converged acoustic peaks" Δk = Δk_hi Δk_converged = 1.2e-5 nk = nk nk_recommended = nk_need maxlog = 1
-    end
+    ks = _projection_k_grid(η0, kmax, nk)
 
     ℓ_list = ℓs === nothing ? _default_ℓs(lmax) : ℓs
     B = BesselTable(ℓ_list, kmax * η0 * 1.02)
-
     nℓ = length(ℓ_list)
-    ΘT = zeros(nℓ, length(ks))
-    ΘE = zeros(nℓ, length(ks))
-    ΘL = zeros(nℓ, length(ks))
 
-    if nk_solve === nothing
-        Threads.@threads for j in eachindex(ks)
-            k = ks[j]
-            p = solve_perturbations(c, bg, k; lmax_γ, lmax_ν, ic, mg)
-            S = source_function(c, bg, p; nη, sw, isw, dop, pol, Wlens)
-            for (i, ℓ) in enumerate(ℓ_list)
-                ΘT[i, j] = Θ_ℓ_of_k(S, i, B, η0)
-                ΘE[i, j] = ΘE_ℓ_of_k(S, i, ℓ, B, η0)
-                lensing && (ΘL[i, j] = Θφ_ℓ_of_k(S, i, B, η0))
-            end
-        end
-    else
-        # Source-interpolation fast path. The line-of-sight SOURCES S(k,η) are
-        # smooth in k — at fixed η they oscillate with the sound-horizon period
-        # Δk ≈ 2π/r_s ≈ 0.04 Mpc⁻¹ — while the transfer functions Θ_ℓ(k)
-        # oscillate on the far finer Bessel scale Δk ≈ π/η₀. So the expensive
-        # Boltzmann hierarchy needs solving only on a grid that resolves the
-        # sources; the dense projection grid reads them by interpolation.
-        #
-        # The solve grid must be *linear* across the whole acoustic range: the
-        # source oscillation has a fixed k-period, so a log segment reaching to
-        # k_split = 0.02 starves the first-peak region (k ≈ 0.015) of points —
-        # errors there sat at 0.7% while ℓ ≥ 400 converged to 0.03%. Log
-        # spacing is right only super-horizon, where the sources vary on the
-        # scale of k itself; hand over to linear at 1e-3, safely inside the
-        # horizon at recombination. With nk_solve = 600 the linear segment
-        # carries ~140 points per source oscillation.
-        k_log = min(1e-3, k_split)
-        n_log = max(40, nk_solve ÷ 15)
-        ks_solve = vcat(exp.(range(log(5e-5), log(k_log); length=n_log)),
-            range(k_log, kmax; length=nk_solve - n_log + 1)[2:end])
-        nks = length(ks_solve)
-        ST_s = Matrix{Float64}(undef, nks, nη)
-        SE_s = Matrix{Float64}(undef, nks, nη)
-        SL_s = lensing ? Matrix{Float64}(undef, nks, nη) : Matrix{Float64}(undef, 0, 0)
-        ηgrid = Ref{Vector{Float64}}()
-        Threads.@threads for j in 1:nks
-            p = solve_perturbations(c, bg, ks_solve[j]; lmax_γ, lmax_ν, ic, mg)
-            S = source_function(c, bg, p; nη, sw, isw, dop, pol, Wlens)
-            ST_s[j, :] = S.S_T
-            SE_s[j, :] = S.S_E
-            lensing && (SL_s[j, :] = S.S_L)
-            j == 1 && (ηgrid[] = S.η)
-        end
-        ηs_common = ηgrid[]
-        Threads.@threads for j in eachindex(ks)
-            k = ks[j]
-            # bracketing weights on the solve grid
-            jr = searchsortedfirst(ks_solve, k)
-            jl = clamp(jr - 1, 1, nks - 1)
-            jr = jl + 1
-            w = (k - ks_solve[jl]) / (ks_solve[jr] - ks_solve[jl])
-            w = clamp(w, 0.0, 1.0)
-            ST = @views (1 - w) .* ST_s[jl, :] .+ w .* ST_s[jr, :]
-            SE = @views (1 - w) .* SE_s[jl, :] .+ w .* SE_s[jr, :]
-            SL = lensing ? (@views (1 - w) .* SL_s[jl, :] .+ w .* SL_s[jr, :]) :
-                 Float64[]
-            S = SourceFunction(k, ηs_common, ST, SE, SL)
-            for (i, ℓ) in enumerate(ℓ_list)
-                ΘT[i, j] = Θ_ℓ_of_k(S, i, B, η0)
-                ΘE[i, j] = ΘE_ℓ_of_k(S, i, ℓ, B, η0)
-                lensing && (ΘL[i, j] = Θφ_ℓ_of_k(S, i, B, η0))
-            end
-        end
-    end
+    ks_solve = nk_solve === nothing ? ks :
+               _solve_k_grid(bg, rec, kmax; n=nk_solve === :auto ? nothing : nk_solve, k_cmb)
+    ΘT, ΘE, ΘL = _flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic, mg, nη,
+        sw, isw, dop, pol, Wlens, backend)
 
     Tcmb_μK = c.Tcmb * 1e6
-    TT = zeros(nℓ)
-    EE = zeros(nℓ)
-    TE = zeros(nℓ)
-    φφ = lensing ? zeros(nℓ) : Float64[]
-    Tφ = lensing ? zeros(nℓ) : Float64[]
-    for i in 1:nℓ
-        fT(j) = primordial_power(c, ks[j]) * ΘT[i, j]^2 / ks[j]
-        fE(j) = primordial_power(c, ks[j]) * ΘE[i, j]^2 / ks[j]
-        fX(j) = primordial_power(c, ks[j]) * ΘT[i, j] * ΘE[i, j] / ks[j]
-        TT[i] = 4π * _trapz(fT, ks) * Tcmb_μK^2
-        EE[i] = 4π * _trapz(fE, ks) * Tcmb_μK^2
-        TE[i] = 4π * _trapz(fX, ks) * Tcmb_μK^2
-        if lensing
-            fL(j) = primordial_power(c, ks[j]) * ΘL[i, j]^2 / ks[j]
-            fTL(j) = primordial_power(c, ks[j]) * ΘT[i, j] * ΘL[i, j] / ks[j]
-            φφ[i] = 4π * _trapz(fL, ks)
-            Tφ[i] = 4π * _trapz(fTL, ks) * Tcmb_μK
-        end
-    end
+    # Trapezoid weights of ∫ dk/k 𝒫(k). Past k_cmb the temperature and polarization
+    # sources are not resolved (nor needed).
+    𝒫 = [primordial_power(c, k) / k for k in ks]
+    w = 4π .* 𝒫 .* _trapz_weights(ks)
+    n_cmb = searchsortedlast(ks, k_cmb)
+    w_cmb = 4π .* 𝒫[1:n_cmb] .* _trapz_weights(ks[1:n_cmb])
+    TT = _k_integral(w_cmb, ΘT, ΘT) .* Tcmb_μK^2
+    EE = _k_integral(w_cmb, ΘE, ΘE) .* Tcmb_μK^2
+    TE = _k_integral(w_cmb, ΘT, ΘE) .* Tcmb_μK^2
+    φφ = lensing ? _k_integral(w, ΘL, ΘL) : Float64[]
+    Tφ = lensing ? _k_integral(w_cmb, ΘT, ΘL) .* Tcmb_μK : Float64[]
 
     CMBSpectra(ℓ_list, TT, EE, TE, φφ, Tφ)
+end
+
+"Weights of the trapezoid rule on the nodes `x`."
+function _trapz_weights(x)
+    n = length(x)
+    [(x[min(j + 1, n)] - x[max(j - 1, 1)]) / 2 for j in 1:n]
+end
+
+"Σ_j w[j] A[i,j] B[i,j] for every row i, over the columns that `w` covers."
+function _k_integral(w::Vector{Float64}, A::AbstractMatrix{Float64}, B::AbstractMatrix{Float64})
+    out = zeros(size(A, 1))
+    @inbounds for j in eachindex(w)
+        @simd for i in eachindex(out)
+            out[i] += w[j] * A[i, j] * B[i, j]
+        end
+    end
+    out
 end
 
 "Trapezoid over the k-grid, with f given as a function of index."
@@ -701,31 +765,18 @@ Passing `PrimordialMatrix([:adiabatic]; amp=[A_s;;], tilt=[n_s;;])` reproduces t
 ordinary adiabatic `cmb_spectra`.
 """
 function cmb_spectra(c::Cosmology, rec::RecombinationSolution, prim::PrimordialMatrix;
-    lmax=2500, nk=3000, kmax=nothing, lmax_γ=25, lmax_ν=32, ℓs=nothing, nη=4000)
+    lmax=2500, nk=nothing, nk_solve=:auto, kmax=nothing, lmax_γ=25, lmax_ν=32,
+    ℓs=nothing, nη=4000,
+    backend=nothing)
 
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
     K = spatial_curvature_K(c)
     iszero(K) || throw(ArgumentError(
         "correlated isocurvature spectra are implemented for flat geometry only"))
-    kmax === nothing && (kmax = 2.2 * lmax / η0)
+    kmax === nothing && (kmax = (1.5 * lmax + 2000) / η0)
 
-    k_split = min(0.02, kmax / 2)
-    n_lo = min(max(80, nk ÷ 10), nk - 2)
-    n_hi = nk - n_lo
-    ks = vcat(exp.(range(log(5e-5), log(k_split); length=n_lo)),
-        range(k_split, kmax; length=n_hi + 1)[2:end])
-
-    # The acoustic peaks converge only for Δk ≲ 1.2e-5 in the linear segment
-    # (see the resolution note above). An under-resolved run does not fail
-    # loudly — it produces a plausible-looking spectrum with the first peak
-    # shifted and misweighted — and the error does NOT cancel between two
-    # cosmologies (different η₀ ⇒ different k-grids).
-    Δk_hi = (kmax - k_split) / n_hi
-    if Δk_hi > 1.5e-5
-        nk_need = ceil(Int, (kmax - k_split) / 1.2e-5 + n_lo)
-        @warn "cmb_spectra: k-grid under-resolved for converged acoustic peaks" Δk = Δk_hi Δk_converged = 1.2e-5 nk = nk nk_recommended = nk_need maxlog = 1
-    end
+    ks = _projection_k_grid(η0, kmax, nk)
 
     ℓ_list = ℓs === nothing ? _default_ℓs(lmax) : ℓs
     B = BesselTable(ℓ_list, kmax * η0 * 1.02)
@@ -733,18 +784,12 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution, prim::PrimordialM
     nm = length(prim.modes)
 
     # Per-mode transfer functions on the shared (ℓ, k) grid.
-    ΘT = [zeros(nℓ, length(ks)) for _ in 1:nm]
-    ΘE = [zeros(nℓ, length(ks)) for _ in 1:nm]
-    for (m, mode) in enumerate(prim.modes)
-        Threads.@threads for j in eachindex(ks)
-            p = solve_perturbations(c, bg, ks[j]; lmax_γ, lmax_ν, ic=mode)
-            S = source_function(c, bg, p; nη)
-            for (i, ℓ) in enumerate(ℓ_list)
-                ΘT[m][i, j] = Θ_ℓ_of_k(S, i, B, η0)
-                ΘE[m][i, j] = ΘE_ℓ_of_k(S, i, ℓ, B, η0)
-            end
-        end
-    end
+    ks_solve = nk_solve === nothing ? ks :
+               _solve_k_grid(bg, rec, kmax; n=nk_solve === :auto ? nothing : nk_solve)
+    transfers = [_flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic=mode, nη, backend)
+                 for mode in prim.modes]
+    ΘT = first.(transfers)
+    ΘE = getindex.(transfers, 2)
 
     Tcmb_μK = c.Tcmb * 1e6
     TT = zeros(nℓ)

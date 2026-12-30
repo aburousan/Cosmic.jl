@@ -30,10 +30,26 @@ name the compilation. And the quoted abundances inherit the network's
 truncation — the full CNO extension relevant to the lithium problem at the
 ``10^{-4}`` level is not yet included.
 
+## Extra energy during BBN
+
+`bbn_density_response` differentiates the abundances with respect to an additional
+energy density ``\rho_X(T)``, one temperature bin at a time, and `bbn_expansion_modes`
+turns the result into the combinations of ``\rho_X(T)`` that the data constrain, in the
+manner of Cook & Meyers, Phys. Rev. D 113, 043519 (2026). `bbn_χ²` compares a solution
+with the observed abundances in `BBN_OBSERVED`. The two rate compilations disagree on
+D/H by about as much as the measurement error, so quote a result for both before reading
+a deuterium tension as new physics.
+
+The modes need not look like those of Cook & Meyers. Their Fig. 3 shows a first mode that is
+nearly the same in every temperature bin, although the abundances do not respond to a density
+at temperatures where nothing happens. The kernels here vanish there. A constant numerical
+offset in D/H between the perturbed and the reference run, of order ``10^{-5}``, would give
+such a flat mode. That explanation fits the figure but has not been confirmed.
+
 ## Reference
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["bbn.jl", "bbn_thermal.jl"]
+Pages   = ["bbn.jl", "bbn_thermal.jl", "bbn_expansion.jl"]
 Private = false
 ```

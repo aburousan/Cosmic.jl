@@ -89,11 +89,12 @@ end
 Solve the hierarchy on a grid of wavenumbers and tabulate the matter transfer
 function at redshift `z`. `k` is in 1/Mpc.
 
-By default this returns the *cold* (cdm+baryon) spectrum, the convention CAMB and
-CLASS report and the input the halo mass function and σ(R) want. Pass
-`total = true` for the total-matter spectrum that also includes massive-neutrino
-density perturbations (identical to cold for massless ν); HMcode's two-halo term
-uses this one.
+By default this returns the *cold* spectrum of everything but the neutrinos (cdm +
+baryons, plus decaying or warm dark matter if present): `pk_cb` in CLASS, `delta_nonu`
+in CAMB, and the input the halo mass function and σ(R) want. Pass `total = true` for
+the total-matter spectrum including massive-neutrino density perturbations, which is
+what CLASS and CAMB call the matter power spectrum (`pk`, `delta_tot`) and what
+HMcode's two-halo term uses. The two coincide for massless ν.
 
 With `nk = nothing` (the default) the grid comes from [`bao_k_grid`](@ref), which
 refines itself across the acoustic oscillations. Passing an integer `nk` forces a
@@ -104,7 +105,7 @@ One Boltzmann solve per mode: this is the expensive step, and it is embarrassing
 parallel, so the modes are threaded.
 """
 function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
-    z=0.0, kmin=1e-4, kmax=10.0, nk=nothing, lmax_γ=25, lmax_ν=32,
+    z=0.0, kmin=1e-4, kmax=10.0, nk=nothing, lmax_γ=25, lmax_ν=50,
     total::Bool=false,
     mg::Union{Nothing,HorndeskiFunctions}=nothing)
 
@@ -118,14 +119,48 @@ function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
     # HMcode's two-halo term wants the total. For massless ν the two coincide.
     δfun = total ? δ_matter_total_comoving : δ_matter_comoving
 
-    Threads.@threads for i in eachindex(logk)
-        k = exp(logk[i])
-        p = solve_perturbations(c, bg, k; lmax_γ, lmax_ν, mg)
-        δm[i] = δfun(p, a)
+    x = log(a)
+    _with_serial_blas() do
+        Threads.@threads :greedy for i in reverse(eachindex(logk))
+            p = solve_perturbations(c, bg, exp(logk[i]); lmax_γ, lmax_ν, mg,
+                a_end=a, saveat=[x - 0.01, x])
+            δm[i] = δfun(p, a)
+        end
     end
 
-    MatterPowerSpectrum(c, float(z), logk, δm,
-        linear_interpolation(logk, δm; extrapolation_bc=Line()))
+    MatterPowerSpectrum(c, float(z), logk, δm, TransferTable(logk, δm))
+end
+
+"""
+Interpolant of δ_m against ln k on a non-uniform grid: the cubic through the four
+nearest nodes, taken of ln|δ| (δ runs from k² to ln k, and is close to straight in these
+variables). Outside the grid it continues the two physical asymptotes, a power law at
+low k and δ ∝ ln k + const at high k. If δ changes sign, as it does past the cutoff of
+warm dark matter, the cubic is taken of δ itself.
+"""
+struct TransferTable
+    logk::Vector{Float64}
+    y::Vector{Float64}       # ln|δ|, or δ when `sgn == 0`
+    δ::Vector{Float64}
+    sgn::Float64
+end
+
+function TransferTable(logk, δ)
+    sgn = all(>(0), δ) ? 1.0 : all(<(0), δ) ? -1.0 : 0.0
+    TransferTable(logk, sgn == 0 ? copy(δ) : log.(abs.(δ)), δ, sgn)
+end
+
+function (T::TransferTable)(x)
+    xs, y, n = T.logk, T.y, length(T.logk)
+    x > xs[n] && return T.δ[n] + (x - xs[n]) * (T.δ[n] - T.δ[n-1]) / (xs[n] - xs[n-1])
+    v = if x < xs[1] || n < 4
+        i = clamp(searchsortedlast(xs, x), 1, n - 1)
+        y[i] + (x - xs[i]) * (y[i+1] - y[i]) / (xs[i+1] - xs[i])
+    else
+        idx, w = _lagrange4(xs, x)
+        sum(w[m] * y[idx[m]] for m in 1:4)
+    end
+    T.sgn == 0 ? v : T.sgn * exp(v)
 end
 
 """
@@ -180,7 +215,11 @@ function σ_R(P::MatterPowerSpectrum, R; rtol=1e-6)
         k = exp(logk)
         dimensionless_power(P, k) * top_hat_window(k * R)^2
     end
-    sqrt(quadgk(integrand, first(P.logk), last(P.logk); rtol)[1])
+    # `transfer` is piecewise linear in ln(k). Give every interpolation knot to
+    # the adaptive integrator so it never estimates one error polynomial across
+    # a derivative discontinuity. This also makes sigma_R stable as the k grid
+    # is refined, which is essential when f*sigma8 differentiates it in time.
+    sqrt(quadgk(integrand, P.logk...; rtol)[1])
 end
 
 """
@@ -203,11 +242,15 @@ ODE. That matters: with massive neutrinos (or any component that free-streams)
 growth *is* scale dependent, and the textbook ODE quietly assumes it is not. The
 default k = 1e-3 /Mpc is large-scale enough to recover the scale-independent
 answer in plain ΛCDM.
+
+The *comoving-gauge* density is used. The Newtonian-gauge one carries an extra
+3ℋθ/k² that is not small at this k: it biased D(z) by +2.4% at z = 1 and +19% at
+z = 5 relative to the growth equation.
 """
 function growth_factor(c::Cosmology, rec::RecombinationSolution, z; k=1e-3)
     bg = BackgroundCache(c, rec)
     p = solve_perturbations(c, bg, k)
-    δ_matter(p, scale_factor(z)) / δ_matter(p, 1.0)
+    δ_matter_comoving(p, scale_factor(z)) / δ_matter_comoving(p, 1.0)
 end
 
 """
@@ -221,6 +264,9 @@ function growth_rate(c::Cosmology, rec::RecombinationSolution, z; k=1e-3, h=1e-3
     p = solve_perturbations(c, bg, k)
     a = scale_factor(z)
     x = log(a)
-    d(xx) = log(abs(δ_matter(p, exp(xx))))
-    (d(x + h) - d(x - h)) / (2h)
+    d(xx) = log(abs(δ_matter_comoving(p, exp(xx))))
+    # The mode is solved up to a = 1. Near that end use a one-sided stencil of the
+    # same order instead of extrapolating the solution past its last step.
+    x + h <= 0 ? (d(x + h) - d(x - h)) / (2h) :
+    (3d(x) - 4d(x - h) + d(x - 2h)) / (2h)
 end

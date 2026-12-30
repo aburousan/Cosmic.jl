@@ -140,7 +140,9 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
     if forward
         Phi[1] = phi0
         if max_nonzero >= 1
-            Phi[2] = phi0 * (cotx - b / tan(b * x)) / _mode_root(sgnK, b, 1)
+            # phi0·b/tan(bx) = cos(bx)/sin_K(x). Written with the tangent it is 0·∞ at
+            # the nodes of the monopole, where it returned a whole tower of zeros.
+            Phi[2] = (cotx * phi0 - cos(b * x) / sinx) / _mode_root(sgnK, b, 1)
             for ell in 2:max_nonzero
                 Phi[ell+1] = ((2ell - 1) * cotx * Phi[ell] -
                     _mode_root(sgnK, b, ell - 1) * Phi[ell-1]) /

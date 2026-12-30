@@ -45,6 +45,22 @@ function _f13(r)
     elseif r < 5e-3
         # r→0: the 1/r² of the log term cancels the explicit 12/r²; leading -168.
         return (-168 + (928 / 5) * r^2) / 252
+    elseif r > 10
+        # r→∞: the polynomial and the logarithm cancel through O(r⁴), so the direct
+        # form loses four powers of r to roundoff (at r = 1e4 it returns +468
+        # instead of -0.387). Expanding 2·atanh(1/r) in s = 1/r² and cancelling the
+        # leading powers by hand leaves this convergent series, exact to roundoff.
+        s = 1 / r^2
+        acc = -158 + 12s
+        sn = 1.0
+        for n in 2:12
+            c = 7 / (2n + 1) - 19 / (2n - 1) + 15 / (2n - 3)
+            n >= 3 && (c -= 1 / (2n - 5))
+            n >= 4 && (c -= 2 / (2n - 7))
+            acc += 6c * sn
+            sn *= s
+        end
+        return acc / 252
     end
     logterm = (3 / r^3) * (r^2 - 1)^3 * (7r^2 + 2) * log(abs((1 + r) / (1 - r)))
     (12 / r^2 - 158 + 100r^2 - 42r^4 + logterm) / 252

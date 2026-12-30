@@ -16,8 +16,11 @@ the shape of the spectrum there, captured by the effective slope and curvature
 
     n_eff = -3 - dlnσ²/dlnR,   C = -d²lnσ²/dlnR²    at R = R_nl.
 
-`halofit_power` is Takahashi et al. (2012) with the Bird et al. (2012) massive-ν
-terms -- the coefficients are transcribed from CLASS 3.3.4's `halofit.c`, so it
+`halofit_power` is Takahashi et al. (2012) with massive-ν terms of the form
+introduced by Bird, Viel & Haehnelt (2012). The neutrino coefficients (0.977,
+47.48, 1.081 + 0.395n²) are the later refit to the Takahashi formula, taken from
+CLASS 3.3.4's `halofit.c`; they are not the ones printed in Bird et al., whose
+eqs. A6-A10 (2.080, 26.3, -6.49 + 1.44n²) go with the original halofit. It
 reproduces CLASS's own `pk_nl` and serves as the validation baseline.
 `hmcode_power` (in `hmcode.jl`) is the more accurate halo-model calculation and
 is the default for serious use.
@@ -81,16 +84,12 @@ end
 function _halofit_background(c::Cosmology, z)
     a = scale_factor(z)
     E2 = E(c, a)^2
-    ismatter(s) = s isa Baryons || s isa ColdDarkMatter || s isa MassiveNeutrinos
-    israd(s) = s isa Photons || s isa MasslessNeutrinos
-    Ω_m_z = sum(ρ_over_ρc0(s, a) for s in c.species if ismatter(s); init=0.0) / E2
-    Ω_r_z = sum(ρ_over_ρc0(s, a) for s in c.species if israd(s); init=0.0) / E2
+    Ω_m_z = ρ_matter(c, a) / E2
+    Ω_r_z = ρ_radiation(c, a) / E2
     Ω_v_z = 1 - Ω_m_z - Ω_r_z                       # CLASS convention (flat: = Ω_Λ(z))
-    # Massive neutrinos carry no fixed Ω field -- their density today follows
-    # from the phase-space integral -- and a model may hold several of them, so
-    # this sums Ω0 over the species rather than reading one off.
-    Ω_ν0 = sum(Ω0(s) for s in c.species if s isa MassiveNeutrinos; init=0.0)
-    Ω_m0 = Ω_m(c) + Ω_ν0
+    Ω_ν0 = sum(ρ_over_ρc0(s, 1.0) - 3P_over_ρc0(s, 1.0)
+        for s in c.species if s isa MassiveNeutrinos && !_is_warm(s); init=0.0)
+    Ω_m0 = Ω_m(c)
     fν = Ω_m0 > 0 ? Ω_ν0 / Ω_m0 : 0.0
     w_de = -1.0
     for s in c.species
@@ -129,8 +128,8 @@ function halofit_power(P::MatterPowerSpectrum)
     bg = _halofit_background(P.cosmo, P.z)
     Ωm, Ωv, w, fν = bg.Ω_m, bg.Ω_v, bg.w, bg.fν
 
-    # Takahashi 2012 eqs A6–A13, with the Bird 2012 β term and neutrino factors,
-    # transcribed from CLASS 3.3.4 external/Halofit/halofit.c.
+    # Takahashi 2012 eqs A6–A13, with the neutrino term in β and the neutrino
+    # factors below as refitted in CLASS 3.3.4 external/Halofit/halofit.c.
     gam = 0.1971 - 0.0843n + 0.8460Cc
     a = 10.0^(1.5222 + 2.8553n + 2.3706n^2 + 0.9903n^3 + 0.2250n^4 - 0.6038Cc + 0.1749Ωv * (1 + w))
     b = 10.0^(-0.5642 + 0.5864n + 0.5716n^2 - 1.5474Cc + 0.2279Ωv * (1 + w))
@@ -166,11 +165,11 @@ function power(hf::HalofitSpectrum, k)
     y = k / hf.k_σ
     C = hf.coef
 
-    # One-halo term (Takahashi A2–A5), with the Bird 0.977 neutrino factor.
+    # One-halo term (Takahashi A2–A5), with the 0.977 neutrino factor of CLASS.
     pk_halo = C.a * y^(3 * C.f1) / (1 + C.b * y^C.f2 + (C.f3 * C.c * y)^(3 - C.gam))
     pk_halo = pk_halo / (1 + C.xμ / y + C.xν / y^2) * (1 + C.fν * 0.977)
 
-    # Two-halo (quasi-linear) term, with the Bird neutrino boost of the linear
+    # Two-halo (quasi-linear) term, with the neutrino boost of the linear
     # power that feeds the α/β suppression. kh = k in h/Mpc for the 47.48/1.5.
     kh = k / C.h
     Δ2_aa = Δ2_lin * (1 + C.fν * 47.48 * kh^2 / (1 + 1.5 * kh^2))

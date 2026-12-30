@@ -231,16 +231,23 @@ end
                   γ = 0.36)
 
 Present-day PBH abundance for primordial spectrum `Pζ` over horizon scales
-`kmin..kmax` (1/Mpc). Horizon masses are anchored to the cosmology's own
-matter–radiation equality, M_H(k) = M_eq (k/k_eq)⁻² with
-M_eq = 2.8×10¹⁷ M_⊙ (paper eq. 25/31 convention), and the present abundance is
+`kmin..kmax` (1/Mpc). A mode enters when k = aH in a Standard Model plasma of temperature
+T(k) ([`horizon_temperature`](@ref)); the horizon mass is M_H = c³/(2GH). Black holes then
+dilute as matter while the plasma keeps its entropy, so
 
-    Ω_PBH = ∫ dln M_H (M_eq/M_H)^{1/2} β(M_H).
+    Ω_PBH = ∫ dln M_H β(M_H) ρ_r(T) a(T)³ / ρ_c0.
+
+With constant g_* this is the familiar M_H ∝ k⁻² and ∫ dln M_H (M_eq/M_H)^{1/2} β.
 
 The mass function is reported against the *black-hole* mass
 M = 𝒦 M_H (δ_peak − δ_c)^γ evaluated at the β-weighted mean overdensity.
 Masses below the evaporation floor (5×10¹⁴ g ≈ 2.5×10⁻¹⁹ M_⊙) never enter
 `f_pbh`; their formation fraction is reported separately as `f_evaporated`.
+
+`δc`, `K` and `γ` may be functions of the temperature T (MeV). The defaults are values for
+pure radiation. Collapse gets easier while the plasma softens in the QCD transition, which
+changes all three (Musco, Jedamzik & Young, arXiv:2303.07980); pass their values as functions
+to include it, since β depends exponentially on the threshold.
 
 Pass `f_NL`, `g_NL`, or a curvature map derivative `dFdζ` to include primordial
 local non-Gaussianity; the formation fractions then come from [`pbh_β_ng`](@ref)
@@ -248,24 +255,30 @@ local non-Gaussianity; the formation fractions then come from [`pbh_β_ng`](@ref
 """
 function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
     γ=0.36, f_NL=0.0, g_NL=0.0, dFdζ=nothing, rtol=1e-6)
-    k_eq = _k_equality(c)
-    M_eq = 2.8e17
     ks = exp.(range(log(kmin), log(kmax); length=nk))
-    MH = M_eq .* (ks ./ k_eq) .^ -2
+    Ts = [horizon_temperature(c, k) for k in ks]
+    as = [_a_of_T(c, T) for T in Ts]
+    # c³/(2GH) with H = k/a, in solar masses
+    MH = @. as / ks * Constants.Mpc_SI * Constants.c_SI^2 / (2 * Constants.G_SI) / (_M_sun_g * 1e-3)
+    # today's density per unit collapsed fraction at horizon entry
+    dilution = [_Ω_radiation_at(c, T) / a for (T, a) in zip(Ts, as)]
+    # the threshold parameters at each scale
+    at(q) = q isa Number ? fill(float(q), nk) : float.(q.(Ts))
+    δcs, Kc, γs = at(δc), at(K), at(γ)
     # any primordial NG routes through the compaction-threshold integral; the
     # Gaussian case keeps the lighter peaks-theory β
     ng = f_NL != 0 || g_NL != 0 || dFdζ !== nothing
     βs = ng ?
-         [pbh_β_ng(Pζ, 1 / k; f_NL, g_NL, dFdζ, δc, K, γ, rtol) for k in ks] :
-         [pbh_β(Pζ, 1 / k; δc, K, γ, rtol) for k in ks]
+         [pbh_β_ng(Pζ, 1 / k; f_NL, g_NL, dFdζ, δc=d, K=q, γ=g, rtol) for (k, d, q, g) in zip(ks, δcs, Kc, γs)] :
+         [pbh_β(Pζ, 1 / k; δc=d, K=q, γ=g, rtol) for (k, d, q, g) in zip(ks, δcs, Kc, γs)]
 
     # representative black-hole mass per horizon scale: critical collapse at the
     # typical forming amplitude (δ_m one σ above threshold, capped at type-I max)
     Ms = similar(MH)
     for (i, k) in enumerate(ks)
         σ = sqrt(pbh_moments(Pζ, 1 / k; rtol)[1])
-        δtyp = min(δc + σ, 2 / 3)
-        Ms[i] = K * MH[i] * (δtyp - δc)^γ
+        δtyp = min(δcs[i] + σ, 2 / 3)
+        Ms[i] = Kc[i] * MH[i] * (δtyp - δcs[i])^γs[i]
     end
 
     # Ω_PBH today (eq. 31), splitting evaporated from surviving masses
@@ -274,7 +287,7 @@ function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
     Ωev = 0.0
     lnMH = log.(MH)
     for i in 1:(nk-1)
-        w = 0.5 * (sqrt(M_eq / MH[i]) * βs[i] + sqrt(M_eq / MH[i+1]) * βs[i+1]) *
+        w = 0.5 * (dilution[i] * βs[i] + dilution[i+1] * βs[i+1]) *
             abs(lnMH[i+1] - lnMH[i])
         if Ms[i] > M_floor
             Ω += w
@@ -283,13 +296,6 @@ function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
         end
     end
     Ωcdm = Ω_c(c)
-    f = [sqrt(M_eq / MH[i]) * βs[i] / Ωcdm for i in 1:nk]
+    f = dilution .* βs ./ Ωcdm
     PBHAbundance(ks, MH, βs, Ms, f, Ω / Ωcdm, Ωev / Ωcdm)
-end
-
-# k at matter-radiation equality from the cosmology's own background
-function _k_equality(c::Cosmology)
-    zeq = z_equality(c)
-    aeq = 1 / (1 + zeq)
-    aeq * H_Mpc(c, aeq)
 end

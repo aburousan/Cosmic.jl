@@ -41,10 +41,34 @@ independent FFTLog implementation — to better than 0.5% across
 ``0.01 < k < 0.5\,h/\mathrm{Mpc}``, and each kernel is verified against its
 known analytic limits.
 
+## Halos and the smallest structures
+
+`halo_mass_function` gives the Press–Schechter or Sheth–Tormen abundance of halos from
+the computed linear spectrum, and `σ_M` the variance it rests on. Below the scales a
+spectrum resolves, cold dark matter has a cutoff set by its kinetic decoupling.
+`KineticDecoupling` describes a particle that exchanges momentum with the plasma, and
+`decoupling_transfer` solves its Fokker–Planck equation through and after decoupling:
+friction, acoustic oscillations and free streaming together, in the plasma of the Standard
+Model. Given a decoupling model, `matter_power_spectrum` continues a computed spectrum to
+those scales, for `σ_M` and `halo_mass_function`. `free_streaming_k`, `acoustic_k` and
+`minimal_halo_mass` are the usual estimates of the scales.
+
+```julia
+P = matter_power_spectrum(c, r; kmax = 1000.0)
+halo_mass_function(c, P, 1e12)                    # dn/dlnM [Mpc⁻³], M in M⊙
+d = KineticDecoupling(c; m = 1e5, T_kd = 30.0)    # m and T_kd in MeV
+halo_mass_function(c, matter_power_spectrum(P, d), 1e-5)
+```
+
+`relic_density` integrates the freeze-out of an annihilating particle with ``g_*(T)``, and
+`thermal_cross_section` gives the cross section that makes it all the dark matter. They agree
+with the tables of Saikawa & Shirai (2020) to 0.13%.
+
 ## Reference
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["observables.jl", "nonlinear.jl", "hmcode.jl", "eft.jl"]
+Pages   = ["observables.jl", "nonlinear.jl", "hmcode.jl", "eft.jl", "halos.jl",
+           "kinetic_decoupling.jl", "freeze_out.jl"]
 Private = false
 ```

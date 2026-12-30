@@ -83,51 +83,18 @@ function gauge_shift(p::PerturbationSolution, a, gauge::Gauge)
     error("unknown gauge $gauge")
 end
 
-"Total ρ, Σ(1+w)ρθ, Σρδ, and ΣwρΣ over the perturbed species (units of ρ_c0)."
+"Total ρ, Σ(1+w)ρθ, Σρδ and Σwρ over the perturbed species (units of ρ_c0)."
 function _totals(p::PerturbationSolution, u, a)
-    c = p.cosmo
-    k = p.k
-    L = _layout(p)
-
-    ργ = Ω_γ(c) / a^4
-    ρν = _Ω_or_zero(c, MasslessNeutrinos) / a^4
-    ρb = Ω_b(c) / a^3
-    ρc = Ω_c(c) / a^3
-
-    δ_γ = u[L.iγ]
-    θ_γ = 3k / 4 * u[L.iγ+1]
-    δ_ν = u[L.iν]
-    θ_ν = 3k / 4 * u[L.iν+1]
-
-    ρ = ργ + ρν + ρb + ρc
-    ρw = (ργ + ρν) / 3                              # Σ w ρ, w = 1/3 for radiation
-    ρθ = (4 / 3) * ργ * θ_γ + (4 / 3) * ρν * θ_ν + ρb * u[4] + ρc * u[2]
-    ρδ = ργ * δ_γ + ρν * δ_ν + ρb * u[3] + ρc * u[1]
-
-    # Massive neutrinos contribute δρ, (ρ+P)θ, and their own ρ+P to the totals.
-    if L.nmν > 0
-        G = MassiveNuGrid(L.nq)
-        mν = Tuple(get_all_species(c, MassiveNeutrinos))
-        for (s, m) in enumerate(mν)
-            am = m.y1 * a
-            norm = m.Ω_rel / F_massless / a^4
-            Iρ = Iδ = Iθ = IP = 0.0
-            @inbounds for iq in 1:L.nq
-                q = G.q[iq]
-                ε = sqrt(q^2 + am^2)
-                wf = G.w[iq] * G.f0[iq]
-                Iρ += wf * q^2 * ε
-                Iδ += wf * q^2 * ε * u[_imν(L, s, iq, 0)]
-                Iθ += wf * q^3 * u[_imν(L, s, iq, 1)]
-                IP += wf * q^2 * (q^2 / ε) / 3          # background pressure integral
-            end
-            ρ_s = norm * Iρ
-            P_s = norm * IP
-            ρ += ρ_s
-            ρw += P_s
-            ρδ += norm * Iδ
-            ρθ += norm * k * Iθ
-        end
+    # The perturbed sums are the ones the Einstein equations were solved with.
+    m = _metric_evaluator(p)(u, log(a))
+    ρδ, ρθ = m[11], m[12]
+    ρ = ρw = 0.0
+    for s in p.cosmo.species
+        s isa Curvature && continue
+        # a Horndeski scalar replaces the dark energy's own perturbations
+        p.mg !== nothing && s isa AbstractDarkEnergy && continue
+        ρ += ρ_over_ρc0(s, a)
+        ρw += w(s, a) * ρ_over_ρc0(s, a)
     end
     (ρ, ρθ, ρδ, ρw)
 end
@@ -152,8 +119,8 @@ function δ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newt
     elseif which === :neutrino
         u[L.iν], 1 / 3
     elseif which === :matter
-        ρb, ρc = Ω_b(c), Ω_c(c)
-        (ρc * u[1] + ρb * u[3]) / (ρc + ρb), 0.0
+        ρδ, ρ, _ = _cold_matter(p, u, a)
+        ρδ / ρ, 0.0
     else
         error("unknown species $which")
     end
@@ -183,8 +150,8 @@ function θ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newt
     elseif which === :neutrino
         3k / 4 * u[L.iν+1]
     elseif which === :matter
-        ρb, ρc = Ω_b(c), Ω_c(c)
-        (ρc * u[2] + ρb * u[4]) / (ρc + ρb)
+        _, ρ, ρθ = _cold_matter(p, u, a)
+        ρθ / ρ
     else
         error("unknown species $which")
     end

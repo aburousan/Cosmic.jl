@@ -6,6 +6,8 @@ on:
     tags: ['*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * 0'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,6 +21,7 @@ jobs:
       matrix:
         version:
           - '1.12'
+          - '1.13'
         os:
           - ubuntu-latest
         arch:
@@ -36,3 +39,19 @@ jobs:
           # CI runs the fast structural tests; the full physics-closure suite
           # (multi-hour) is run on a dedicated machine before releases.
           COSMIC_TEST_FULL: 'false'
+  full-physics:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Full physics closure - Julia 1.12 - Linux x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+          arch: x64
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          COSMIC_TEST_FULL: 'true'

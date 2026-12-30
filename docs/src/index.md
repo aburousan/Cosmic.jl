@@ -21,7 +21,8 @@ numbers quoted below come from those comparisons.
 
 The homogeneous universe: any mixture of photons, baryons, cold dark matter,
 massless and massive neutrinos (with chemical potentials or arbitrary
-distribution functions), warm dark matter, decaying dark matter, spatial
+distribution functions), checked momentum-dependent flavour-density-matrix
+histories with QKE-driven BBN, warm dark matter, decaying dark matter, spatial
 curvature, and dark energy as a cosmological constant, a ``w_0``–``w_a`` fluid,
 an arbitrary ``w(a)``, or a quintessence field rolling in a user-supplied
 potential. Distances, ages, horizons, and the BBN abundances follow from the
