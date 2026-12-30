@@ -389,6 +389,117 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test all(ml.quadrupole[m] ≈ (-1)^m * mx.quadrupole[m] for m in -2:2)
     end
 
+    @testset "second-order evolution" begin
+        # valid degenerate triangles are accepted
+        @test Cosmic.SecondOrderTriangle(0.05, 0.04, 0.09).sin1 == 0
+        @test Cosmic.SecondOrderTriangle(0.2, 0.199995, 1e-5).k == 1e-5
+
+        # ratios of 3j symbols against integer arithmetic, where an upward recursion explodes
+        function ratio(a, b, c, m)
+            e = b * (b + 1) - a * (a + 1) - c * (c + 1)
+            u, v, P = big(1), big(e ÷ 2), big(1)
+            for i in 1:m
+                d = big(a + i) * (a - i + 1) * (c + i) * (c - i + 1)
+                P *= d
+                i < m && ((u, v) = (v, (e + 2i^2) * v - d * u))
+            end
+            Float64(BigFloat(v) / sqrt(BigFloat(P)))
+        end
+        for (a, b, c) in ((8, 6, 4), (40, 80, 40), (80, 2000, 1920), (60, 60, 60), (100, 20, 100))
+            ρ = zeros(min(a, c, 80) + 1)
+            Cosmic._wigner3j_ratio!(ρ, a, b, c)
+            @test all(m -> isapprox(ρ[m+1], ratio(a, b, c, m); rtol=1e-9, atol=1e-13), 1:length(ρ)-1)
+        end
+
+        flat = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.0],
+            A_s=2.2e-9, n_s=0.96)
+        rec = recombination(flat; reionization=no_reionization)
+        C = Cosmic.Constants
+        n, T = Cosmic.n_e(rec, 1000.0), flat.Tcmb * 1001
+        @test 2 / 3 * Cosmic._kompaneets_Λ(n, T, 2000.0) / C.k_B_SI ≈
+              8 * C.σ_T_SI * C.a_rad_SI * T^4 / (3 * C.m_e_SI * C.c_SI) * n * (T - 2000.0)
+
+        # A mode much longer than the horizon is a change of coordinates, τ → τ + ε, x → (1+λ)x,
+        # so the second-order solution is known from the first-order one.
+        bg = Cosmic.BackgroundCache(flat, rec)
+        t = Cosmic.SecondOrderTimes(bg; dτ=1.5, early=0.08, τ_free=650.0, growth=1.02)
+        k, long, e = 0.02, 2e-5, 0.005
+        fo = Cosmic.first_order_modes(bg, t; ks=[long, k * exp(-e), k, k * exp(e)], lmax=14,
+            lmax_ν=17, lmax_src=9)
+        X(i, q) = fo.f[i, q, 3, :]
+        sl = Cosmic._first_order_slots(9)
+        δγ, τ = X(sl.I, 1), t.τ[3, :]
+        ε = -δγ ./ (4 .* t.ℋ[3, :])
+        @test maximum(abs, δγ[10:end-60] ./ 4 .- X(Cosmic._FO_φ, 1)[10:end-60] .+ 1) < 1e-3    # ζ = -ℛ
+        function rate(y, j)
+            a, b = τ[j] - τ[j-1], τ[j+1] - τ[j]
+            ((y[j+1] - y[j]) / b * a + (y[j] - y[j-1]) / a * b) / (a + b)
+        end
+        known(i, own, j) = ε[j] * rate(X(i, 3), j) + (X(i, 4)[j] - X(i, 2)[j]) / 2e + own * X(i, 3)[j]
+        s = second_order_evolution(flat, rec, k, long, k)
+        for T in (30.0, 200.0, 280.0, 350.0, 600.0)
+            j = argmin(abs.(τ .- T))
+            φ, ψ = X(Cosmic._FO_φ, 1)[j], X(Cosmic._FO_ψ, 1)[j]
+            @test s.Φ[j] ≈ known(Cosmic._FO_φ, -2φ, j) rtol = 2e-3
+            @test s.Ψ[j] ≈ known(Cosmic._FO_ψ, 2ψ, j) atol = 2e-3
+            @test s.I[1, j] ≈ known(sl.I, δγ[j], j) atol = 2e-2
+            @test s.I[3, j] ≈ known(sl.I + 2, δγ[j], j) atol = 2e-2
+            @test s.E[3, j] ≈ known(sl.E + 2, δγ[j], j) atol = 2e-3
+            @test s.N[1, j] ≈ known(sl.N, δγ[j], j) atol = 3e-2
+            @test s.b0[j] ≈ known(Cosmic._FO_δb, 0.75δγ[j], j) atol = 1e-2
+            @test s.c0[j] ≈ known(Cosmic._FO_δc, 0.75δγ[j], j) atol = 1e-2
+        end
+        # the momentum constraint is not used by the solver
+        @test maximum(abs, second_order_evolution(flat, rec, 0.05, 0.04, 0.03).constraint) < 2e-5
+        @test size(second_order_evolution(flat, rec, 0.05, 0.04, 0.03; m=1).I, 1) == 15
+
+        @test multipole_nodes(6) == 2:6
+        ns = multipole_nodes(500)
+        @test first(ns) == 2 && last(ns) == 500 && issorted(ns; lt=<=)
+        for L in (6, 13, 47, 100, 333, 500, 1000, 2000)
+            n = multipole_nodes(L)
+            top = L <= 12 ? L : L + 4maximum(diff(n))
+            @test Cosmic._nodes_reach(n, Cosmic._cubic_rule(float.(n), float.(2:L))..., L, top)
+        end
+        @test_throws ArgumentError intrinsic_bispectrum(flat, rec; ℓmax=1000,
+            ℓs=[2, 3, 4, 5, 6, 8, 10, 100, 500, 900, 950, 1000])
+        massive = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.06])
+        @test_throws ArgumentError second_order_evolution(massive, recombination(massive), 0.1, 0.1, 0.1)
+    end
+
+    FULL_TESTS && @testset "intrinsic bispectrum" begin
+        h = 0.6777
+        c = cosmology(; h, Ω_b=0.022161 / h^2, Ω_c=0.11889 / h^2, N_eff=3.04, Yp=0.2477055,
+            m_ν=[0.0, 0.0, 0.0], A_s=2.2138e-9, n_s=0.9611)
+        rec = recombination(c; reionization=no_reionization)
+        b = intrinsic_bispectrum(c, rec; ℓmax=40, dk=4e-3, dk_first=2.5e-3, dr=24.0)
+        full = cmb_spectra(c, rec; ℓs=[2, 20, 40])
+        for (i, l) in enumerate((2, 20, 40))
+            @test b.Cℓ[l-1] * (c.Tcmb * 1e6)^2 ≈ full.TT[i] rtol = 5e-3
+        end
+        # nothing imposes the symmetry of the two first-order legs
+        n = b.ℓs
+        pairs = [(i, j, d) for i in eachindex(n), j in eachindex(n), d in eachindex(n)
+                 if i < j && iseven(n[i] + n[j] + n[d]) && abs(n[i] - n[j]) <= n[d] <= n[i] + n[j]]
+        one = [b.leg[i, n[j]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
+        two = [b.leg[j, n[i]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
+        @test sum(abs2, one .- two) < 1e-3 * sum(abs2, one)
+        # Sachs-Wolfe plateau: b = -6 f_NL (C₁C₂ + C₂C₃ + C₃C₁), lowered by the ISW effect
+        x = reduced_bispectrum(b, 4, 6, 6)
+        @test -6 < x.loc / (2b.Cℓ[3] * b.Cℓ[5] + b.Cℓ[5]^2) < -4
+        # the local shape against CAMB 1.6.5, in μK³
+        for (ls, camb) in (((6, 10, 10), -3.3425e-2), ((6, 20, 20), -8.838e-3), ((6, 20, 24), -7.5803e-3))
+            @test reduced_bispectrum(b, ls...).loc * (c.Tcmb * 1e6)^3 ≈ camb rtol = 5e-3
+        end
+        # lensing by the potentials along the way: C^Tφ C_ℓ
+        Tφ = cmb_spectra(c, rec; ℓs=[5], lensing=true).Tφ[1] / (c.Tcmb * 1e6)
+        @test b.lensing[4, 39] ≈ Tφ * b.Cℓ[39] rtol = 1e-2
+        F = fisher_fNL(b)
+        @test abs(F.correlation) < 1
+        @test F.F[2, 2] > 0
+        @test_throws DomainError reduced_bispectrum(b, 2, 2, 3)
+    end
+
     FULL_TESTS && @testset "exact curved geometry" begin
         # CLASS's HypersphericalExplicit evaluator (not its high-nu flat
         # approximation), beta=40, ell=5, chi=0.2.  These pin both the open and

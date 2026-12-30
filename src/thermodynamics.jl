@@ -388,6 +388,13 @@ struct RecombinationSolution{C,I1,I2,I3,I4,I5,S}
     z_max::Float64
     dm::S              # dark-matter temperature and scattering model, or nothing
     injection::Injection
+    atom::@NamedTuple{hydrogen::Symbol, fudge_H::Float64, gaussian_H::Bool}   # hydrogen model
+end
+
+"RECFAST 1.5 double-Gaussian correction to the Lyman-α escape rate."
+function _lyman_escape_correction(z)
+    lz = log(1 + z)
+    1 - 0.14 * exp(-((lz - 7.28) / 0.18)^2) + 0.079 * exp(-((lz - 6.73) / 0.33)^2)
 end
 
 """
@@ -533,9 +540,7 @@ function recombination(c::Cosmology;
         # two-photon physics that a three-level model cannot represent.
         K_H = CK_H / Hz
         if gaussian_H
-            lz = log(1 + z)
-            K_H *= 1 - 0.14 * exp(-((lz - 7.28) / 0.18)^2) +
-                   0.079 * exp(-((lz - 6.73) / 0.33)^2)
+            K_H *= _lyman_escape_correction(z)
         end
 
         TR_eV = _HY_kB * T_r
@@ -727,7 +732,8 @@ function recombination(c::Cosmology;
             lnT=interpolate(l, lnT, FritschCarlsonMonotonicInterpolation()))
     end
     RecombinationSolution(c, table(xes), table(tms), table(τs), table(τds), table(τrs),
-        float(z_end), float(z_start), dm, injection)
+        float(z_end), float(z_start), dm, injection,
+        (; hydrogen, fudge_H=float(fudge_H), gaussian_H=Bool(gaussian_H)))
 end
 
 """

@@ -257,8 +257,8 @@ function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
     # One compilation for the whole chain. The 51 auxiliary reactions exist only in
     # the PRIMAT compilation, so `rates = :primat` (default) takes the 12 core
     # reactions from PRIMAT as well -- a consistent chain, and the configuration in
-    # which this network reproduces PRyMordial to 0.004% (Y_p), 0.03% (D/H) and
-    # 1.1% (Li7). `rates = :parthenope` swaps the core 12 for PArthENoPE 3.0's
+    # which this network reproduces PRyMordial to 0.04% (Y_p), 0.03% (D/H) and
+    # 0.1% (Li7). `rates = :parthenope` swaps the core 12 for PArthENoPE 3.0's
     # post-LUNA fits (D/H moves up ~2.6%, Li7 down ~13% -- that is the genuine
     # spread between the two compilations, not an error in either).
     rates in (:primat, :parthenope) ||

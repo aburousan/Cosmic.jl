@@ -72,6 +72,7 @@ r_drag(r)                            # 147.2 Mpc — the BAO standard ruler
 | `kinetic_decoupling.jl` | Cutoff of cold dark matter from the Fokker–Planck equation in the Standard Model plasma, joined to P(k) |
 | `freeze_out.jl` | Thermal relic density with g_*(T) |
 | `cmb.jl` | C_ℓ^TT/EE/TE by line-of-sight integration (Seljak & Zaldarriaga); projection on a GPU through a package extension |
+| `second_order.jl`, `second_order_solver.jl` | Second-order Einstein–Boltzmann system without tight-coupling or fluid approximations; intrinsic CMB bispectrum with time delay and lensing, and its bias on local f_NL |
 | `planck.jl` | Planck 2018 likelihoods: `plik_lite` TT/TE/EE and low-ℓ TT, EE (data not shipped) |
 | `sigw_plasma.jl` | Kernel of induced gravitational waves in the Standard Model plasma: QCD equation of state, neutrino damping |
 | `gstar.jl` | g_*(T) of the Standard Model: calculated below 10 MeV from the solved neutrino decoupling, tabulated above with the lattice QCD equation of state |
@@ -387,23 +388,26 @@ compilations — mostly d(p,γ)³He and the d+d channels for deuterium, ³He(α,
 5.37e-10 with Y_p and D/H untouched). Quoting any abundance without naming the rate
 compilation is meaningless at this precision.
 
-Fiducial abundances (ω_b = 0.02242, default chain) with Monte-Carlo error propagation
-over all 63 rate envelopes plus τ_n (`bbn_mc`, 500 draws):
+Fiducial abundances (ω_b = 0.02242, default chain), with the errors of all 63 rates and τ_n
+propagated by `bbn_mc` (500 draws):
 
-| | value | 1σ (rates + τ_n) |
+| | value | 68% range of the draws |
 |---|---|---|
-| Y_p | 0.24552 | 0.00010 |
-| D/H | 2.436e-5 | 0.027e-5 |
-| ³He/H | 1.031e-5 | 0.013e-5 |
-| ⁷Li/H | 5.3e-10 | 0.59e-10 |
+| Y_p | 0.24552 | 0.24542 – 0.24562 |
+| D/H | 2.437e-5 | 2.411e-5 – 2.463e-5 |
+| ³He/H | 1.031e-5 | 1.019e-5 – 1.044e-5 |
+| ⁷Li/H | 5.49e-10 | 5.18e-10 – 5.63e-10 |
 
-(⁷Li/H is still 3× the observed Spite plateau, as it is for every standard BBN code —
-that is the lithium problem, and it survives here too.)
+The value is the network at the central rates. The ⁷Li/H draws are skewed, with a long tail to
+low values, so their mean (5.34e-10) lies below it.
 
-Getting there took four corrections beyond the Born rate and one bug in the background,
-each of which was worth more than the one before it looked like it should be:
+⁷Li/H is about three times what is seen in old, metal-poor stars. Every standard BBN code finds
+this. It is the lithium problem, an open question in physics and not an error of the network.
 
-| | Y_p vs CLASS |
+How the Y_p residual changed as each piece of physics was added during development, against
+the PRIMAT table that CLASS ships:
+
+| | Y_p − table |
 |---|---|
 | Born rate only | −1.66% |
 | + Coulomb (Fermi function) + resummed Sirlin radiative | −0.34% |

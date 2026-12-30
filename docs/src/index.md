@@ -105,6 +105,7 @@ Examples live in the
 - [CMB spectra, lensing, and tensors](cmb.md)
 - [The matter power spectrum, linear and nonlinear](matter_power.md)
 - [Primordial spectra and inflation](primordial.md)
+- [Second order and the intrinsic bispectrum](second_order.md)
 - [Scalar-induced gravitational waves](sigw.md)
 - [Spectral distortions](spectral_distortions.md)
 - [API index](api.md)

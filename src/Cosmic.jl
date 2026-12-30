@@ -50,6 +50,7 @@ include("freeze_out.jl")
 include("pbh.jl")
 include("second_order.jl")
 include("cmb.jl")
+include("second_order_solver.jl")
 include("lensing.jl")
 include("planck.jl")
 include("nonlinear.jl")
@@ -127,6 +128,8 @@ export pbh_β_ng, pbh_compaction_variances
 export PlanckLite, load_planck_lite, planck_lite_bandpowers, planck_lite_χ²
 export PlanckLowℓ, load_planck_lowℓ, planck_lowℓ_χ²
 export LensedCMBSpectra, lensed_cmb_spectra, lensed_from_cls
+export second_order_evolution, intrinsic_bispectrum, fisher_fNL, IntrinsicBispectrum, reduced_bispectrum,
+    multipole_nodes
 export TensorPerturbationSolution, solve_tensor_perturbations, tensor_h, tensor_hdot
 export TensorSourceFunction, TensorCMBSpectra, tensor_cmb_spectra
 
