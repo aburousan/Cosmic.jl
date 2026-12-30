@@ -32,8 +32,8 @@ prediction does.
 Feed the result straight into a cosmology: `cosmology(primordial = spectrum)`.
 """
 
+using Interpolations: cubic_spline_interpolation, Line
 using OrdinaryDiffEq: ODEProblem, solve, Vern9, Tsit5, ContinuousCallback, terminate!
-using Interpolations: linear_interpolation, Line
 
 # --- background trajectory ---------------------------------------------------
 
@@ -68,7 +68,7 @@ function inflation_background(V, dV; φ0, φ0_dot=nothing, N_max=400.0, npts=600
     sol = solve(prob, Tsit5(); reltol=1e-10, abstol=1e-12, callback=cb)
     N_end = sol.t[end]
 
-    Ns = collect(range(0.0, N_end; length=npts))
+    Ns = range(0.0, N_end; length=npts)
     φNv = similar(Ns)
     ε1v = similar(Ns)
     ratio = similar(Ns)
@@ -82,10 +82,11 @@ function inflation_background(V, dV; φ0, φ0_dot=nothing, N_max=400.0, npts=600
         φNv[i] = φN
         ε1v[i] = ε1
         ratio[i] = φNN / φN
-        aHv[i] = exp(N) * H
+        aHv[i] = N + log(H)
     end
-    itp(y) = linear_interpolation(Ns, y; extrapolation_bc=Line())
-    InflationBackground(N_end, itp(φNv), itp(ε1v), itp(ratio), itp(aHv))
+    ln_aH = _smooth_table(Ns, aHv)
+    InflationBackground(N_end, _smooth_table(Ns, φNv), _smooth_table(Ns, ε1v), _smooth_table(Ns, ratio),
+        N -> exp(ln_aH(N)))
 end
 
 # --- mode evolution ----------------------------------------------------------
@@ -97,11 +98,10 @@ function _evolve_mode(bg::InflationBackground, k; scalar=true, sub_horizon=50.0,
     # start a few e-folds inside the horizon: c_s k/aH = sub_horizon (the sound
     # horizon is what matters when c_s ≠ 1)
     cs_of = cs === nothing ? (N -> 1.0) : cs
-    # d ln c_s/dN: user-supplied, or a relative-step finite difference
+    # d ln c_s/dN: user-supplied, or by automatic differentiation of c_s
     dlncs_of = dlncs !== nothing ? dlncs :
                cs === nothing ? (N -> 0.0) :
-               (N -> (log(cs_of(N + 1e-4)) - log(cs_of(max(N - 1e-4, 0.0)))) /
-                     (N < 1e-4 ? 1e-4 : 2e-4))
+               N -> ForwardDiff.derivative(n -> log(cs_of(n)), N)
     f_ic(N) = cs_of(N) * bg.aH(N) - k / sub_horizon
     Nic = _bisect(f_ic, 0.0, bg.N_end)
     aH = bg.aH(Nic)
@@ -220,21 +220,18 @@ function inflaton_spectrum(V, dV; φ0, N_pivot=55.0, k_pivot=0.05,
     k_piv_inf = (cs === nothing ? 1.0 : cs(N_piv)) \ bg.aH(N_piv)
     nlo = round(Int, decades_below * per_decade)
     nhi = round(Int, decades_above * per_decade)
-    ln_rel = collect(range(-decades_below * log(10), decades_above * log(10);
-        length=nlo + nhi + 1))
-    lnPR = similar(ln_rel)
-    lnPT = similar(ln_rel)
+    ln_rel = range(-decades_below * log(10), decades_above * log(10); length=nlo + nhi + 1)
+    lnPR = zeros(length(ln_rel))
+    lnPT = zeros(length(ln_rel))
     for (i, lr) in enumerate(ln_rel)
         k_inf = k_piv_inf * exp(lr)
         lnPR[i] = log(_evolve_mode(bg, k_inf; scalar=true, sub_horizon, cs, dlncs))
         lnPT[i] = log(_evolve_mode(bg, k_inf; scalar=false, sub_horizon))
     end
-    PRitp = linear_interpolation(ln_rel, lnPR; extrapolation_bc=Line())
-    PTitp = linear_interpolation(ln_rel, lnPT; extrapolation_bc=Line())
+    PRitp = cubic_spline_interpolation(ln_rel, lnPR; extrapolation_bc=Line())
+    PTitp = cubic_spline_interpolation(ln_rel, lnPT; extrapolation_bc=Line())
 
-    # summary numbers at the pivot (central finite difference in ln k)
-    h = 0.05
-    ns = 1 + (PRitp(h) - PRitp(-h)) / (2h)
+    ns = 1 + ForwardDiff.derivative(PRitp, 0.0)
     A_s = exp(PRitp(0.0))
     r = exp(PTitp(0.0)) / A_s
     InflatonSpectrum(k_pivot, PRitp, PTitp, ns, r, A_s)

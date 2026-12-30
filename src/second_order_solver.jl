@@ -28,10 +28,11 @@ Perturbations are expanded as X = X̄ + X⁽¹⁾ + X⁽²⁾/2, and every solut
 curvature perturbation ℛ (first order) or per ℛ(k₁)ℛ(k₂) (second order).
 
 Scope: flat space, adiabatic scalar initial conditions, photons, baryons, cold dark matter,
-massless neutrinos and a cosmological constant. Anything else is refused, not approximated.
+massless and massive neutrinos and a cosmological constant. Anything else is refused, not
+approximated.
 """
 
-using LinearAlgebra: lu!, ldiv!, mul!, Diagonal, eigen, SymTridiagonal
+using LinearAlgebra: lu!, ldiv!, mul!, dot, Diagonal, eigen, SymTridiagonal, Symmetric, cholesky
 using QuadGK: gauss
 
 # --- time nodes ---------------------------------------------------------------------------
@@ -56,25 +57,32 @@ struct SecondOrderTimes
     ρν::Matrix{Float64}
     ρb::Matrix{Float64}
     ρc::Matrix{Float64}
+    cb²::Matrix{Float64}           # baryon sound speed squared, the one of the first-order code
+    ν::NeutrinoTimes               # massive neutrinos
 end
 
 "The background at the starting time alone, in the same form."
-function _start_time(bg::BackgroundCache, x0)
+function _start_time(bg::BackgroundCache, t::SecondOrderTimes)
+    x0 = t.x[1]
     a, w = exp(x0), 3 * Constants.H0_in_invMpc(bg.cosmo.h)^2
     one1(v) = fill(float(v), 1, 1)
     SecondOrderTimes([x0], Float64[], one1(x0), one1(bg.η(x0)), one1(a), one1(bg.ℋ(x0)),
         one1(bg.κ̇(x0)), one1(w * bg.Ω.γ / a^2), one1(w * bg.Ω.ν / a^2), one1(w * bg.Ω.b / a),
-        one1(w * bg.Ω.c / a))
+        one1(w * bg.Ω.c / a), one1(bg.c_s2(x0)),
+        NeutrinoTimes(t.ν.nodes, x0, bg.η(x0), one1(x0), Float64[], one1(bg.ℋ(x0))))
 end
 
 """
 Steps in conformal time: a fixed fraction `early` of τ while τ is small, `dτ` across
 recombination, and growing by the factor `growth` per step after `τ_free`, when only the slow
-evolution of the potentials is left to follow.
+evolution of the potentials is left to follow. Massive neutrinos get `nq` momentum nodes.
 """
 function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08,
-    τ_free=650.0, growth=1.04, step_max=Inf)
+    τ_free=650.0, growth=1.04, step_max=Inf, nq=14)
     c = bg.cosmo
+    ν = NeutrinoNodes(c, nq)
+    all(a_start * y < 0.01q for (y, q) in zip(ν.y, ν.q)) || throw(ArgumentError(
+        "a massive species is not relativistic at a_start = $a_start"))
     H0 = Constants.H0_in_invMpc(c.h)
     edges = [log(a_start)]
     step = Inf
@@ -100,7 +108,8 @@ function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08
     three_H0² = 3 * H0^2
     SecondOrderTimes(edges, h, xs, f(bg.η), a, f(bg.ℋ), f(bg.κ̇),
         three_H0² * bg.Ω.γ ./ a .^ 2, three_H0² * bg.Ω.ν ./ a .^ 2,
-        three_H0² * bg.Ω.b ./ a, three_H0² * bg.Ω.c ./ a)
+        three_H0² * bg.Ω.b ./ a, three_H0² * bg.Ω.c ./ a, f(bg.c_s2),
+        NeutrinoTimes(ν, edges[1], bg.η(edges[1]), xs, h, f(bg.ℋ)))
 end
 
 # --- the linear operator ------------------------------------------------------------------
@@ -121,10 +130,16 @@ struct HelicityLayout
     c1::Int
     g::Int       # Φ (m = 0), ω (m = 1), γ (m = 2)
     gdot::Int    # γ̇ (m = 2)
+    # 8πGa² × energy, momentum and stress of the massive neutrinos, multipoles 0, 1 and 2
+    mE::Int
+    mJ::Int
+    mS::Int
     n::Int
 end
 
-function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int)
+_moment_slots(L::HelicityLayout) = (L.mE, L.mJ, L.mS)
+
+function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int; massive=false)
     0 <= m <= min(lmax_I, lmax_E, lmax_N) - 2 && lmax_E >= 3 || throw(ArgumentError("hierarchy too short for m = $m"))
     n = 0
     block(lo, hi) = (i = n - lo + 1; n += hi - lo + 1; i)
@@ -138,22 +153,55 @@ function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int)
     b1, c1 = single(m <= 1), single(m <= 1)
     g = single(m <= 2)
     gdot = single(m == 2)
-    HelicityLayout(m, lmax_I, lmax_E, lmax_N, iI, iE, iB, iN, b0, b1, c0, c1, g, gdot, n)
+    mE, mJ, mS = single(massive && m == 0), single(massive && m <= 1), single(massive && m <= 2)
+    HelicityLayout(m, lmax_I, lmax_E, lmax_N, iI, iE, iB, iN, b0, b1, c0, c1, g, gdot, mE, mJ, mS, n)
 end
 
 """
-    _so_operator!(A, L, k, t, i, j)
-
-Fill `A` with the linear operator of dy/dτ at collocation point `(i, j)`: Pettinari's thesis
-(4.144)-(4.147) for the radiation, (5.16) for the matter, and the Einstein equations (5.2)-(5.5)
-with Ψ eliminated through the anisotropic-stress constraint. The hierarchies are closed with the
-free-streaming relations (5.10) (Pitrou, Uzan & Bernardeau, arXiv:1003.0481, appendix D).
+Φ′ and Ψ (m = 0), ω′ and ω (m = 1) or γ′ (m = 2) as linear functions of the state, in the columns of `U`.
+Ψ is eliminated through the anisotropic-stress constraint.
 """
-function _so_operator!(A::Matrix{Float64}, L::HelicityLayout, k, t::SecondOrderTimes, i, j)
+function _metric_rows!(U, L::HelicityLayout, k, t::SecondOrderTimes, i, j)
+    fill!(U, 0.0)
+    ℋ = t.ℋ[i, j]
+    ργ, ρν, ρb, ρc = t.ργ[i, j], t.ρν[i, j], t.ρb[i, j], t.ρc[i, j]
+    if L.m == 0
+        φ̇, ψ = view(U, :, 1), view(U, :, 2)
+        ψ[L.g] = 1
+        for (v, ρ) in ((L.iI + 2, ργ), (L.iN + 2, ρν), (L.mS, 1.0))
+            v == 0 || (ψ[v] = -ρ / (5k^2))
+        end
+        φ̇ .= -ℋ .* ψ
+        φ̇[L.g] -= k^2 / (3ℋ)
+        for (v, ρ) in ((L.iI, ργ), (L.iN, ρν), (L.b0, ρb), (L.c0, ρc), (L.mE, 1.0))
+            v == 0 || (φ̇[v] -= ρ / (6ℋ))
+        end
+    elseif L.m == 1
+        U[L.g, 1] = -2ℋ
+        for (v, ρ) in ((L.iI + 2, ργ), (L.iN + 2, ρν), (L.mS, 1.0))
+            v == 0 || (U[v, 1] = 2sqrt(3) / (15k) * ρ)
+        end
+        U[L.g, 2] = 1
+    elseif L.m == 2
+        U[L.gdot, 1] = 1
+    end
+    U
+end
+
+"""
+    _so_operator!(A, U, L, k, t, i, j)
+
+Fill `A` with the linear operator of dy/dτ at collocation point `(i, j)` and `U` with
+[`_metric_rows!`](@ref): Pettinari's thesis (4.144)-(4.147) for the radiation, (5.16) for the
+matter, and the Einstein equations (5.2)-(5.5). The hierarchies are closed with the free-streaming
+relations (5.10) (Pitrou, Uzan & Bernardeau, arXiv:1003.0481, appendix D).
+"""
+function _so_operator!(A::Matrix{Float64}, U, L::HelicityLayout, k, t::SecondOrderTimes, i, j)
     fill!(A, 0.0)
+    _metric_rows!(U, L, k, t, i, j)
     m = L.m
     ℋ, κ̇, τ = t.ℋ[i, j], t.κ̇[i, j], t.τ[i, j]
-    ργ, ρν, ρb, ρc = t.ργ[i, j], t.ρν[i, j], t.ρb[i, j], t.ρc[i, j]
+    ργ, ρν, ρb = t.ργ[i, j], t.ρν[i, j], t.ρb[i, j]
     cot = 1 / τ
 
     # free streaming
@@ -207,15 +255,7 @@ function _so_operator!(A::Matrix{Float64}, L::HelicityLayout, k, t::SecondOrderT
     # metric
     row!(to, from, f) = @views A[to, :] .+= f .* from
     if m == 0
-        ψ = zeros(L.n)
-        ψ[L.g] = 1
-        ψ[L.iI+2] = -ργ / (5k^2)
-        ψ[L.iN+2] = -ρν / (5k^2)
-        φ̇ = -ℋ .* ψ
-        φ̇[L.g] -= k^2 / (3ℋ)
-        for (v, ρ) in ((L.iI, ργ), (L.iN, ρν), (L.b0, ρb), (L.c0, ρc))
-            φ̇[v] -= ρ / (6ℋ)
-        end
+        φ̇, ψ = view(U, :, 1), view(U, :, 2)
         row!(L.g, φ̇, 1)
         for (v, w0, v1, w1) in ((L.iI, 4, L.iI + 1, 4), (L.iN, 4, L.iN + 1, 4),
             (L.b0, 3, L.b1, 3), (L.c0, 3, L.c1, 3))
@@ -223,12 +263,10 @@ function _so_operator!(A::Matrix{Float64}, L::HelicityLayout, k, t::SecondOrderT
             row!(v1, ψ, w1 * k)
         end
         A[L.b0, L.b1] -= k / 3
+        A[L.b1, L.b0] += 3k * t.cb²[i, j]                # pressure gradient
         A[L.c0, L.c1] -= k / 3
     elseif m == 1
-        ω̇ = zeros(L.n)
-        ω̇[L.g] = -2ℋ
-        ω̇[L.iI+2] = 2sqrt(3) / (15k) * ργ
-        ω̇[L.iN+2] = 2sqrt(3) / (15k) * ρν
+        ω̇ = view(U, :, 1)
         row!(L.g, ω̇, 1)
         row!(L.iI + 1, ω̇, -4)
         row!(L.iN + 1, ω̇, -4)
@@ -242,6 +280,7 @@ function _so_operator!(A::Matrix{Float64}, L::HelicityLayout, k, t::SecondOrderT
         A[L.gdot, L.g] = -k^2
         A[L.gdot, L.iI+2] = -2 / 15 * ργ
         A[L.gdot, L.iN+2] = -2 / 15 * ρν
+        L.mS == 0 || (A[L.gdot, L.mS] = -2 / 15)
         A[L.iI+2, L.gdot] += 4
         A[L.iN+2, L.gdot] += 4
     end
@@ -253,12 +292,14 @@ Assemble and factorize the stage system of one step,
 
     Z_i - h Σ_j a_ij f_j A_j Z_j = y₀ + h Σ_j a_ij f_j S_j,      f = 1/ℋ,
 
-whose solution is the state at the three collocation points; the last one is the step end.
+whose solution is the state at the three collocation points; the last one is the step end. The
+moments of the massive neutrinos have equations without a derivative, see [`_couple_nodes!`](@ref).
+`U[:, :, q]` returns [`_metric_rows!`](@ref) at the three points.
 """
-function _so_factorize!(M, A, L::HelicityLayout, k, t::SecondOrderTimes, j)
+function _so_factorize!(M, A, U, N, L::HelicityLayout, k, t::SecondOrderTimes, j)
     n, h = L.n, t.h[j]
     for q in 1:3
-        _so_operator!(A, L, k, t, q, j)
+        _so_operator!(A, view(U, :, :, q), L, k, t, q, j)
         for p in 1:3
             w = h * _RADAU_A[p, q] / t.ℋ[q, j]
             @views M[(p-1)*n+1:p*n, (q-1)*n+1:q*n] .= .-w .* A
@@ -266,6 +307,10 @@ function _so_factorize!(M, A, L::HelicityLayout, k, t::SecondOrderTimes, j)
     end
     @inbounds for d in 1:3n
         M[d, d] += 1
+    end
+    if N !== nothing
+        _factorize_nodes!(N, k, t, j)
+        _couple_nodes!(M, N, L, U)
     end
     lu!(M)
 end
@@ -287,15 +332,25 @@ end
 
 const _FO_φ, _FO_ψ, _FO_φ̇, _FO_δb, _FO_δe, _FO_vb, _FO_δc, _FO_vc, _FO_vγ, _FO_ρd = 1:10
 const _FO_HEAD = 10
-"Slots of I_ℓ, E_ℓ and N_ℓ (ℓ = 0:lmax) after the scalar variables."
-_first_order_slots(lmax) = (I=_FO_HEAD + 1, E=_FO_HEAD + 2 + lmax, N=_FO_HEAD + 3 + 2lmax,
-    n=_FO_HEAD + 3 * (lmax + 1))
+"""
+Slots of I_ℓ, E_ℓ and N_ℓ (ℓ = 0:lmax) after the scalar variables, then F_ℓ and its slope DF_ℓ for each of the
+`nodes` of the massive neutrinos, from `M` on.
+"""
+_first_order_slots(lmax, nodes=0) = (I=_FO_HEAD + 1, E=_FO_HEAD + 2 + lmax, N=_FO_HEAD + 3 + 2lmax,
+    M=_FO_HEAD + 1 + 3 * (lmax + 1), n=_FO_HEAD + (3 + 2nodes) * (lmax + 1))
+
+"Share of the neutrinos, massless and massive, in the radiation before any of them slows down."
+function _neutrino_fraction(bg, ν::NeutrinoNodes)
+    w = 3 * Constants.H0_in_invMpc(bg.cosmo.h)^2
+    ρν = w * bg.Ω.ν + sum(ν.weight .* ν.q .* ν.f0; init=0.0)
+    ρν / (w * bg.Ω.γ + ρν)
+end
 
 "Adiabatic initial state of a first-order mode, per unit ℛ (Ma & Bertschinger eq. 98)."
-function _so_first_initial(L::HelicityLayout, k, bg, x0)
-    Ω = bg.Ω
-    fν = Ω.ν / (Ω.γ + Ω.ν)
-    τ = bg.η(x0)
+function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes)
+    ν = t.ν.nodes
+    fν = _neutrino_fraction(bg, ν)
+    τ = bg.η(t.x[1])
     ψ = 10 / (15 + 4fν)
     y = zeros(L.n)
     y[L.g] = (1 + 0.4fν) * ψ
@@ -305,24 +360,59 @@ function _so_first_initial(L::HelicityLayout, k, bg, x0)
     y[L.iI+1] = y[L.iN+1] = 4u
     y[L.b1] = y[L.c1] = 3u
     y[L.iN+2] = 2 / 3 * (k * τ)^2 * ψ
+    for i in 1:length(ν)
+        v = _speed(ν, i, exp(t.x[1]))
+        ρ = ν.weight[i] * ν.q[i] / v / exp(2t.x[1])
+        for (l, slot) in enumerate(_moment_slots(L))
+            y[slot] -= ρ * v^(l - 1) * ν.d[i] / 4 * y[L.iN+l-1]
+        end
+    end
     y
 end
 
-"Integrate one first-order mode; returns the state at every collocation point `[v, stage, step]`."
-function _so_first_mode(L::HelicityLayout, k, bg, t::SecondOrderTimes)
-    n, nt = L.n, length(t.h)
+"""
+Integrate one first-order mode; returns the state at every collocation point `[v, stage, step]`.
+`nodes`, if given, receives F_ℓ and DF_ℓ of the massive neutrinos in the order of the slots from
+`M` on, see [`_first_order_slots`](@ref).
+"""
+function _so_first_mode(L::HelicityLayout, k, bg, t::SecondOrderTimes; nodes=nothing)
+    n, nt, ν = L.n, length(t.h), t.ν.nodes
+    isempty(ν) == (L.mS == 0) || throw(ArgumentError("the layout and the times disagree on massive neutrinos"))
     out = Array{Float64}(undef, n, 3, nt)
-    M, A = zeros(3n, 3n), zeros(n, n)
-    y = _so_first_initial(L, k, bg, t.x[1])
+    M, A, U = zeros(3n, 3n), zeros(n, n), zeros(n, 2, 3)
+    y = _so_first_initial(L, k, bg, t)
     Z = zeros(3n)
+    top, nν = L.lmax_N, length(ν)
+    N = nν == 0 ? nothing : NodeStep(0, top, nν)
+    N0 = [l <= 2 ? y[L.iN+l] : 0.0 for l in 0:top]
+    F0, H0 = -N0 .* ν.d' ./ 4, -N0 .* ν.e' ./ 4
+    base, F, H = (zeros(SVector{3,Float64}, top + 1, nν) for _ in 1:3)
     for j in 1:nt
-        F = _so_factorize!(M, A, L, k, t, j)
+        LU = _so_factorize!(M, A, U, N, L, k, t, j)
         for p in 0:2
             Z[p*n+1:(p+1)*n] .= y
         end
-        ldiv!(F, Z)
+        if N !== nothing
+            for i in 1:nν
+                base[:, i] .= (SVector(x, x, x) for x in view(F0, :, i))
+                _solve_node!(view(base, :, i), N, i)
+            end
+            for (l, slot) in enumerate(_moment_slots(L)), p in 1:3
+                Z[(p-1)*n+slot] = sum(t.ν.ρ[i, p, j] * t.ν.v[i, p, j]^(l - 1) * base[l, i][p] for i in 1:nν)
+            end
+        end
+        ldiv!(LU, Z)
         out[:, :, j] .= reshape(Z, n, 3)
         y .= @view Z[2n+1:3n]
+        N === nothing && continue
+        u = ntuple(r -> _at_stages(p -> dot(view(U, :, r, p), view(out, :, p, j))), 2)
+        _advance_first_order_nodes!(F, H, F0, H0, base, N, u, k, t, j)
+        nodes === nothing && continue
+        lmax = size(nodes, 1) ÷ 2nν - 1
+        for i in 1:nν, l in 0:lmax, p in 1:3
+            nodes[2(i-1)*(lmax+1)+l+1, p, j] = F[l+1, i][p]
+            nodes[(2i-1)*(lmax+1)+l+1, p, j] = H[l+1, i][p]
+        end
     end
     out
 end
@@ -334,12 +424,18 @@ scalar state.
 @inline function _so_potentials(y, L::HelicityLayout, k, t::SecondOrderTimes, i, j, qψ=0.0, QTT=0.0)
     @inbounds begin
         ℋ = t.ℋ[i, j]
-        ψ = y[L.g] - (t.ργ[i, j] * y[L.iI+2] + t.ρν[i, j] * y[L.iN+2]) / (5k^2) + qψ
-        ρδ = t.ργ[i, j] * y[L.iI] + t.ρν[i, j] * y[L.iN] + t.ρb[i, j] * y[L.b0] + t.ρc[i, j] * y[L.c0]
+        E, S = L.mS == 0 ? (0.0, 0.0) : (y[L.mE], y[L.mS])
+        ψ = y[L.g] - (t.ργ[i, j] * y[L.iI+2] + t.ρν[i, j] * y[L.iN+2] + S) / (5k^2) + qψ
+        ρδ = t.ργ[i, j] * y[L.iI] + t.ρν[i, j] * y[L.iN] + t.ρb[i, j] * y[L.b0] + t.ρc[i, j] * y[L.c0] + E
         φ̇ = -ℋ * ψ - k^2 / (3ℋ) * y[L.g] - (ρδ + QTT) / (6ℋ)
     end
     ψ, φ̇
 end
+
+"3 × the momentum along the mode, 8πGa² Σ(ρ + P)θ/k, of all species."
+_momentum_dipole(y, L::HelicityLayout, t::SecondOrderTimes, i, j) =
+    t.ργ[i, j] * y[L.iI+1] + t.ρν[i, j] * y[L.iN+1] + t.ρb[i, j] * y[L.b1] + t.ρc[i, j] * y[L.c1] +
+    (L.mJ == 0 ? 0.0 : y[L.mJ])
 
 """
     first_order_modes(bg, t; ks, lmax = 14, lmax_ν = 17, lmax_src = 9, with_δe = true)
@@ -350,11 +446,12 @@ without it δ_e = δ_b.
 """
 function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14, lmax_ν=17,
     lmax_src=9, with_δe=true)
-    L = HelicityLayout(0, lmax, lmax, lmax_ν)
+    ν = t.ν.nodes
+    L = HelicityLayout(0, lmax, lmax, lmax_ν; massive=!isempty(ν))
     lmax_src <= min(lmax, lmax_ν) || throw(ArgumentError("lmax_src exceeds the hierarchy"))
-    s = _first_order_slots(lmax_src)
+    s = _first_order_slots(lmax_src, length(ν))
     nt = length(t.h)
-    t0 = _start_time(bg, t.x[1])
+    t0 = _start_time(bg, t)
     f = Array{Float64}(undef, s.n, length(ks), 3, nt)
     f0 = Array{Float64}(undef, s.n, length(ks), 1, 1)
     function record!(o, y, k, t, i, j, δe)
@@ -364,8 +461,7 @@ function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14
         # velocity potentials: u = -k·v
         o[_FO_vb], o[_FO_vc] = -y[L.b1] / 3k, -y[L.c1] / 3k
         o[_FO_vγ] = -y[L.iI+1] / 4k
-        o[_FO_ρd] = t.ργ[i, j] * y[L.iI+1] + t.ρν[i, j] * y[L.iN+1] +
-                    t.ρb[i, j] * y[L.b1] + t.ρc[i, j] * y[L.c1]
+        o[_FO_ρd] = _momentum_dipole(y, L, t, i, j)
         for l in 0:lmax_src
             o[s.I+l] = y[L.iI+l]
             o[s.E+l] = l < 2 ? 0.0 : y[L.iE+l]
@@ -375,12 +471,19 @@ function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14
     _with_serial_blas() do
         Threads.@threads :greedy for ik in length(ks):-1:1
             k = ks[ik]
-            Y = _so_first_mode(L, k, bg, t)
+            nodes = zeros(s.n - s.M + 1, 3, nt)
+            Y = _so_first_mode(L, k, bg, t; nodes)
             δe = with_δe ? _so_electron_density(L, Y, k, bg, t) : view(Y, L.b0, :, :)
-            y0 = _so_first_initial(L, k, bg, t.x[1])
+            y0 = _so_first_initial(L, k, bg, t)
             record!(view(f0, :, ik, 1, 1), y0, k, t0, 1, 1, y0[L.b0])
+            for i in 1:length(ν), l in 0:lmax_src
+                N0 = l <= 2 ? y0[L.iN+l] : 0.0
+                f0[s.M+2(i-1)*(lmax_src+1)+l, ik] = -ν.d[i] * N0 / 4
+                f0[s.M+(2i-1)*(lmax_src+1)+l, ik] = -ν.e[i] * N0 / 4
+            end
             for j in 1:nt, i in 1:3
                 record!(view(f, :, ik, i, j), view(Y, :, i, j), k, t, i, j, δe[i, j])
+                f[s.M:end, ik, i, j] .= @view nodes[:, i, j]
             end
         end
     end
@@ -393,10 +496,11 @@ recombination equations are read between the points with the collocation polynom
 """
 function _so_electron_density(L::HelicityLayout, Y, k, bg, t::SecondOrderTimes)
     nt = length(t.h)
-    y0 = _so_first_initial(L, k, bg, t.x[1])
-    pick(y, ψ, φ̇) = (y[L.b0], k * y[L.b1] / 3, y[L.iI], ψ, φ̇)
-    V = Array{Float64}(undef, 5, 4, nt)             # values at 0, c₁, c₂, 1 of every step
-    t0 = _start_time(bg, t.x[1])
+    y0 = _so_first_initial(L, k, bg, t)
+    fb = Ω_b(bg.cosmo) / (Ω_b(bg.cosmo) + Ω_c(bg.cosmo))
+    pick(y, ψ, φ̇) = (y[L.b0], k * y[L.b1] / 3, y[L.iI], ψ, φ̇, fb * y[L.b0] + (1 - fb) * y[L.c0])
+    V = Array{Float64}(undef, 6, 4, nt)             # values at 0, c₁, c₂, 1 of every step
+    t0 = _start_time(bg, t)
     for j in 1:nt
         V[:, 1, j] .= j == 1 ? pick(y0, _so_potentials(y0, L, k, t0, 1, 1)...) : V[:, 4, j-1]
         for i in 1:3
@@ -409,8 +513,8 @@ function _so_electron_density(L::HelicityLayout, Y, k, bg, t::SecondOrderTimes)
         j = clamp(searchsortedlast(t.x, x), 1, nt)
         s = (x - t.x[j]) / t.h[j]
         w = ntuple(p -> prod(q == p ? 1.0 : (s - nodes[q]) / (nodes[p] - nodes[q]) for q in 1:4), 4)
-        v = ntuple(c -> sum(w[p] * V[c, p, j] for p in 1:4), 5)
-        (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=v[1], θ_b=v[2], δ_γ=v[3], ψ=v[4], φ̇=v[5])
+        v = ntuple(c -> sum(w[p] * V[c, p, j] for p in 1:4), 6)
+        (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=v[1], θ_b=v[2], δ_γ=v[3], ψ=v[4], φ̇=v[5], δ_m=v[6])
     end
     pr = _perturbed_recombination(bg.cosmo, bg.rec, k, inputs; x_early=t.x[1])
     # helium recombines before the photons that are seen today last scatter
@@ -449,7 +553,10 @@ struct TriangleSet
     Cp::Array{Float64,3}
     D0::Array{Float64,3}
     product_terms::Vector{NTuple{3,Int}}
-    products::Matrix{Float64}       # [t, term]
+    products::Matrix{Float64}       # [t, term], for first-order multipoles up to `lmax_product`
+    # products of intensity and polarization, `(L, l₁, l₂, polarized leg, 1 for E or 2 for B)`
+    spin_terms::Vector{NTuple{5,Int}}
+    spin_products::Matrix{Float64}
 end
 
 "Four-point Lagrange rule that reads the first-order grid at the wavenumbers `ks`."
@@ -458,7 +565,7 @@ function _cubic_rule(kgrid, ks)
     for (q, k) in enumerate(ks)
         kgrid[1] * (1 - 1e-10) <= k <= kgrid[end] * (1 + 1e-10) || throw(ArgumentError(
             "k = $k lies outside the first-order grid"))
-        idx, w = _lagrange4(kgrid, k)
+        idx, w = _lagrange(kgrid, k, Val(4))
         index[:, q] .= idx
         weight[:, q] .= w
     end
@@ -468,21 +575,24 @@ end
 const _LEG_PAIRS = ((1, 1), (2, 2), (1, 2), (2, 1))
 
 function TriangleSet(k::Real, m::Int, k1::AbstractVector, k2::AbstractVector, kgrid, lmax::Int;
-    lmax_los::Int=0)
+    lmax_los::Int=0, polarized=false, lmax_product=2)
     nt = length(k1)
     i1, w1 = _cubic_rule(kgrid, k1)
     i2, w2 = _cubic_rule(kgrid, k2)
     v() = zeros(nt)
-    products = m == 0 && lmax_los > 0 ? _product_terms(lmax_los, lmax) : NTuple{3,Int}[]
+    products = lmax_los > 0 ? _product_terms(lmax_los, lmax_product, m) : NTuple{3,Int}[]
+    spin_terms = lmax_los > 0 && polarized ? _spin_product_terms(lmax_los, lmax_product, m) : NTuple{5,Int}[]
     s = TriangleSet(float(k), m, collect(float.(k1)), collect(float.(k2)),
         Int32.(i1), w1, Int32.(i2), w2, lmax, v(), v(), v(), v(), v(), v(), v(),
         zeros(nt, lmax + 2), zeros(nt, lmax + 2),
-        (zeros(nt, lmax + 1, 4) for _ in 1:3)..., products, zeros(nt, length(products)))
+        (zeros(nt, lmax + 1, 4) for _ in 1:3)..., products, zeros(nt, length(products)),
+        spin_terms, zeros(nt, length(spin_terms)))
     rot = zeros(lmax + 2, 2lmax + 5, 2)
-    μs = m == 0 ? (-lmax-1:lmax+1) : (-1:m+1)
+    μs = m == 0 || !isempty(products) ? (-lmax-1:lmax+1) : (-1:m+1)
     off = lmax + 3
-    first_weight, weights = _product_weights(products)
-    powers_of_s12 = zeros(lmax + 1)
+    first_weight, weights = _product_weights(products, m)
+    first_spin, spin_weights = _product_weights(spin_terms, m)
+    sines1, sines2 = zeros(lmax + 1), zeros(lmax + 1)
     for q in 1:nt
         a, b = s.k1[q], s.k2[q]
         abs(a - b) <= k * (1 + 1e-12) && k <= (a + b) * (1 + 1e-12) ||
@@ -531,9 +641,10 @@ function TriangleSet(k::Real, m::Int, k1::AbstractVector, k2::AbstractVector, kg
         end
         isempty(products) && continue
         for μ in 0:lmax
-            powers_of_s12[μ+1] = s12^μ
+            sines1[μ+1], sines2[μ+1] = s1^μ, s2^μ
         end
-        _rotated_products!(view(s.products, q, :), products, first_weight, weights, rot, off, powers_of_s12)
+        _rotated_products!(view(s.products, q, :), products, first_weight, weights, rot, off, m, sines1, sines2)
+        _rotated_products!(view(s.spin_products, q, :), spin_terms, first_spin, spin_weights, rot, off, m, sines1, sines2)
     end
     s
 end
@@ -554,34 +665,57 @@ function _reduced_rotation(l::Int, m::Int, x::Float64)
     p
 end
 
+"Azimuthal numbers of the first factor of a product of helicity m."
+_product_range(l1, l2, m) = max(-l1, m - l2):min(l1, m + l2)
+
 """
-Angular weights of the terms (L, l₁, l₂), for the azimuthal numbers μ = 0 … min(l₁, l₂) of the
-first factor; those of term `n` start at `first_weight[n]`. The factor 2 is for -μ.
+Angular weights of the terms (L, l₁, l₂) of a product of helicity m, for the azimuthal numbers
+[`_product_range`](@ref) of the first factor; those of term `n` start at `first_weight[n]`.
 """
-function _product_weights(terms)
-    first_weight = cumsum([1; [min(l1, l2) + 1 for (_, l1, l2) in terms]])
+function _product_weights(terms, m)
+    first_weight = cumsum([1; [length(_product_range(term[2], term[3], m)) for term in terms]])
     weights = zeros(first_weight[end] - 1)
-    for (n, (L, l1, l2)) in enumerate(terms), μ in 0:min(l1, l2)
-        weights[first_weight[n]+μ] = (μ == 0 ? 1 : 2) * ((2L + 1) * (isodd((L - l1 - l2) ÷ 2) ? -1.0 : 1.0) *
-                                      _wigner3j(l1, l2, L, 0, 0, 0) * _wigner3j(l1, l2, L, μ, -μ, 0))
+    for (n, term) in enumerate(terms)
+        L, l1, l2 = term
+        whole = (2L + 1) * (isodd(m) ? -1.0 : 1.0) * _product_spin_weight(term)
+        for (i, μ) in enumerate(_product_range(l1, l2, m))
+            weights[first_weight[n]+i-1] = whole * _wigner3j(l1, l2, L, μ, m - μ, -m)
+        end
     end
     first_weight, weights
 end
 
+"Phase and 3j symbol of the product of two intensities, or of intensity and polarization."
+_product_spin_weight((L, l1, l2)::NTuple{3,Int}) =
+    (isodd((L - l1 - l2) ÷ 2) ? -1.0 : 1.0) * _wigner3j(l1, l2, L, 0, 0, 0)
+function _product_spin_weight((L, l1, l2, leg, part)::NTuple{5,Int})
+    # E even and B odd in l₁+l₂+L
+    phase = isodd((l1 + l2 - L + part - 1) ÷ 2) ? -1.0 : 1.0
+    phase * (leg == 1 ? _wigner3j(l1, l2, L, 2, 0, -2) : _wigner3j(l1, l2, L, 0, 2, -2))
+end
+
 "The product of the two rotated harmonics of one triangle, projected on every term."
-function _rotated_products!(out, terms, first_weight, weights, rot, off, powers)
-    for (n, (_, l1, l2)) in enumerate(terms)
+function _rotated_products!(out, terms, first_weight, weights, rot, off, m, sines1, sines2)
+    for (n, term) in enumerate(terms)
+        _, l1, l2 = term
         acc = 0.0
-        for μ in 0:min(l1, l2)
-            acc += weights[first_weight[n]+μ] * rot[l1+1, μ+off, 1] * rot[l2+1, -μ+off, 2] * powers[μ+1]
+        for (i, μ) in enumerate(_product_range(l1, l2, m))
+            acc += weights[first_weight[n]+i-1] * rot[l1+1, μ+off, 1] * rot[l2+1, m-μ+off, 2] *
+                   sines1[abs(μ)+1] * sines2[abs(m - μ)+1]
         end
         out[n] = acc
     end
 end
 
 "Pairs of first-order multipoles that contribute to multipole L of a product, `(L, l₁, l₂)`."
-_product_terms(Lmax, lmax) = [(L, l1, l2) for L in 0:Lmax for l1 in 0:lmax for l2 in 0:lmax
+_product_terms(Lmax, lmax, m) = [(L, l1, l2) for L in m:Lmax for l1 in 0:lmax for l2 in 0:lmax
                               if iseven(L + l1 + l2) && abs(l1 - l2) <= L <= l1 + l2]
+
+"The same for a product of intensity and polarization, see [`TriangleSet`](@ref)."
+_spin_product_terms(Lmax, lmax, m) =
+    [(L, l1, l2, leg, isodd(L + l1 + l2) ? 2 : 1) for L in max(2, m):Lmax for l1 in 0:lmax
+     for l2 in 0:lmax for leg in 1:2
+     if (leg == 1 ? l1 : l2) >= 2 && abs(l1 - l2) <= L <= l1 + l2 && (m > 0 || iseven(L + l1 + l2))]
 
 "First-order variables of both legs at one collocation point, `[t, v]`."
 function _read_legs!(g1, g2, s::TriangleSet, f::Array{Float64,4}, i, j)
@@ -615,20 +749,22 @@ tetrad term) and Q_SS[m]. Same expressions as `_einstein_quadratic_sources`.
 end
 
 const _NO_COLLISION = zeros(0, 0)
+const _NO_POLARIZED_COLLISION = zeros(0, 0, 0)
 
 """
     _so_sources!(S, s, L, g1, g2, t, i, j; aux)
 
 Right-hand side of the second-order equations (dy/dτ) that is quadratic in first-order
 quantities, for every triangle: `S[v, t]`. `aux[t, :]` returns the quadratic part of Ψ and
-Q_TT, which are needed to rebuild the potentials from the state; `C[ℓ+1, t]`, if given, the
-quadratic part of the photon collision term per unit optical depth.
+Q_TT, which are needed to rebuild the potentials from the state. `C[ℓ+1, t]`, if given, is the part of
+the quadratic collision term per unit optical depth that ends at a low multipole, see
+[`LineOfSightTimes`](@ref), and `CP[ℓ+1, t, 1:2]` that of the E and B modes.
 """
 function _so_sources!(S::Matrix{Float64}, s::TriangleSet, L::HelicityLayout, g1, g2,
     t::SecondOrderTimes, i, j; aux::Matrix{Float64}, C::Matrix{Float64}=_NO_COLLISION,
-    lmax_src=s.lmax - 1)
+    CP::Array{Float64,3}=_NO_POLARIZED_COLLISION, lmax_src=s.lmax - 1)
     fill!(S, 0.0)
-    keep = length(C) > 0
+    keep, keep_P = length(C) > 0, length(CP) > 0
     m, k = s.m, s.k
     ℋ, κ̇ = t.ℋ[i, j], t.κ̇[i, j]
     ργ, ρν, ρb, ρc = t.ργ[i, j], t.ρν[i, j], t.ρb[i, j], t.ρc[i, j]
@@ -697,7 +833,10 @@ function _so_sources!(S::Matrix{Float64}, s::TriangleSet, L::HelicityLayout, g1,
         π1, π2 = I1(2) - r6 * fE1(2), I2(2) - r6 * fE2(2)
         c0 = (4 / 3) * k1k2 * (vb1 * (vγ2 - vb2) + vb2 * (vγ1 - vb1))
         m == 0 && (S[L.iI, q] += κ̇ * c0)
-        keep && (C[1, q] = c0)
+        # the monopole of V·(g - Δ) is c0 as well
+        keep && (C[1, q] = 2c0)
+        G1(l) = l == 0 ? I1(0) : l == 1 ? 4u01 : l == 2 ? π1 / 10 : 0.0
+        G2(l) = l == 0 ? I2(0) : l == 1 ? 4u02 : l == 2 ? π2 / 10 : 0.0
         c1m = 0.0
         for l in max(m, 1):min(L.lmax_I, lmax_src)
             a = l + 1
@@ -710,7 +849,9 @@ function _so_sources!(S::Matrix{Float64}, s::TriangleSet, L::HelicityLayout, g1,
             Cl = gain + x1 * e2 + x2 * e1 + u01 * (M12 * I2(l - 1) - s.Cp[q, a, 3] * I2(l + 1)) +
                 u02 * (M21 * I1(l - 1) - s.Cp[q, a, 4] * I1(l + 1))
             S[L.iI+l, q] += κ̇ * Cl
-            keep && l < size(C, 1) && (C[l+1, q] = Cl)
+            keep && l < size(C, 1) && (C[l+1, q] = gain +
+                u01 * (M12 * G2(l - 1) - s.Cp[q, a, 3] * G2(l + 1)) +
+                u02 * (M21 * G1(l - 1) - s.Cp[q, a, 4] * G1(l + 1)))
             l == 1 && (c1m = Cl)
         end
         for l in lp:min(L.lmax_E, lmax_src)
@@ -722,13 +863,21 @@ function _so_sources!(S::Matrix{Float64}, s::TriangleSet, L::HelicityLayout, g1,
             M12, M21 = s.Cm[q, a, 3], s.Cm[q, a, 4]
             gain = l == 2 ? r6 / 2 * (M12 * u01 * (I2(1) - 2u02) + M21 * u02 * (I1(1) - 2u01)) :
                    l == 3 ? -r6 / 2 * dm * (M12 * u01 * π2 + M21 * u02 * π1) : 0.0
-            S[L.iE+l, q] += κ̇ * (gain + x1 * e2 + x2 * e1 +
-                                 u01 * (dm * M12 * fE2(l - 1) - dp * s.Cp[q, a, 3] * fE2(l + 1)) +
-                                 u02 * (dm * M21 * fE1(l - 1) - dp * s.Cp[q, a, 4] * fE1(l + 1)))
+            El = gain + x1 * e2 + x2 * e1 +
+                 u01 * (dm * M12 * fE2(l - 1) - dp * s.Cp[q, a, 3] * fE2(l + 1)) +
+                 u02 * (dm * M21 * fE1(l - 1) - dp * s.Cp[q, a, 4] * fE1(l + 1))
+            S[L.iE+l, q] += κ̇ * El
+            GE1(l) = l == 2 ? -r6 * π1 / 10 : 0.0
+            GE2(l) = l == 2 ? -r6 * π2 / 10 : 0.0
+            keep_P && l < size(CP, 1) && (CP[l+1, q, 1] = gain +
+                u01 * (dm * M12 * GE2(l - 1) - dp * s.Cp[q, a, 3] * GE2(l + 1)) +
+                u02 * (dm * M21 * GE1(l - 1) - dp * s.Cp[q, a, 4] * GE1(l + 1)))
             if L.iB > 0
                 D12, D21 = s.D0[q, a, 3], s.D0[q, a, 4]
                 bgain = l == 2 ? -r6 / 5 * (D12 * u01 * π2 + D21 * u02 * π1) : 0.0
-                S[L.iB+l, q] += κ̇ * (bgain + D12 * u01 * fE2(l) + D21 * u02 * fE1(l))
+                Bl = bgain + D12 * u01 * fE2(l) + D21 * u02 * fE1(l)
+                S[L.iB+l, q] += κ̇ * Bl
+                keep_P && l < size(CP, 1) && (CP[l+1, q, 2] = bgain + D12 * u01 * GE2(l) + D21 * u02 * GE1(l))
             end
         end
 
@@ -796,6 +945,7 @@ function _so_initial!(Y, s::TriangleSet, L::HelicityLayout, g1, g2, t0::SecondOr
     L.m == 0 || return Y
     k, ℋ, τ = s.k, t0.ℋ[1], t0.τ[1]
     ργ, ρν, ρb, ρc = t0.ργ[1], t0.ρν[1], t0.ρb[1], t0.ρc[1]
+    ρν += _background_density(t0.ν, 1, 1)
     fν = ρν / (ργ + ρν)
     ΩR, ΩM = (ργ + ρν) / (3ℋ^2), (ρb + ρc) / (3ℋ^2)
     sl = _first_order_slots(s.lmax)
@@ -840,25 +990,34 @@ Integrate all triangles of `s` through all steps. `observe(j, i, Y, aux, g1, g2,
 at every collocation point with the state `Y[v, triangle]`.
 """
 function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderModes, bg,
-    t::SecondOrderTimes; stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0)
-    n, nt = L.n, length(s.k1)
-    slots = _first_order_slots(s.lmax).n
-    g1, g2 = [zeros(nt, slots) for _ in 1:3], [zeros(nt, slots) for _ in 1:3]
+    t::SecondOrderTimes; stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0,
+    CP=[_NO_POLARIZED_COLLISION for _ in 1:3])
+    n, nt, ν = L.n, length(s.k1), t.ν.nodes
+    slots = _first_order_slots(s.lmax, length(ν))
+    g1, g2 = [zeros(nt, slots.n) for _ in 1:3], [zeros(nt, slots.n) for _ in 1:3]
     S = [zeros(n, nt) for _ in 1:3]
     aux = [zeros(nt, 2) for _ in 1:3]
     C = [lmax_los > 0 ? zeros(lmax_los + 1, nt) : _NO_COLLISION for _ in 1:3]
-    M, A = zeros(3n, 3n), zeros(n, n)
+    M, A, U = zeros(3n, 3n), zeros(n, n), zeros(n, 2, 3)
     Z, y = zeros(3n, nt), zeros(n, nt)
-    t0 = _start_time(bg, t.x[1])
+    t0 = _start_time(bg, t)
     _read_legs!(g1[1], g2[1], s, fo.f0, 1, 1)
     _so_sources!(S[1], s, L, g1[1], g2[1], t0, 1, 1; aux=aux[1], lmax_src)
     _so_initial!(y, s, L, g1[1], g2[1], t0, S[1], aux[1])
+    # without a metric of this helicity the massive neutrinos have no effect
+    N = L.mS == 0 ? nothing : NodeStep(L.m, L.lmax_N, length(ν))
+    G = zeros(nt, L.lmax_N - L.m + 1, N === nothing ? 0 : length(ν))
+    SG, base = [similar(G) for _ in 1:3], zeros(nt, 3, size(G, 2), size(G, 3))
+    moments, u = zeros(3, 3, nt), zeros(2, 3, nt)
+    N === nothing || _initial_nodes!(G, s, view(y, L.iN+L.m:L.iN+2, :), g1[1], g2[1], ν; slot=slots.N)
     for j in 1:stop
         for i in 1:3
             _read_legs!(g1[i], g2[i], s, fo.f, i, j)
-            _so_sources!(S[i], s, L, g1[i], g2[i], t, i, j; aux=aux[i], C=C[i], lmax_src)
+            _so_sources!(S[i], s, L, g1[i], g2[i], t, i, j; aux=aux[i], C=C[i], CP=CP[i], lmax_src)
+            N === nothing || _node_sources!(SG[i], s, N, g1[i], g2[i], t.ν, t.ℋ[i, j], i, j, aux[i];
+                first=slots.M, lmax_src)
         end
-        F = _so_factorize!(M, A, L, s.k, t, j)
+        F = _so_factorize!(M, A, U, N, L, s.k, t, j)
         for p in 1:3
             Zp = @view Z[(p-1)*n+1:p*n, :]
             Zp .= y
@@ -867,7 +1026,19 @@ function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderMo
                 Zp .+= w .* S[q]
             end
         end
+        if N !== nothing
+            _nodes_without_metric!(base, moments, G, SG, N, t, j)
+            for (l, slot) in enumerate(_moment_slots(L)), p in 1:3
+                slot == 0 || (Z[(p-1)*n+slot, :] .= @view moments[l, p, :])
+            end
+        end
         ldiv!(F, Z)
+        if N !== nothing
+            for p in 1:3
+                mul!(view(u, :, p, :), transpose(view(U, :, :, p)), view(Z, (p-1)*n+1:p*n, :))
+            end
+            _finish_nodes!(G, base, N, u)
+        end
         for i in 1:3
             observe(j, i, view(Z, (i-1)*n+1:i*n, :), aux[i], g1[i], g2[i], C[i])
         end
@@ -881,10 +1052,10 @@ end
 function _so_check_cosmology(c::Cosmology, rec::RecombinationSolution)
     iszero(spatial_curvature_K(c)) || throw(ArgumentError(
         "second order is formulated for flat space: with curvature the modes do not combine as k₁ + k₂ = k"))
-    isempty(get_all_species(c, MassiveNeutrinos)) || throw(ArgumentError(
-        "second order has massless neutrinos only; build the cosmology with m_ν = 0"))
     _dcdm_params(c) === nothing && _fld_species(c) === nothing && rec.dm === nothing ||
-        throw(ArgumentError("second order has photons, baryons, cold dark matter, massless neutrinos and Λ"))
+        throw(ArgumentError("second order has photons, baryons, cold dark matter, neutrinos and Λ"))
+    H_Mpc(c, 1.0) * x_e(rec, 1000.0) isa AbstractFloat || throw(ArgumentError(
+        "the second-order solver does not carry automatic derivatives"))
 end
 
 "First-order wavenumbers: logarithmic up to `dk/dlnk`, then linear."
@@ -911,15 +1082,16 @@ equation the solver does not use.
 """
 function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Real, k2::Real, k::Real;
     m::Int=0, lmax=14, lmax_ν=17, lmax_src=9, with_δe=true, dτ=1.5, early=0.08, τ_free=650.0,
-    growth=1.02, a_start=1e-8)
+    growth=1.02, a_start=1e-8, nq=14)
     _so_check_cosmology(c, rec)
     bg = BackgroundCache(c, rec)
-    t = SecondOrderTimes(bg; a_start, dτ, early, τ_free, growth)
+    t = SecondOrderTimes(bg; a_start, dτ, early, τ_free, growth, nq)
+    massive = !isempty(t.ν.nodes)
     # four nodes tight around each leg read it exactly at the leg itself
     ks = sort(unique(vcat([q .* [1.0, 1.0001, 1.0002, 1.0003] for q in (k1, k2)]...)))
     fo = first_order_modes(bg, t; ks, lmax, lmax_ν, lmax_src, with_δe)
-    L = HelicityLayout(m, lmax, lmax, lmax_ν)
-    s = TriangleSet(k, m, [k1], [k2], ks, lmax_src)
+    L = HelicityLayout(m, lmax, lmax, lmax_ν; massive)
+    s = TriangleSet(k, m, [k1], [k2], ks, lmax_src; lmax_los=massive ? 2 : 0)
     nt = length(t.h)
     state = zeros(L.n, nt)
     Ψ, residual = zeros(nt), zeros(nt)
@@ -935,9 +1107,7 @@ function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Re
             tri = SecondOrderTriangle(k1, k2, k)
             Q = _einstein_quadratic_sources(tri, q1, q2, t.ℋ[i, j], 0.0; a=1,
                 rho_dipole1=g1[1, _FO_ρd] / 3, rho_dipole2=g2[1, _FO_ρd] / 3).QST
-            ρd = t.ργ[i, j] * Y[L.iI+1, 1] + t.ρν[i, j] * Y[L.iN+1, 1] +
-                 t.ρb[i, j] * Y[L.b1, 1] + t.ρc[i, j] * Y[L.c1, 1]
-            terms = (2k * φ̇, 2k * t.ℋ[i, j] * ψ, -Q, -ρd / 3)
+            terms = (2k * φ̇, 2k * t.ℋ[i, j] * ψ, -Q, -_momentum_dipole(view(Y, :, 1), L, t, i, j) / 3)
             residual[j] = sum(terms) / maximum(abs, terms)
         end
     end
@@ -949,13 +1119,16 @@ function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Re
     (; a=t.a[3, :], τ=t.τ[3, :], metric...,
         I=multipoles(L.iI, m, lmax), E=multipoles(L.iE, max(2, m), lmax),
         B=multipoles(L.iB, max(2, m), lmax), N=multipoles(L.iN, m, lmax_ν),
-        b0=row(L.b0), b1=row(L.b1), c0=row(L.c0), c1=row(L.c1))
+        b0=row(L.b0), b1=row(L.b1), c0=row(L.c0), c1=row(L.c1),
+        # density, momentum and stress multipoles of the massive neutrinos, in units of ρ̄
+        M=massive ? [slot == 0 ? 0.0 : state[slot, j] / _background_density(t.ν, 3, j)
+                     for slot in _moment_slots(L), j in 1:nt] : zeros(3, 0))
 end
 
 # --- line of sight ------------------------------------------------------------------------
 
 """
-Sources of the photon intensity today, for m = 0.
+Sources of the photon intensity today.
 
 The unknown of the line of sight is Δ̃ = ln(1 + Δ) (Huang & Vernizzi, arXiv:1212.3573): the
 logarithm removes the products of the redshift with the intensity, which would otherwise have
@@ -970,6 +1143,20 @@ then taken along the unperturbed path. Lensing and time delay, which are the dis
 the point of emission, are not included here; [`_path_effects`](@ref) computes them.
 Dropping the products of the potentials with the gradient of Δ in the Boltzmann equation
 instead would leave half of the time delay in the source, and break the squeezed limit.
+
+Scattering multiplies first-order fields in the same direction. With g the source of the first-order
+Thomson term (multipoles 0 to 2), D = g - Δ, V the baryon velocity along the ray and δ the
+perturbation of the scattering rate, these products are
+
+    D (δ - V + D/2)   plus   V g - g²/2 and terms with even fewer multipoles.
+
+The first one contains every multipole that has streamed there, thousands after reionization. It is a
+product of two fields on the sky and is taken in this form by [`_scattering_products`](@ref), without
+a cut. The rest ends at L = 4 and stays in the sources. The same holds for the polarization, with
+D of the polarization in front and D in place of D/2.
+
+ln N and A are scalar functions and act on m = 0 alone. Vectors contribute -4ω̇ to the dipole and
+tensors 4γ̇ to the quadrupole.
 
 `S[L+1, column, n]` holds the sources of one wavenumber at the time nodes `n`, already
 multiplied by the integration weights.
@@ -1030,24 +1217,21 @@ function _first_order_los(fo::FirstOrderModes, t::SecondOrderTimes, los::LineOfS
     S
 end
 
-"Adds Δ₁Δ₂ - Δ₁g₂ - Δ₂g₁ to the sources, with g the source of the first-order Thomson term."
-function _add_products!(S, s::TriangleSet, g1, g2, first_I, gain1, gain2, factor)
+const _LMAX_LOS = 4
+
+"Subtracts g₁g₂ from the sources, with g the source of the first-order Thomson term."
+function _subtract_gains!(S, s::TriangleSet, gain1, gain2, factor)
     for (a, (L, l1, l2)) in enumerate(s.product_terms)
-        c1, c2 = min(l1, 2) + 1, min(l2, 2) + 1
         @inbounds @simd for q in axes(S, 1)
-            A, B = g1[q, first_I+l1], g2[q, first_I+l2]
-            v = A * B
-            v -= ifelse(l2 <= 2, A * gain2[q, c2], 0.0)
-            v -= ifelse(l1 <= 2, B * gain1[q, c1], 0.0)
-            S[q, L+1] += factor * s.products[q, a] * v
+            S[q, L+1] -= factor * s.products[q, a] * gain1[q, l1+1] * gain2[q, l2+1]
         end
     end
 end
 
-"Second-order sources of every triangle of `s`: `[t, L+1, n]`, L = 0 … `lmax_los`."
+"Second-order sources of every triangle of `s`: `[t, L+1, n]`, L = 0 … 4."
 function _second_order_los(L::HelicityLayout, s::TriangleSet, fo::FirstOrderModes, bg,
-    t::SecondOrderTimes, los::LineOfSightTimes; lmax_los)
-    L.m == 0 || throw(ArgumentError("the line of sight is implemented for m = 0"))
+    t::SecondOrderTimes, los::LineOfSightTimes; lmax_los=_LMAX_LOS)
+    m = L.m
     nt, k, r6 = length(s.k1), s.k, sqrt(6)
     S = zeros(nt, lmax_los + 1, length(los.τ))
     sl = _first_order_slots(s.lmax)
@@ -1062,16 +1246,28 @@ function _second_order_los(L::HelicityLayout, s::TriangleSet, fo::FirstOrderMode
         n = 3(j - j0) + i
         @inbounds for q in 1:nt
             y = view(Y, :, q)
-            ψ, φ̇ = _so_potentials(y, L, k, t, i, j, aux[q, 1], aux[q, 2])
-            φ1, φ2, ψ1, ψ2 = g1[q, _FO_φ], g2[q, _FO_φ], g1[q, _FO_ψ], g2[q, _FO_ψ]
-            p = ψ - 2ψ1 * ψ2                     # ln of the lapse
-            P[i+1, q] = p
+            if m == 0
+                ψ, φ̇ = _so_potentials(y, L, k, t, i, j, aux[q, 1], aux[q, 2])
+                φ1, φ2, ψ1, ψ2 = g1[q, _FO_φ], g2[q, _FO_φ], g1[q, _FO_ψ], g2[q, _FO_ψ]
+                p = ψ - 2ψ1 * ψ2                     # ln of the lapse
+                P[i+1, q] = p
+            end
             j >= j0 || continue
-            S[q, 1, n] = w * e * (κ̇ * (y[L.iI] + C[1, q] + 4p) +
-                                  4φ̇ + 8 * (φ1 * g2[q, _FO_φ̇] + φ2 * g1[q, _FO_φ̇]))
-            S[q, 2, n] = w * e * κ̇ * (4 / 3 * y[L.b1] + C[2, q])
-            S[q, 3, n] = w * e * κ̇ * ((y[L.iI+2] - r6 * y[L.iE+2]) / 10 + C[3, q])
-            for l in 3:lmax_los
+            if m == 0
+                S[q, 1, n] = w * e * (κ̇ * (y[L.iI] + C[1, q] + 4p) +
+                                      4φ̇ + 8 * (φ1 * g2[q, _FO_φ̇] + φ2 * g1[q, _FO_φ̇]))
+            elseif m == 1
+                # the lapse is a scalar function, so its gradient along k has no vector part
+                ω̇ = -2t.ℋ[i, j] * y[L.g] + aux[q, 1] +
+                     2sqrt(3) / (15k) * (t.ργ[i, j] * y[L.iI+2] + t.ρν[i, j] * y[L.iN+2] +
+                                         (L.mS == 0 ? 0.0 : y[L.mS]))
+                S[q, 2, n] = -4w * e * ω̇
+            elseif m == 2
+                S[q, 3, n] = 4w * e * y[L.gdot]
+            end
+            m <= 1 && (S[q, 2, n] += w * e * κ̇ * (4 / 3 * y[L.b1] + C[2, q]))
+            m <= 2 && (S[q, 3, n] += w * e * κ̇ * ((y[L.iI+2] - r6 * y[L.iE+2]) / 10 + C[3, q]))
+            for l in max(3, m):lmax_los
                 S[q, l+1, n] = w * e * κ̇ * C[l+1, q]
             end
             gain1[q, 1], gain2[q, 1] = g1[q, sl.I], g2[q, sl.I]
@@ -1079,8 +1275,8 @@ function _second_order_los(L::HelicityLayout, s::TriangleSet, fo::FirstOrderMode
             gain1[q, 3] = (g1[q, sl.I+2] - r6 * g1[q, sl.E+2]) / 10
             gain2[q, 3] = (g2[q, sl.I+2] - r6 * g2[q, sl.E+2]) / 10
         end
-        j >= j0 && _add_products!(view(S, :, :, n), s, g1, g2, sl.I, gain1, gain2, w * e * κ̇)
-        if i == 3 && j >= j0
+        j >= j0 && _subtract_gains!(view(S, :, :, n), s, gain1, gain2, w * e * κ̇)
+        if m == 0 && i == 3 && j >= j0
             c = t.ℋ[:, j] ./ t.h[j]
             for q in 1:nt, p in 1:3
                 Ṗ = c[p] * (_RADAU_D[p, 1] * P[1, q] + _RADAU_D[p, 2] * P[2, q] +
@@ -1169,10 +1365,52 @@ function _projection_coefficients(Lmax, ℓ)
     c
 end
 
-"`[iq, L+1, n, iℓ]`: 𝒥_Lℓ(q(τ₀ - τ_n))."
-function _projection_table(ℓs, Lmax, qs, distance)
+"The same for sources of helicity m."
+function _projection_coefficients(Lmax, ℓ, m)
+    m == 0 && return _projection_coefficients(Lmax, ℓ)
+    c = [zeros(2L + 1) for L in 0:Lmax]
+    for L in m:Lmax
+        m <= ℓ || continue
+        row = view(_plane_wave_coefficients(ℓ, L), m + 1, :)
+        for (n, l) in enumerate(abs(ℓ - L):2:ℓ+L)
+            c[L+1][l-ℓ+L+1] = row[n]
+        end
+    end
+    c
+end
+
+"""
+The same for polarization: E onto E (`odd = false`, l+ℓ+L even) or B onto E (`odd = true`; E onto
+B is minus that). The 3j symbol with zeros is replaced by one with (s, -s), s = `spin`.
+"""
+function _polarized_projection_coefficients(Lmax, ℓ, m; odd=false, spin=2)
+    c = [zeros(2L + 1) for L in 0:Lmax]
+    for L in max(spin, m):Lmax
+        max(spin, m) <= ℓ || continue
+        top = min(ℓ, L)
+        diagonal = [L * (L + 1.0) - 2.0 * M^2 for M in -top:top]
+        off = [sqrt(float((ℓ + M) * (ℓ - M + 1)) * float((L + M) * (L - M + 1))) for M in -top+1:top]
+        V = eigen(SymTridiagonal(diagonal, off)).vectors
+        for (n, l) in enumerate(abs(ℓ - L):ℓ+L)
+            isodd(l + ℓ + L) == odd || continue
+            phase = isodd((L - ℓ + l - odd) ÷ 2 + m + spin) ? -1.0 : 1.0
+            c[L+1][l-ℓ+L+1] = phase * V[top+1+spin, n] * V[top+1+m, n]
+        end
+    end
+    c
+end
+
+"`[iq, L+1, n, iℓ]`: 𝒥_Lℓ(q(τ₀ - τ_n)) for helicity m."
+_projection_table(ℓs, Lmax, qs, distance, m=0) =
+    _projection_table([_projection_coefficients(Lmax, ℓ, m) for ℓ in ℓs], ℓs, Lmax, qs, distance)
+
+"The same onto E for the sources (E, B), one after the other in the second index, with the sign of E."
+_polarized_projection_table(ℓs, Lmax, qs, distance, m) =
+    -hcat((_projection_table([_polarized_projection_coefficients(Lmax, ℓ, m; odd) for ℓ in ℓs],
+        ℓs, Lmax, qs, distance) for odd in (false, true))...)
+
+function _projection_table(coefficients::Vector{Vector{Vector{Float64}}}, ℓs, Lmax, qs, distance)
     out = zeros(length(qs), Lmax + 1, length(distance), length(ℓs))
-    coefficients = [_projection_coefficients(Lmax, ℓ) for ℓ in ℓs]
     top = maximum(ℓs) + Lmax
     Threads.@threads for n in eachindex(distance)
         j = zeros(top + 1)
@@ -1217,15 +1455,59 @@ function _projection_q(qmin, qmax; dq, q0)
 end
 
 """
+Second-order sources of the polarization of every triangle: E and B, each `[t, L+1, n]`.
+
+The unknown is P/(1 + Δ), which has no products of the redshift with P. Its products are split as for
+the intensity; -[g_P g_I] is left here, g being the gain of the first-order Thomson terms and
+[XY] = X₁Y₂ + X₂Y₁.
+"""
+function _second_order_los_polarized(L::HelicityLayout, s::TriangleSet, fo::FirstOrderModes, bg,
+    t::SecondOrderTimes, los::LineOfSightTimes; lmax_los=_LMAX_LOS)
+    nt, r6, sl = length(s.k1), sqrt(6), _first_order_slots(s.lmax)
+    S = zeros(nt, lmax_los + 1, length(los.τ), 2)
+    CP = [zeros(lmax_los + 1, nt, 2) for _ in 1:3]
+    j0 = first(los.steps)
+    gI, gE = [zeros(nt, 3) for _ in 1:2], [zeros(nt) for _ in 1:2]
+    _so_evolve(L, s, fo, bg, t; stop=last(los.steps), lmax_los, CP) do j, i, Y, aux, g1, g2, C
+        j >= j0 || return
+        factor = los.w[i, j] * los.e[i, j] * t.κ̇[i, j]
+        n = 3(j - j0) + i
+        for (leg, g, kleg) in ((1, g1, s.k1), (2, g2, s.k2)), q in 1:nt
+            Π = (g[q, sl.I+2] - r6 * g[q, sl.E+2]) / 10
+            gI[leg][q, 1], gI[leg][q, 2], gI[leg][q, 3] = g[q, sl.I], -4kleg[q] * g[q, _FO_vb], Π
+            gE[leg][q] = -r6 * Π
+        end
+        for part in 1:(L.iB > 0 ? 2 : 1), l in max(2, L.m):lmax_los, q in 1:nt
+            S[q, l+1, n, part] = factor * CP[i][l+1, q, part]
+        end
+        if L.m <= 2
+            for q in 1:nt
+                S[q, 3, n, 1] -= factor * r6 / 10 * (Y[L.iI+2, q] - r6 * Y[L.iE+2, q])
+            end
+        end
+        for (a, (l, l1, l2, leg, part)) in enumerate(s.spin_terms)
+            (leg == 1 ? l1 : l2) == 2 || continue
+            li = leg == 1 ? l2 : l1
+            @inbounds @simd for q in 1:nt
+                S[q, l+1, n, part] -= factor * s.spin_products[q, a] * gE[leg][q] * gI[3-leg][q, li+1]
+            end
+        end
+    end
+    view(S, :, :, :, 1), view(S, :, :, :, 2)
+end
+
+"""
     IntrinsicBispectrum
 
-Result of [`intrinsic_bispectrum`](@ref). `Cℓ[ℓ-1]` is the first-order temperature spectrum in
-units of (ΔT/T)². `leg[i₁, ℓ₂-1, i₃]` is the contribution in which the multipole `ℓs[i₃]` is
-second order; ℓ₂ takes every value, the other two the values `ℓs`. `leg` is stored for even
-ℓ₁+ℓ₂+ℓ₃ inside the triangle and is symmetric in its first-order multipoles only as far as the
-calculation is accurate. `delay` and `lensing` hold the two effects of the potentials along the
-line of sight, `[ℓ-1, ℓ′-1]`, see [`_path_effects`](@ref). The local shape is kept as its separable
-factors `α`, `β` `[r, ℓ-1]`.
+Result of [`intrinsic_bispectrum`](@ref). Fields are numbered 1 = T, 2 = E; without polarization
+there is only T. `Cℓ[ℓ-1]` is the first-order temperature spectrum in units of (ΔT/T)² and
+`spectra[ℓ-1, X, Y]` all of them. `legs[X, Y, Z][i₁, ℓ₂-1, i₃]` is the contribution in which the
+multipole `ℓs[i₃]` of field Z is second order, with X at `ℓs[i₁]` and Y at ℓ₂, which takes every value.
+It is stored for even ℓ₁+ℓ₂+ℓ₃ inside the triangle; exchanging the first-order multipoles and their
+fields leaves it unchanged only as far as the calculation is accurate. `scattering`, `[X, Y, Z][ℓ-1, ℓ′-1]`,
+holds the scattering of light that arrives from afar, see [`_scattering_products`](@ref). `delay`, `lensing` and `turn`
+(in the same form) hold the effects of the potentials along the line of sight, see
+[`_path_effects`](@ref). The local shape is kept as its separable factors `α[X]`, `β[X]`, `[r, ℓ-1]`.
 
 [`reduced_bispectrum`](@ref) evaluates both shapes at any triple.
 """
@@ -1233,13 +1515,17 @@ struct IntrinsicBispectrum
     ℓs::Vector{Int}
     ℓmax::Int
     Cℓ::Vector{Float64}
-    leg::Array{Float64,3}
-    delay::Matrix{Float64}
-    lensing::Matrix{Float64}
-    α::Matrix{Float64}
-    β::Matrix{Float64}
+    spectra::Array{Float64,3}
+    legs::Array{Array{Float64,3},3}
+    scattering::Array{Matrix{Float64},3}
+    delay::Array{Matrix{Float64},3}
+    lensing::Array{Matrix{Float64},3}
+    turn::Array{Matrix{Float64},3}
+    α::Vector{Matrix{Float64}}
+    β::Vector{Matrix{Float64}}
     index::Matrix{Int}          # interpolation in the nodes, for ℓ = 2 … ℓmax
     weight::Matrix{Float64}
+    scale::Matrix{Float64}      # smooth size of each field relative to T, `[ℓ-1, X]`
 end
 
 # --- exact angular projection of a kernel K(k₁, k₂, k₃) -------------------------------------
@@ -1249,21 +1535,25 @@ Coefficients of the projection of P_L(k̂·q̂) onto a plane wave seen at multip
 
     𝒬_ℓLM(x) = i^(L-ℓ) ½∫dμ P̂_ℓM P̂_LM e^(ixμ) = Σ_l c[M+1, (l - |ℓ-L|)÷2 + 1] j_l(x),
 
-with l = |ℓ-L|, |ℓ-L|+2, …, ℓ+L and P̂_ℓM = [(ℓ-M)!/(ℓ+M)!]^½ P_ℓ^M. The products of two 3j
+with l = |ℓ-L|, |ℓ-L|+2, …, ℓ+L and P̂_ℓM = [(ℓ-M)!/(ℓ+M)!]^½ P_ℓ^M. For a wave of helicity m > 0 the
+P̂_ℓM become the rotation matrices d^ℓ_Mm, and the coefficients are those of m and -m together,
+which leaves the same l. With M in place of m and 0 in place of M this is also the projection of
+a source of multipole L onto ℓ. The products of two 3j
 symbols they contain are products of components of the eigenvectors of (J₁+J₂)² in the basis
 |M, -M⟩, a small symmetric tridiagonal matrix, which gives them to rounding accuracy.
 """
-function _plane_wave_coefficients(ℓ::Int, L::Int)
+function _plane_wave_coefficients(ℓ::Int, L::Int, m::Int=0)
     top = min(ℓ, L)
     diagonal = [L * (L + 1.0) - 2.0 * M^2 for M in -top:top]
     off = [sqrt(float((ℓ + M) * (ℓ - M + 1)) * float((L + M) * (L - M + 1))) for M in -top+1:top]
     # eigenvalues l(l+1) - ℓ(ℓ+1), ascending in l
     V = top == 0 ? ones(1, 1) : eigen(SymTridiagonal(diagonal, off)).vectors
     c = zeros(top + 1, top + 1)
+    m > top && return c
     for (n, l) in enumerate(abs(ℓ - L):2:ℓ+L), M in 0:top
         v = @view V[:, 2n-1]
-        phase = isodd((L - ℓ + l) ÷ 2 + M) ? -1.0 : 1.0
-        c[M+1, n] = phase * v[top+1] * v[top+1+M]
+        phase = isodd((L - ℓ + l) ÷ 2 + M + m) ? -1.0 : 1.0
+        c[M+1, n] = (m == 0 ? 1 : 2) * phase * v[top+1+m] * v[top+1+M]
     end
     c
 end
@@ -1327,26 +1617,37 @@ axis the three legs carry helicities (M, 0, -M), so that
     b₃ = (2/π)³ Σ_M (-1)^M ρ_M ∫r²dr β_ℓ₂(r) Σ_λ ∫∫ g_ℓ₁ 𝒬_ℓ₁λM(k₁r) s_λ 𝒬_ℓ₃λM(k₃r) …,
 
 ρ_M being a ratio of 3j symbols. This is exact; what is truncated is the sum over λ.
+For helicity m > 0 the P_λ become P̂_λm and the leg ℓ₃ carries rotation matrices d_Mm; the result
+is the sum of m and -m, which contribute equally.
 """
 function _project_kernel(kernel, ks, ℓs, qs, wq, basis, g::Matrix{Float64}, distance, rs, wr;
-    lmax_los, D, base, block=48)
+    lmax_los, m=0, kws...)
+    only(_project_kernel(kernel, ks, ℓs, qs, wq, basis, [g],
+        _projection_table(ℓs, lmax_los, qs, distance, m), rs, wr; m, kws...))
+end
+
+# `gs[X]` are the first-order legs of field X; the result is a matrix over the fields of ℓ₁ and ℓ₂.
+# `table[q, L, n, ℓ₃]` projects the L-th source of the kernel.
+function _project_kernel(kernel, ks, ℓs, qs, wq, basis, gs::Vector{Matrix{Float64}}, table, rs, wr;
+    D, base, block=48, m=0)
     nk, nℓ, nr = length(ks), length(ℓs), length(rs)
     support = [findfirst(!iszero, view(basis, :, n)):findlast(!iszero, view(basis, :, n)) for n in 1:nk]
     λmax = _angular_order(ks[end], ks[end], D, base)
-    top = max(size(g, 2) + 1, last(ℓs) + λmax)
-    coefficients = Matrix{Matrix{Float64}}(undef, λmax + 1, nℓ)
+    fields, n2 = eachindex(gs), size(gs[1], 2)
+    top = max(n2 + 1, last(ℓs) + λmax)
+    first_order, coefficients = (Matrix{Matrix{Float64}}(undef, λmax + 1, nℓ) for _ in 1:2)
     Threads.@threads for iℓ in 1:nℓ
         for λ in 0:λmax
-            coefficients[λ+1, iℓ] = _plane_wave_coefficients(ℓs[iℓ], λ)
+            first_order[λ+1, iℓ] = _plane_wave_coefficients(ℓs[iℓ], λ)
+            coefficients[λ+1, iℓ] = m == 0 ? first_order[λ+1, iℓ] : _plane_wave_coefficients(ℓs[iℓ], λ, m)
         end
     end
     measure = wq .* qs .^ 2
-    β = zeros(nr, size(g, 2))
+    β = [zeros(nr, n2) for _ in fields]
     # first-order leg ℓ₁ with angular factor (λ, M): legs[λ+1][n - n_λ + 1, r, M+1, ℓ₁], for the
     # nodes n ≥ n_λ whose angular order reaches λ
     first_node = [findfirst(k -> _angular_order(k, ks[end], D, base) >= λ, ks) for λ in 0:λmax]
-    table = _projection_table(ℓs, lmax_los, qs, distance)
-    rules = Dict(N => _legendre_rule(N) for N in base+1:λmax+1)
+    rules = Dict(N => _legendre_rule(N, m) for N in base+1:λmax+1)
     # the source summed over time and L on the leg ℓ₃: [n₃][λ+1][n₁ - first + 1, q, ℓ₃], q in support[n₃]
     projected = Vector{Vector{Array{Float64,3}}}(undef, nk)
     _with_serial_blas() do
@@ -1387,7 +1688,7 @@ function _project_kernel(kernel, ks, ℓs, qs, wq, basis, g::Matrix{Float64}, di
         end
     end
     # one block of distances at a time
-    A = zeros(nℓ, nr, λmax + 1, nℓ)                  # [ℓ₁, r, M+1, ℓ₃]
+    A = [zeros(nℓ, nr, λmax + 1, nℓ) for _ in fields]          # [ℓ₁, r, M+1, ℓ₃]
     jr = Array{Float64}(undef, length(qs), min(block, nr), top + 1)      # j_l(q r)
     for start in 1:block:nr
         now = start:min(start + block - 1, nr)
@@ -1401,53 +1702,61 @@ function _project_kernel(kernel, ks, ℓs, qs, wq, basis, g::Matrix{Float64}, di
         end
         J(l) = view(jr, :, 1:nb, l + 1)
         _with_serial_blas() do
-            Threads.@threads for i2 in axes(β, 2)
-                mul!(view(β, now, i2), J(i2 + 1)', measure .* view(g, :, i2))
+            Threads.@threads for i2 in 1:n2
+                for X in fields
+                    mul!(view(β[X], now, i2), J(i2 + 1)', measure .* view(gs[X], :, i2))
+                end
             end
-            legs = [zeros(nk - first_node[λ+1] + 1, nb, λ + 1, nℓ) for λ in 0:λmax]
+            legs = [[zeros(nk - first_node[λ+1] + 1, nb, λ + 1, nℓ) for λ in 0:λmax] for _ in fields]
             Threads.@threads :greedy for iℓ in 1:nℓ
                 ℓ = ℓs[iℓ]
-                weighted = basis .* (measure .* view(g, :, ℓ - 1))
-                onto = Dict(l => weighted' * J(l) for l in max(0, ℓ - λmax):ℓ+λmax)
-                for λ in 0:λmax
-                    c, n0 = coefficients[λ+1, iℓ], first_node[λ+1]
-                    for (i, l) in enumerate(abs(ℓ - λ):2:ℓ+λ), M in 0:min(ℓ, λ)
-                        view(legs[λ+1], :, :, M + 1, iℓ) .+= c[M+1, i] .* view(onto[l], n0:nk, :)
+                for X in fields
+                    weighted = basis .* (measure .* view(gs[X], :, ℓ - 1))
+                    onto = Dict(l => weighted' * J(l) for l in max(0, ℓ - λmax):ℓ+λmax)
+                    for λ in 0:λmax
+                        c, n0 = first_order[λ+1, iℓ], first_node[λ+1]
+                        for (i, l) in enumerate(abs(ℓ - λ):2:ℓ+λ), M in 0:min(ℓ, λ)
+                            view(legs[X][λ+1], :, :, M + 1, iℓ) .+= c[M+1, i] .* view(onto[l], n0:nk, :)
+                        end
                     end
                 end
             end
             Threads.@threads :greedy for l3 in 1:nℓ
-                _second_order_leg!(view(A, :, now, :, l3), legs, projected, coefficients, support,
-                    ℓs, l3, J)
+                _second_order_leg!([view(A[X], :, now, :, l3) for X in fields], legs, projected,
+                    coefficients, support, ℓs, l3, J)
             end
         end
     end
-    b3 = zeros(nℓ, size(g, 2), nℓ)
-    β .*= wr .* rs .^ 2
+    b3 = [zeros(nℓ, n2, nℓ) for _ in fields, _ in fields]
+    for X in fields
+        β[X] .*= wr .* rs .^ 2
+    end
     _with_serial_blas() do
         Threads.@threads :greedy for l3 in 1:nℓ
             ρ = zeros(λmax + 1)
-            AM = [view(A, :, :, M + 1, l3) * β for M in 0:λmax]                # [ℓ₁, ℓ₂]
-            for i2 in axes(b3, 2), l1 in 1:nℓ
+            AM = [view(A[X], :, :, M + 1, l3) * β[Y] for M in 0:λmax, X in fields, Y in fields]   # [ℓ₁, ℓ₂]
+            for i2 in 1:n2, l1 in 1:nℓ
                 a, b, d = ℓs[l1], i2 + 1, ℓs[l3]
                 (abs(a - d) <= b <= a + d && iseven(a + b + d)) || continue
                 _wigner3j_ratio!(ρ, a, b, d)
-                acc = AM[1][l1, i2]
-                for M in 1:λmax
-                    acc += (isodd(M) ? -2 : 2) * ρ[M+1] * AM[M+1][l1, i2]
+                for X in fields, Y in fields
+                    acc = AM[1, X, Y][l1, i2]
+                    for M in 1:λmax
+                        acc += (isodd(M) ? -2 : 2) * ρ[M+1] * AM[M+1, X, Y][l1, i2]
+                    end
+                    b3[X, Y][l1, i2, l3] = (2 / π)^3 * acc
                 end
-                b3[l1, i2, l3] = (2 / π)^3 * acc
             end
         end
     end
     b3
 end
 
-"Second-order leg `ℓs[l3]` times every first-order leg ℓ₁, summed over λ: `A[ℓ₁, r, M+1]`."
+"Second-order leg `ℓs[l3]` times every first-order leg ℓ₁, summed over λ: `A[X][ℓ₁, r, M+1]` for field X."
 function _second_order_leg!(A, legs, projected, coefficients, support, ℓs, l3, J)
-    ℓ, λmax, nr = ℓs[l3], length(legs) - 1, size(A, 2)
+    ℓ, λmax, nr = ℓs[l3], length(legs[1]) - 1, size(A[1], 2)
     # W[λ+1][n₁ - first + 1, r, (l - |ℓ-λ|)÷2 + 1]
-    W = [zeros(size(legs[λ+1], 1), nr, min(ℓ, λ) + 1) for λ in 0:λmax]
+    W = [zeros(size(legs[1][λ+1], 1), nr, min(ℓ, λ) + 1) for λ in 0:λmax]
     for n3 in eachindex(projected)
         use = support[n3]
         for λ in 0:length(projected[n3])-1
@@ -1459,31 +1768,40 @@ function _second_order_leg!(A, legs, projected, coefficients, support, ℓs, l3,
         end
     end
     for λ in 0:λmax
-        c, w, leg = coefficients[λ+1, l3], W[λ+1], legs[λ+1]
+        c, w = coefficients[λ+1, l3], W[λ+1]
         V = zeros(size(w, 1), nr)
         for M in 0:min(ℓ, λ)
             fill!(V, 0.0)
             for i in axes(w, 3)
                 V .+= c[M+1, i] .* view(w, :, :, i)
             end
-            for l1 in axes(A, 1)
+            for X in eachindex(A), l1 in axes(A[X], 1)
                 ℓs[l1] >= M || continue
-                for r in 1:nr
-                    acc = 0.0
-                    @inbounds @simd for n in axes(V, 1)
-                        acc += leg[n, r, M+1, l1] * V[n, r]
-                    end
-                    A[l1, r, M+1] += acc
-                end
+                _add_leg!(view(A[X], l1, :, M + 1), view(legs[X][λ+1], :, :, M + 1, l1), V)
             end
         end
     end
 end
 
-"Gauss-Legendre nodes and the matrix `[node, λ+1]` that takes samples to Legendre coefficients."
-function _legendre_rule(N::Int)
+"Σ_n leg[n, r] V[n, r] added to `out[r]`."
+function _add_leg!(out, leg, V)
+    for r in axes(V, 2)
+        acc = 0.0
+        @inbounds @simd for n in axes(V, 1)
+            acc += leg[n, r] * V[n, r]
+        end
+        out[r] += acc
+    end
+end
+
+"""
+Gauss-Legendre nodes and the matrix `[node, λ+1]` that takes samples to the coefficients of
+P̂_λm(μ), the angular functions of a source of helicity m.
+"""
+function _legendre_rule(N::Int, m::Int=0)
     μ, w = gauss(N)
-    moments = [w[i] * (2λ + 1) / 2 * _reduced_rotation(λ, 0, μ[i]) for i in 1:N, λ in 0:N-1]
+    moments = [λ < m ? 0.0 : w[i] * (2λ + 1) / 2 * _reduced_rotation(λ, m, μ[i]) * (1 - μ[i]^2)^(m / 2)
+               for i in 1:N, λ in 0:N-1]
     (; μ, moments)
 end
 
@@ -1511,8 +1829,9 @@ end
 """
     intrinsic_bispectrum(c, rec; ℓmax, ℓs = multipole_nodes(ℓmax), ...)
 
-Reduced temperature bispectrum that second-order physics imprints on the CMB when the initial
-conditions are Gaussian, for the scalar (m = 0) modes and multipoles up to `ℓmax`. All transfer
+Reduced bispectrum that second-order physics imprints on the CMB when the initial
+conditions are Gaussian, for multipoles up to `ℓmax`: of the temperature, and with
+`polarization = true` also of the E modes (TTE, TEE and EEE). All transfer
 functions are computed; nothing is taken from a squeezed or flat-sky limit. One first-order
 multipole takes every value; the other one and the second-order one are computed at `ℓs`
 and interpolated in between. With `ℓs = 2:ℓmax` nothing is interpolated.
@@ -1520,8 +1839,10 @@ and interpolated in between. With `ℓs = 2:ℓmax` nothing is interpolated.
 The Sachs-Wolfe, Doppler, scattering and integrated Sachs-Wolfe terms are integrated along
 unperturbed paths up to today, or up to conformal time `τ_max` [Mpc]. Time delay and lensing by
 the potentials along the way (with the ISW-lensing correlation) are always integrated up to today
-and kept apart, so that they can be switched on and off afterwards. Vector and tensor modes
-(m = 1, 2) are not included.
+and kept apart, so that they can be switched on and off afterwards.
+
+`helicities` are the values |m| of the second-order modes: 0 scalars, 1 vectors, 2 tensors. Larger
+ones have no metric perturbation and only the scattering of high multipoles as a source.
 
 Numerical control: `dk`, `dlnk` (wavenumbers k₁ and k₃), `dk_first`, `dlnk_first`
 (first-order modes, which are also read at k₂), `kmax`, `taper` (the fraction of the k range
@@ -1529,34 +1850,32 @@ over which the projection integrals are switched off), `dq` (projection integral
 `r_width`, `r_far` (line-of-sight distance: spacing `dr` within `r_width` of last scattering,
 growing outside, out to `r_far` times the horizon), `angular`, `angular_base` (the kernel is
 expanded up to multipole `angular_base + angular·min(k₁, k₃)` of the angle between k₁ and k₃),
-`dτ`, `lmax`, `lmax_ν`, `lmax_src` (hierarchies), `lmax_los` (multipoles of the source along the
-line of sight; photons scattered late have streamed for a while and carry more of them on small
-scales, so it grows with `ℓmax`). `block` distances are held in memory at a time.
+`dτ`, `lmax`, `lmax_ν`, `lmax_src` (hierarchies), `nq` (momentum nodes of each massive neutrino). `block` distances are held in memory at a time.
 
-The cost is large: with about 100 threads, ℓmax = 300 takes a minute or two, ℓmax = 2000 about ten minutes and
-200 to 400 GB of memory.
+The cost is large: with about 100 threads, ℓmax = 300 takes a minute or two, ℓmax = 2000 about half an hour and
+200 to 300 GB of memory.
 
 Returns an [`IntrinsicBispectrum`](@ref); see [`reduced_bispectrum`](@ref) and
 [`fisher_fNL`](@ref).
 """
 function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::Int,
-    ℓs=multipole_nodes(ℓmax), kmax=nothing, dk=2.5e-3, dlnk=0.25, dk_first=1.5e-3, dlnk_first=0.15,
+    ℓs=multipole_nodes(ℓmax), kmax=nothing, dk=1.25e-3, dlnk=0.125, dk_first=1.5e-3, dlnk_first=0.15,
     kmin=1e-5, dq=nothing, q0=5e-4, taper=0.2, dr=nothing, r_width=700.0, r_far=1.5, angular=250.0,
-    angular_base=6, dτ=3.0, τ_max=Inf, lmax_los=5 + ℓmax ÷ 200, lmax_src=max(9, lmax_los + 1),
-    lmax=max(14, lmax_src + 2), lmax_ν=lmax + 3, with_δe=true, block=48)
+    angular_base=6, dτ=3.0, τ_max=Inf, step_max=60.0, lmax_src=9, lmax=14, lmax_ν=lmax + 3, nq=14, with_δe=true, helicities=0:2,
+    polarization=false, block=48)
     _so_check_cosmology(c, rec)
     ℓs = collect(Int, ℓs)
     allunique(ℓs) && issorted(ℓs) && first(ℓs) == 2 && last(ℓs) == ℓmax && length(ℓs) >= 4 ||
         throw(ArgumentError("ℓs must increase from 2 to ℓmax and have at least 4 values"))
-    2 <= lmax_los < lmax_src <= min(lmax, lmax_ν) - 1 || throw(ArgumentError(
-        "need 2 ≤ lmax_los < lmax_src < lmax, lmax_ν"))
+    _LMAX_LOS < lmax_src <= min(lmax, lmax_ν) - 1 || throw(ArgumentError(
+        "need $_LMAX_LOS < lmax_src < lmax, lmax_ν"))
     # interpolation at fixed distance from the edge of the triangle needs ℓ₂ beyond ℓmax
     top = all(==(1), diff(ℓs)) ? ℓmax : ℓmax + 4 * maximum(diff(ℓs))
     index, weight = _cubic_rule(float.(ℓs), float.(2:ℓmax))
     _nodes_reach(ℓs, index, weight, ℓmax, top) || throw(ArgumentError(
         "ℓs are too far apart to interpolate between them; see multipole_nodes"))
     bg = BackgroundCache(c, rec)
-    t = SecondOrderTimes(bg; dτ, growth=1.02, step_max=60.0)
+    t = SecondOrderTimes(bg; dτ, growth=1.02, step_max, nq)
     τ0 = bg.η(0.0)
     late = LineOfSightTimes(bg, t)
     los = LineOfSightTimes(bg, t; τ_max)
@@ -1576,21 +1895,53 @@ function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::
     # A sharp end at kmax would leave ringing ∝ sin(kmax r)/r that the wide outer steps cannot follow
     wq = wq .* _smooth_end.(qs, kmax, taper)
     P = [2π^2 * primordial_power(c, q) / q^3 for q in qs]
-    Θ = _first_order_transfer(fo, t, late, top, qs, τ0)
-    Cℓ = vec(2 / π * sum(wq .* qs .^ 2 .* P .* Θ .^ 2; dims=1))
+    Θ = [_first_order_transfer(fo, t, late, top, qs, τ0)]
+    polarization && push!(Θ, _first_order_polarization(fo, t, late, top, qs, τ0))
+    fields = eachindex(Θ)
+    spectra = [2 / π * sum(wq[q] * qs[q]^2 * P[q] * Θ[X][q, i] * Θ[Y][q, i] for q in eachindex(qs))
+               for i in 1:top-1, X in fields, Y in fields]
+    # a smooth measure of the size of E, for the interpolation
+    scale = ones(top - 1, length(Θ))
+    polarization && (scale[:, 2] .= _smooth_ratio(view(spectra, :, 2, 2), view(spectra, :, 1, 1)))
 
     rs, wr = _distance_grid(τ0 - τ_rec, r_far * τ0; dr, width=r_width)
-    layout = HelicityLayout(0, lmax, lmax, lmax_ν)
-    leg = _project_kernel(ks, ℓs, qs, wq, _hat_functions(ks, qs), P .* Θ, τ0 .- los.τ, rs, wr;
-        lmax_los, D=angular, base=angular_base, block) do k3, k1s, k2s
-        s = TriangleSet(k3, 0, k1s, k2s, fo.k, lmax_src; lmax_los)
-        _second_order_los(layout, s, fo, bg, t, los; lmax_los)
+    hats = _hat_functions(ks, qs)
+    legs = [zeros(length(ℓs), top - 1, length(ℓs)) for _ in fields, _ in fields, _ in fields]
+    distance = τ0 .- los.τ
+    weighted = [P .* Θ[X] for X in fields]
+    for m in helicities, Z in fields
+        layout = HelicityLayout(m, lmax, lmax, lmax_ν; massive=!isempty(t.ν.nodes))
+        table = Z == 1 ? _projection_table(ℓs, _LMAX_LOS, qs, distance, m) :
+                _polarized_projection_table(ℓs, _LMAX_LOS, qs, distance, m)
+        part = _project_kernel(ks, ℓs, qs, wq, hats, weighted, table, rs, wr;
+            D=angular, base=angular_base, block, m) do k3, k1s, k2s
+            s = TriangleSet(k3, m, k1s, k2s, fo.k, lmax_src; lmax_los=_LMAX_LOS, polarized=Z == 2)
+            Z == 1 ? _second_order_los(layout, s, fo, bg, t, los) :
+            hcat(_second_order_los_polarized(layout, s, fo, bg, t, los)...)
+        end
+        for X in fields, Y in fields
+            legs[X, Y, Z] .+= part[X, Y]
+        end
     end
     # the late ISW effect of the local template reaches down to r = 0
     rs, wr = _distance_grid(τ0 - τ_rec, r_far * τ0; dr, width=3r_width)
-    α, β = _local_factors(ℓmax, qs, wq, P, Θ, rs, wr)
-    delay, lensing = _path_effects(fo, t, late, ℓmax, qs, wq, P, Θ, τ0)
-    IntrinsicBispectrum(ℓs, ℓmax, Cℓ, leg, delay, lensing, α, β, index, weight)
+    factors = [_local_factors(ℓmax, qs, wq, P, Θ[X], rs, wr) for X in fields]
+    delay, lensing, turn = _path_effects(fo, t, late, ℓmax, qs, wq, P, Θ, τ0)
+    scattering = _scattering_products(fo, t, los, ℓmax, qs, wq, P, Θ, τ0)
+    IntrinsicBispectrum(ℓs, ℓmax, spectra[:, 1, 1], spectra, legs, scattering, delay, lensing, turn,
+        first.(factors), last.(factors), index, weight, scale)
+end
+
+"√(a/b) for spectra from ℓ = 2 on, with the acoustic oscillations smoothed out in ln ℓ."
+function _smooth_ratio(a, b; width=0.3)
+    x = log.(2:length(a)+1)
+    y = log.(a ./ b) ./ 2
+    map(x) do x0
+        # a straight line fitted around x0, so that the ends follow the slope
+        w = exp.(-((x .- x0) ./ width) .^ 2 ./ 2 .- x)
+        m, my = sum(w .* x) / sum(w), sum(w .* y) / sum(w)
+        exp(my + (x0 - m) * sum(w .* (x .- m) .* y) / sum(w .* (x .- m) .^ 2))
+    end
 end
 
 """
@@ -1657,6 +2008,26 @@ function _first_order_transfer(fo, t, times, top, qs, τ0)
 end
 
 """
+First-order E-mode transfer functions, `[q, ℓ-1]`, in units of the temperature and with the sign of
+[`cmb_spectra`](@ref): Θ^E_ℓ = -¼ ∫dτ κ̇e^{-κ} (-√6 Π) 𝒥^EE_2ℓ.
+"""
+function _first_order_polarization(fo, t, times, top, qs, τ0)
+    onto = view(_first_order_los(fo, t, times), 3, :, :)' * _hat_functions(fo.k, qs)'       # κ̇e^{-κ} Π
+    c = [_polarized_projection_coefficients(2, ℓ, 0)[3] for ℓ in 2:top]
+    T = zeros(length(qs), top - 1)
+    Threads.@threads for q in eachindex(qs)
+        j = zeros(top + 3)
+        for n in axes(onto, 1)
+            _spherical_bessels!(j, qs[q] * (τ0 - times.τ[n]))
+            for i in 1:top-1
+                T[q, i] += sqrt(6) / 4 * onto[n, q] * (c[i][1] * j[i] + c[i][3] * j[i+2] + c[i][5] * j[i+4])
+            end
+        end
+    end
+    T
+end
+
+"""
 Bispectrum from the displacement of the points of emission by the potentials U = Φ + Ψ in front.
 
 Seen from here in the direction n, a ray is at x = D n + δx with
@@ -1672,6 +2043,11 @@ bispectra are
     ½[ℓ₁(ℓ₁+1) + ℓ₂(ℓ₂+1) - ℓ₃(ℓ₃+1)] (lensing[ℓ₁, ℓ₂] + lensing[ℓ₂, ℓ₁]).
 
 The first index belongs to the potential, the second to the photons.
+
+For the E modes the source is a field of spin 2, transported parallel to itself. The products get the
+ratios of 3j symbols `_spin_ratio` in place of 1, and the change of the direction of emission at a fixed
+point, which lowers the spin of the local quadrupole to 1, is kept apart as `turn`. The arrays are
+`[X, Y, Z]`: X correlates with the potential, Y with the source of Z.
 """
 function _path_effects(fo, t, times, ℓmax, qs, wq, P, Θ, τ0)
     sources = _first_order_los(fo, t, times)
@@ -1683,18 +2059,29 @@ function _path_effects(fo, t, times, ℓmax, qs, wq, P, Θ, τ0)
     end
     U = view(fo.f, _FO_φ, :, :, times.steps) .+ view(fo.f, _FO_ψ, :, :, times.steps)      # [k, stage, step]
     onto[4, :, :] .= reshape(U, :, nτ)' * basis'
-    g = wq .* qs .^ 2 .* P .* Θ[:, 1:nℓ]
+    fields = eachindex(Θ)
     chunks = Iterators.partition(eachindex(qs), cld(length(qs), min(Threads.nthreads(), 32)))
-    parts = [Threads.@spawn _path_correlations(chunk, onto, g, qs, τ0 .- times.τ) for chunk in chunks]
-    total = sum(fetch.(parts)) .* (2 / π)
-    total[:, :, 2:4] ./= 4                                   # Δ → ΔT/T
+    # correlations with each first-order field of: U, then the displaced sources of T, then those of E
+    totals = map(fields) do X
+        g = wq .* qs .^ 2 .* P .* Θ[X][:, 1:nℓ]
+        parts = [Threads.@spawn _path_correlations(chunk, onto, g, qs, τ0 .- times.τ) for chunk in chunks]
+        total = sum(fetch.(parts)) .* (2 / π)
+        total[:, :, 2:4] ./= 4                               # Δ → ΔT/T
+        if length(Θ) == 2
+            parts = [Threads.@spawn _polarized_path_correlations(chunk, view(onto, 3, :, :), g, qs,
+                τ0 .- times.τ) for chunk in chunks]
+            total = cat(total, sum(fetch.(parts)) .* (2 / π); dims=3)
+        end
+        total
+    end
     w = vec(times.w[:, times.steps])
     D = τ0 .- times.τ
-    front = view(total, :, :, 1)
-    delay = (front .* w') * view(total, :, :, 2)'
     near = [d > 0 ? 1 / d : 0.0 for d in D]
-    lensing = -((front .* (w .* near)') * view(total, :, :, 3)' .- (front .* w') * view(total, :, :, 4)')
-    delay, lensing
+    pair(X, Y, weight, n) = (view(totals[X], :, :, 1) .* (w .* weight)') * view(totals[Y], :, :, n)'
+    delay = [pair(X, Y, 1, 3Z - 1) for X in fields, Y in fields, Z in fields]
+    lensing = [pair(X, Y, 1, 3Z + 1) .- pair(X, Y, near, 3Z) for X in fields, Y in fields, Z in fields]
+    turn = [Z == 1 ? zeros(0, 0) : pair(X, Y, 1, 8) for X in fields, Y in fields, Z in fields]
+    delay, lensing, turn
 end
 
 """
@@ -1757,6 +2144,182 @@ function _path_correlations(chunk, onto, g, qs, distance)
 end
 
 """
+The same for E, whose source is the quadrupole Π `[n, q]`: displaced along the ray, at rest, at rest over
+the distance, and the quadrupole turned to spin 1 over the distance.
+"""
+function _polarized_path_correlations(chunk, Π, g, qs, distance)
+    nτ, nℓ = length(distance), size(g, 2)
+    partial = [_RADAU_A[i, q] / _RADAU_A[3, q] for q in 1:3, i in 1:3]
+    out = zeros(nℓ, nτ, 4)
+    c = [_polarized_projection_coefficients(2, a + 1, 0; spin)[3][1:2:5][n] for n in 1:3, a in 1:nℓ, spin in 1:2]
+    j = zeros(nℓ + 5)
+    done, now = zeros(nℓ, 4), zeros(nℓ, 4, 3)
+    for q in chunk
+        k = qs[q]
+        fill!(done, 0.0)
+        for step in 1:nτ÷3
+            for i in 1:3
+                n = 3(step - 1) + i
+                D = distance[n]
+                if D <= 0
+                    now[:, :, i] .= 0.0
+                    continue
+                end
+                _spherical_bessels!(j, k * D)
+                source = sqrt(6) / 4 * Π[n, q]
+                @inbounds @simd for a in 1:nℓ
+                    l = a + 1
+                    # j_{l-2}, j_l, j_{l+2} and their derivatives, j′_l = (l j_{l-1} - (l+1) j_{l+1})/(2l+1)
+                    before = l > 2 ? j[max(a - 1, 1)] : 0.0
+                    d1 = ((l - 2) * before - (l - 1) * j[a+1]) / (2l - 3)
+                    d2 = (l * j[a+1] - (l + 1) * j[a+3]) / (2l + 1)
+                    d3 = ((l + 2) * j[a+3] - (l + 3) * j[a+5]) / (2l + 5)
+                    rest = c[1, a, 2] * j[a] + c[2, a, 2] * j[a+2] + c[3, a, 2] * j[a+4]
+                    now[a, 1, i] = source * k * (c[1, a, 2] * d1 + c[2, a, 2] * d2 + c[3, a, 2] * d3)
+                    now[a, 2, i] = source * rest
+                    now[a, 3, i] = source * rest / D
+                    now[a, 4, i] = source * (c[1, a, 1] * j[a] + c[2, a, 1] * j[a+2] + c[3, a, 1] * j[a+4]) / D
+                end
+            end
+            for i in 1:3
+                n = 3(step - 1) + i
+                c1, c2, c3 = partial[1, i], partial[2, i], partial[3, i]
+                for b in 1:4
+                    @inbounds @simd for a in 1:nℓ
+                        out[a, n, b] += g[q, a] * (done[a, b] +
+                            c1 * now[a, b, 1] + c2 * now[a, b, 2] + c3 * now[a, b, 3])
+                    end
+                end
+            end
+            @inbounds for i in 1:3, b in 1:4, a in 1:nℓ
+                done[a, b] += now[a, b, i]
+            end
+        end
+    end
+    out
+end
+
+"""
+Bispectrum from the products of first-order fields at the points of scattering that contain light from
+far away, `[X, Y, Z][ℓ₁-1, ℓ₂-1]`: Z second order, X with δ - V (+ D), Y with D or the polarized D, see
+[`LineOfSightTimes`](@ref). The light that arrives at a point comes along the line of sight itself,
+
+    Δ(τ, n) = -4Ψ + ∫^τ dτ′ e^{κ(τ)-κ(τ′)} Σ_L S_L,
+
+so the correlations with the first-order fields need one more integral of the first-order sources and no
+expansion in multipoles at the point of scattering.
+"""
+function _scattering_products(fo, t, los, ℓmax, qs, wq, P, Θ, τ0)
+    basis = _hat_functions(fo.k, qs)
+    nτ, nℓ = length(los.τ), ℓmax - 1
+    slots = _first_order_slots(fo.lmax)
+    onto(F) = reshape(F, :, nτ)' * basis'
+    f(v) = view(fo.f, v, :, :, los.steps)
+    sources = _first_order_los(fo, t, los)
+    ψ = f(_FO_ψ)
+    # sources L = 0, 1, 2; δ; V; the parts of g with 4Ψ in the monopole
+    fields = permutedims(cat((onto(view(sources, L, :, :)) for L in 1:3)..., onto(ψ .+ f(_FO_δe)),
+        onto(-fo.k .* f(_FO_vb)), onto(f(slots.I) .+ 4 .* ψ),
+        onto((f(slots.I + 2) .- sqrt(6) .* f(slots.E + 2)) ./ 10); dims=3), (3, 1, 2))
+    # the integrand of the arriving light, dτ = dx/ℋ, without its damping
+    e = vec(los.e[:, los.steps])
+    per_x = vec([1 / (los.e[i, j] * t.h[j] * _RADAU_A[3, i]) for i in 1:3, j in los.steps])
+    fields[1:3, :, :] .*= reshape(per_x, 1, :, 1)
+    damping, rule = _damped_integrals(t, los)
+    weight = e .* vec(los.w[:, los.steps]) .* vec(t.κ̇[:, los.steps])
+    chunks = Iterators.partition(eachindex(qs), cld(length(qs), min(Threads.nthreads(), 32)))
+    totals = map(Θ) do Θ_X
+        g = wq .* qs .^ 2 .* P .* Θ_X[:, 1:nℓ]
+        parts = [Threads.@spawn _scattering_correlations(chunk, fields, g, qs, τ0 .- los.τ,
+            damping, rule, length(Θ) == 2) for chunk in chunks]
+        sum(fetch.(parts)) .* (2 / π)
+    end
+    map(Iterators.product(eachindex(Θ), eachindex(Θ), eachindex(Θ))) do (X, Y, Z)
+        rate, D = view(totals[X], :, :, 1), view(totals[X], :, :, 2)
+        Z == 1 ? ((rate .+ D ./ 2) .* weight' ./ 4) * view(totals[Y], :, :, 2)' :
+        ((rate .+ D) .* weight') * view(totals[Y], :, :, 3)'
+    end
+end
+
+"""
+Rule for y(x) = ∫ dx′ e^{κ(x)-κ(x′)} f(x′) at the stages of every step: y = damping[i, step] y₀ +
+Σ_p rule[p, i, step] f_p, with p = 1 the start of the step and p = 2:4 its stages. The exponential is
+integrated as it is, so that the steps may be optically thick.
+"""
+function _damped_integrals(t::SecondOrderTimes, los::LineOfSightTimes)
+    nodes = (0.0, _RADAU_C...)
+    lagrange(p, s) = prod((s - nodes[q]) / (nodes[p] - nodes[q]) for q in 1:4 if q != p)
+    x, w = gauss(24, 0.0, 1.0)
+    damping, rule = zeros(3, length(los.steps)), zeros(4, 3, length(los.steps))
+    for (n, j) in enumerate(los.steps)
+        κ = (-log(los.e[3, j-1]), (-log(los.e[i, j]) for i in 1:3)...)
+        for i in 1:3
+            damping[i, n] = exp(κ[i+1] - κ[1])
+            for a in eachindex(x)
+                s = _RADAU_C[i] * x[a]
+                inside = exp(κ[i+1] - sum(κ[p] * lagrange(p, s) for p in 1:4))
+                for p in 1:4
+                    rule[p, i, n] += t.h[j] * _RADAU_C[i] * w[a] * lagrange(p, s) * inside
+                end
+            end
+        end
+    end
+    damping, rule
+end
+
+"Σ_q g[q, ℓ-1] × (δ - V, D, D of E in units of the temperature) at the nodes: `[ℓ-1, n, 1:3]`."
+function _scattering_correlations(chunk, fields, g, qs, distance, damping, rule, polarized)
+    nτ, nℓ = length(distance), size(g, 2)
+    out = zeros(nℓ, nτ, 3)
+    # 𝒥_1 and 𝒥_2 as combinations of j_{ℓ-2} … j_{ℓ+2}
+    c1, c2, cE = zeros(nℓ, 2), zeros(nℓ, 3), zeros(nℓ, 3)
+    for a in 1:nℓ
+        c = _projection_coefficients(2, a + 1)
+        c1[a, :], c2[a, :] = c[2][[1, 3]], c[3][[1, 3, 5]]
+        cE[a, :] = _polarized_projection_coefficients(2, a + 1, 0)[3][[1, 3, 5]]
+    end
+    j = zeros(nℓ + 4)
+    J1, J2, JE = zeros(nℓ), zeros(nℓ), zeros(nℓ)
+    # `now[:, :, 1]` is the integrand at the start of the step
+    light, now, gain = zeros(nℓ, 2), zeros(nℓ, 2, 4), zeros(nℓ, 2, 3)
+    for q in chunk
+        fill!(light, 0.0)
+        for step in 1:nτ÷3
+            for i in 1:3
+                n = 3(step - 1) + i
+                _spherical_bessels!(j, qs[q] * distance[n])
+                s0, s1, s2, δ, V, g0, Π = ntuple(v -> fields[v, n, q], Val(7))
+                p = sqrt(6) / 4
+                @inbounds @simd for a in 1:nℓ
+                    J1[a] = c1[a, 1] * j[a+1] + c1[a, 2] * j[a+3]
+                    J2[a] = c2[a, 1] * j[a] + c2[a, 2] * j[a+2] + c2[a, 3] * j[a+4]
+                    JE[a] = cE[a, 1] * j[a] + cE[a, 2] * j[a+2] + cE[a, 3] * j[a+4]
+                    now[a, 1, i+1] = s0 * j[a+2] + s1 * J1[a] + s2 * J2[a]
+                    now[a, 2, i+1] = p * s2 * JE[a]
+                    gain[a, 1, i] = g0 * j[a+2] + 4V * J1[a] + Π * J2[a]
+                    gain[a, 2, i] = p * Π * JE[a]
+                    out[a, n, 1] += g[q, a] * (δ * j[a+2] - V * J1[a])
+                end
+            end
+            step == 1 && (now[:, :, 1] .= view(now, :, :, 2))
+            for i in 1:3, b in 1:(polarized ? 2 : 1)
+                n = 3(step - 1) + i
+                d = damping[i, step]
+                w0, w1, w2, w3 = rule[1, i, step], rule[2, i, step], rule[3, i, step], rule[4, i, step]
+                @inbounds @simd for a in 1:nℓ
+                    arriving = d * light[a, b] + w0 * now[a, b, 1] + w1 * now[a, b, 2] +
+                               w2 * now[a, b, 3] + w3 * now[a, b, 4]
+                    out[a, n, b+1] += g[q, a] * (gain[a, b, i] - arriving)
+                    i == 3 && (light[a, b] = arriving)
+                end
+            end
+            now[:, :, 1] .= view(now, :, :, 4)
+        end
+    end
+    out
+end
+
+"""
 Factors of the reduced bispectrum of the primordial local shape with f_NL = 1,
 b = Σ_r (α₁β₂β₃ + β₁α₂β₃ + β₁β₂α₃). T^ζ = -T^ℛ and B_ζ = (6/5) f_NL (P P + perm).
 """
@@ -1796,11 +2359,14 @@ function _nodes_reach(ℓs, index, weight, ℓmax, top)
 end
 
 "Every second-order placement of ℓ₁, ℓ₂, ℓ₃ needs its own leg: first-order `a`, `b`, second-order `d`."
-@inline function _interpolated_leg(b::IntrinsicBispectrum, a, e, d)
-    a, e = minmax(a, e)
-    C = b.Cℓ
+@inline _interpolated_leg(b::IntrinsicBispectrum, p, q, r) =
+    p[1] > q[1] ? _ordered_leg(b, q, p, r) : _ordered_leg(b, p, q, r)
+
+@inline function _ordered_leg(b::IntrinsicBispectrum, (a, X), (e, Y), (d, Z))
+    C, R, leg = b.Cℓ, b.scale, b.legs[X, Y, Z]
     @inbounds begin
-        norm(x, y, z) = C[x-1] * C[y-1] + C[y-1] * C[z-1] + C[z-1] * C[x-1]
+        norm(x, y, z) = (C[x-1] * C[y-1] + C[y-1] * C[z-1] + C[z-1] * C[x-1]) *
+                        R[x-1, X] * R[y-1, Y] * R[z-1, Z]
         # half the distance to the nearest edge of the triangle; it is held while a and d move, and e follows
         y, z = (a + d - e) ÷ 2, (a + e - d) ÷ 2
         acc = 0.0
@@ -1813,83 +2379,159 @@ end
                 w == 0 && continue
                 a′ = b.ℓs[b.index[i, a-1]]
                 e′ = y <= z ? a′ + d′ - 2y : d′ - a′ + 2z
-                acc += w * b.leg[b.index[i, a-1], e′-1, b.index[j, d-1]] / norm(a′, e′, d′)
+                acc += w * leg[b.index[i, a-1], e′-1, b.index[j, d-1]] / norm(a′, e′, d′)
             end
         end
         acc * norm(a, e, d)
     end
 end
 
-"Time delay and lensing at one triple."
-@inline function _path_bispectra(b::IntrinsicBispectrum, l1, l2, l3)
-    pair(G, x, y) = G[x-1, y-1] + G[y-1, x-1]
-    a1, a2, a3 = l1 * (l1 + 1), l2 * (l2 + 1), l3 * (l3 + 1)
-    delay = pair(b.delay, l1, l2) + pair(b.delay, l2, l3) + pair(b.delay, l3, l1)
-    lensing = ((a1 + a2 - a3) * pair(b.lensing, l1, l2) + (a2 + a3 - a1) * pair(b.lensing, l2, l3) +
-               (a3 + a1 - a2) * pair(b.lensing, l3, l1)) / 2
+"""
+Ratios to (ℓ₁ ℓ₂ ℓ₃; 0 0 0) of the 3j symbols (0 2 -2), for a scalar at ℓ₁ times a field of spin 2 at
+ℓ₂, and (1 1 -2), for two vectors. ℓ₁+ℓ₂+ℓ₃ is even.
+"""
+@inline function _spin_ratio(l1, l2, l3)
+    a, b, c = float(l1 * (l1 + 1)), float(l2 * (l2 + 1)), float(l3 * (l3 + 1))
+    e, f = a - b - c, b - a - c
+    two = ((e + 2) * e / 2 - b * c) / sqrt(b * c * (b - 2) * (c - 2))
+    one = -(a * e + b * f) / 2 / sqrt(a * b * c * (c - 2))
+    two, one
+end
+
+"Time delay and lensing of the second-order field Z at `l3` by the potential seen in X at `l1`."
+@inline function _path_pair(b::IntrinsicBispectrum, (l1, X), (l2, Y), (l3, Z))
+    grad = (l1 * (l1 + 1) + l2 * (l2 + 1) - l3 * (l3 + 1)) / 2
+    @inbounds delay, lensing = b.delay[X, Y, Z][l1-1, l2-1], grad * b.lensing[X, Y, Z][l1-1, l2-1]
+    Z == 1 && return delay, lensing
+    two, one = _spin_ratio(l1, l2, l3)
+    @inbounds two * delay, two * lensing + one * sqrt(l1 * (l1 + 1.0)) * b.turn[X, Y, Z][l1-1, l2-1]
+end
+
+"Time delay and lensing at one triple of (multipole, field)."
+@inline function _path_bispectra(b::IntrinsicBispectrum, p, q, r)
+    delay = lensing = 0.0
+    for (x, y, z) in ((p, q, r), (q, r, p), (r, p, q)), (u, v) in ((x, y), (y, x))
+        d, l = _path_pair(b, u, v, z)
+        delay += d
+        lensing += l
+    end
     delay, lensing
 end
 
-@inline function _intrinsic(b::IntrinsicBispectrum, l1, l2, l3)
-    x, y, z = b.Cℓ[l1-1], b.Cℓ[l2-1], b.Cℓ[l3-1]
-    # Δ̃ → ΔT/T adds the products of spectra
-    _interpolated_leg(b, l1, l2, l3) + _interpolated_leg(b, l2, l3, l1) +
-    _interpolated_leg(b, l3, l1, l2) + x * y + y * z + z * x
+"Products of first-order fields at the points of scattering, for the second-order field Z at `l3`."
+@inline function _scattering(b::IntrinsicBispectrum, (l1, X), (l2, Y), (l3, Z))
+    @inbounds one, two = b.scattering[X, Y, Z][l1-1, l2-1], b.scattering[Y, X, Z][l2-1, l1-1]
+    Z == 1 ? one + two : _spin_ratio(l1, l2, l3)[1] * one + _spin_ratio(l2, l1, l3)[1] * two
 end
 
+"What the change from the logarithmic variables to ΔT/T and E adds when `(l3, Z)` is second order."
+@inline function _conversion(b::IntrinsicBispectrum, (l1, X), (l2, Y), (l3, Z))
+    C = b.spectra
+    @inbounds begin
+        Z == 1 && return C[l1-1, X, 1] * C[l2-1, Y, 1]
+        # E = P/4, P = (1 + Δ)Z, Δ = 4ΔT/T
+        4 * (_spin_ratio(l1, l2, l3)[1] * C[l1-1, X, 1] * C[l2-1, Y, 2] +
+             _spin_ratio(l2, l1, l3)[1] * C[l2-1, Y, 1] * C[l1-1, X, 2])
+    end
+end
+
+@inline _intrinsic(b::IntrinsicBispectrum, p, q, r) =
+    _interpolated_leg(b, p, q, r) + _interpolated_leg(b, q, r, p) + _interpolated_leg(b, r, p, q) +
+    _conversion(b, p, q, r) + _conversion(b, q, r, p) + _conversion(b, r, p, q) +
+    _scattering(b, p, q, r) + _scattering(b, q, r, p) + _scattering(b, r, p, q)
+
 """
-    reduced_bispectrum(b::IntrinsicBispectrum, ℓ₁, ℓ₂, ℓ₃) -> (; intrinsic, delay, lensing, loc)
+    reduced_bispectrum(b::IntrinsicBispectrum, ℓ₁, ℓ₂, ℓ₃; fields = :TTT) -> (; intrinsic, delay, lensing, loc)
 
 Reduced bispectra of ΔT/T at one triple: the second-order one along unperturbed paths, the parts
 from time delay and from lensing, and the primordial local shape with f_NL = 1. ℓ₁+ℓ₂+ℓ₃ must be even and the three
-must form a triangle.
+must form a triangle. `fields` names the field at each multipole, such as `:TTE` or `:EET`; the reduced
+bispectrum of any of them is defined with the 3j symbol of three zeros, as for the temperature. E has
+the sign of [`cmb_spectra`](@ref) and is a quarter of the polarized fraction of the brightness.
 """
-function reduced_bispectrum(b::IntrinsicBispectrum, l1::Integer, l2::Integer, l3::Integer)
+function reduced_bispectrum(b::IntrinsicBispectrum, l1::Integer, l2::Integer, l3::Integer; fields=:TTT)
     all(l -> 2 <= l <= b.ℓmax, (l1, l2, l3)) ||
         throw(DomainError((l1, l2, l3), "multipoles run from 2 to $(b.ℓmax)"))
     iseven(l1 + l2 + l3) && abs(l1 - l2) <= l3 <= l1 + l2 ||
         throw(DomainError((l1, l2, l3), "need an even sum inside the triangle"))
+    names = string(fields)
+    length(names) == 3 && all(in("TE"), names) ||
+        throw(ArgumentError("fields must be three letters T or E, not $fields"))
+    X, Y, Z = (n == 'T' ? 1 : 2 for n in names)
+    max(X, Y, Z) <= length(b.α) ||
+        throw(ArgumentError("this bispectrum was computed without polarization"))
     α, β = b.α, b.β
-    loc = sum(α[r, l1-1] * β[r, l2-1] * β[r, l3-1] + β[r, l1-1] * α[r, l2-1] * β[r, l3-1] +
-              β[r, l1-1] * β[r, l2-1] * α[r, l3-1] for r in axes(α, 1))
-    delay, lensing = _path_bispectra(b, l1, l2, l3)
-    (; intrinsic=_intrinsic(b, l1, l2, l3), delay, lensing, loc)
+    loc = sum(α[X][r, l1-1] * β[Y][r, l2-1] * β[Z][r, l3-1] + β[X][r, l1-1] * α[Y][r, l2-1] * β[Z][r, l3-1] +
+              β[X][r, l1-1] * β[Y][r, l2-1] * α[Z][r, l3-1] for r in axes(α[1], 1))
+    triple = ((l1, X), (l2, Y), (l3, Z))
+    delay, lensing = _path_bispectra(b, triple...)
+    (; intrinsic=_intrinsic(b, triple...), delay, lensing, loc)
 end
 
 """
-    fisher_fNL(b; lmax = b.ℓmax, noise = nothing, delay = true, lensing = false) -> (; f_NL, σ, correlation, F, cumulative)
+    fisher_fNL(b; lmax = b.ℓmax, fields = nothing, noise = nothing, delay = true, lensing = false) -> (; f_NL, σ, correlation, F, cumulative)
 
-Fisher matrix of the intrinsic and the local bispectrum over 2 ≤ ℓ₁ ≤ ℓ₂ ≤ ℓ₃ ≤ `lmax`, temperature
-only, full sky and Gaussian covariance. `f_NL` is the bias a measurement of local f_NL picks up
+Fisher matrix of the intrinsic and the local bispectrum over 2 ≤ ℓ₁ ≤ ℓ₂ ≤ ℓ₃ ≤ `lmax`, full sky and
+Gaussian covariance. `fields` is `:T`, `:E` or `:TE`, the last with all eight bispectra and their
+covariance, by default everything `b` contains. `f_NL` is the bias a measurement of local f_NL picks up
 from the intrinsic bispectrum, `σ` the error on f_NL with the intrinsic amplitude held fixed, and
 `correlation` the overlap of the two shapes. `delay` and `lensing` say whether the intrinsic
-bispectrum includes time delay and lensing. `noise(ℓ)` is added to C_ℓ in the variance.
+bispectrum includes time delay and lensing. `noise(ℓ)` is added to C_ℓ in the variance; with
+polarization it returns the pair of noise spectra of T and E.
 `cumulative[:, ℓ-1]` holds F[1,1], F[1,2] and F[2,2] summed up to ℓ₃ = ℓ.
 """
-function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, noise=nothing, delay=true,
+function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, fields=nothing, noise=nothing, delay=true,
     lensing=false)
     2 <= lmax <= b.ℓmax || throw(ArgumentError("lmax must lie between 2 and $(b.ℓmax)"))
-    C = [b.Cℓ[l-1] + (noise === nothing ? 0.0 : noise(l)) for l in 2:lmax]
+    names = string(something(fields, length(b.α) == 2 ? :TE : :T))
+    names in ("T", "E", "TE") || throw(ArgumentError("fields must be :T, :E or :TE, not $fields"))
+    use = [n == 'T' ? 1 : 2 for n in names]
+    maximum(use) <= length(b.α) || throw(ArgumentError("this bispectrum was computed without polarization"))
+    nf = length(use)
+    # rows of `white[:, :, ℓ-1]` turn the fields into uncorrelated ones of unit variance
+    white = zeros(nf, nf, lmax - 1)
+    for l in 2:lmax
+        N = noise === nothing ? (0.0, 0.0) : noise(l)
+        length(N) >= maximum(use) || throw(ArgumentError("noise(ℓ) must return a pair, for T and E"))
+        C = [b.spectra[l-1, X, Y] + (X == Y) * N[X] for X in use, Y in use]
+        white[:, :, l-1] .= inv(cholesky(Symmetric(C)).L)
+    end
+    triples = vec(collect(Iterators.product(1:nf, 1:nf, 1:nf)))
     parts = zeros(3, lmax - 1)
     _with_serial_blas() do
         Threads.@threads :greedy for l3 in lmax:-1:2
-            low = (l3+1)÷2:l3                       # ℓ₂, the middle one
-            α, β = view(b.α, :, 1:l3-1), view(b.β, :, 1:l3-1)
-            w3, v3 = b.β[:, l3-1], b.α[:, l3-1]
-            βl = view(b.β, :, max(first(low), 2)-1:l3-1)
-            αl = view(b.α, :, max(first(low), 2)-1:l3-1)
-            loc = α' * (w3 .* βl) .+ β' * (w3 .* αl .+ v3 .* βl)         # [ℓ₁, ℓ₂]
+            first_l2 = max((l3 + 1) ÷ 2, 2)                       # ℓ₂, the middle one
+            α, β = [[view(F[X], :, 1:l3-1) for X in use] for F in (b.α, b.β)]
+            w3, v3 = [[F[X][:, l3-1] for X in use] for F in (b.β, b.α)]
+            βl, αl = [[view(F[X], :, first_l2-1:l3-1) for X in use] for F in (b.β, b.α)]
+            loc = [α[X]' * (w3[Z] .* βl[Y]) .+ β[X]' * (w3[Z] .* αl[Y] .+ v3[Z] .* βl[Y])
+                   for (X, Y, Z) in triples]                      # [ℓ₁, ℓ₂]
             f_ii = f_il = f_ll = 0.0
-            for (n2, l2) in enumerate(max(first(low), 2):l3), l1 in max(2, l3 - l2):l2
+            for (n2, l2) in enumerate(first_l2:l3), l1 in max(2, l3 - l2):l2
                 iseven(l1 + l2 + l3) || continue
                 Δ = l1 == l2 == l3 ? 6 : (l1 == l2 || l2 == l3) ? 2 : 1
-                g = (2l1 + 1) * (2l2 + 1) * (2l3 + 1) / 4π * _wigner3j000_squared(l1, l2, l3) /
-                    (Δ * C[l1-1] * C[l2-1] * C[l3-1])
-                d, l = _path_bispectra(b, l1, l2, l3)
-                x, y = _intrinsic(b, l1, l2, l3) + delay * d + lensing * l, loc[l1-1, n2]
-                f_ii += g * x * x
-                f_il += g * x * y
-                f_ll += g * y * y
+                g = (2l1 + 1) * (2l2 + 1) * (2l3 + 1) / 4π * _wigner3j000_squared(l1, l2, l3) / Δ
+                x = ntuple(Val(8)) do n
+                    n <= nf^3 || return 0.0
+                    X, Y, Z = triples[n]
+                    p, q, r = (l1, use[X]), (l2, use[Y]), (l3, use[Z])
+                    v = _intrinsic(b, p, q, r)
+                    (delay || lensing) || return v
+                    d, l = _path_bispectra(b, p, q, r)
+                    v + delay * d + lensing * l
+                end
+                y = ntuple(n -> n <= nf^3 ? loc[n][l1-1, n2] : 0.0, Val(8))
+                @inbounds for c in 1:nf, d in 1:nf, e in 1:nf
+                    u = v = 0.0
+                    for (n, (X, Y, Z)) in enumerate(triples)
+                        w = white[c, X, l1-1] * white[d, Y, l2-1] * white[e, Z, l3-1]
+                        u += w * x[n]
+                        v += w * y[n]
+                    end
+                    f_ii += g * u * u
+                    f_il += g * u * v
+                    f_ll += g * v * v
+                end
             end
             parts[:, l3-1] .= (f_ii, f_il, f_ll)
         end

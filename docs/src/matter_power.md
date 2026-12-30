@@ -20,15 +20,14 @@ Three routes, in increasing rigour about their own regime of validity:
 
 Halofit (Takahashi calibration with the Bird neutrino correction) as the
 fast baseline — the coefficients are a published fit to N-body simulations,
-and are labelled as such. Against CLASS's implementation: 0.25%.
+and are labelled as such. Against CLASS's implementation: 0.02%. CAMB's differs
+from both by up to 0.3% at ``z = 0``.
 
 HMcode-2020, the current standard for weak-lensing accuracy: spherical-collapse
 ``\delta_c`` and ``\Delta_v``, a Sheth–Tormen mass function, NFW profiles with
 the bloating and two-halo damping parameters of Mead et al., and the BAO
-de-wiggling treatment. Sub-percent against CAMB's `mead2020` to
-``k = 1\,h/\mathrm{Mpc}``; the remaining few-percent residual at
-``k \gtrsim 3\,h/\mathrm{Mpc}`` traces to the halo-concentration formation
-history and is being tightened.
+de-wiggling treatment. It agrees with CAMB's `mead2020` to 0.07% up to ``k = 5\,\mathrm{Mpc}^{-1}``, at
+``z = 0`` and 2, with massless and massive neutrinos.
 
 The effective field theory of large-scale structure for the mildly nonlinear
 regime (``k \lesssim 0.3\,h/\mathrm{Mpc}``) where it is exact perturbation

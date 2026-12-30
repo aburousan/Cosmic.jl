@@ -129,8 +129,8 @@ function load_planck_lowℓ(dirT, dirE)
 end
 
 function _lowℓ_TT_χ²(d::PlanckLowℓ, D)
-    δ = similar(d.μ)
-    lnjac = 0.0
+    δ = zeros(eltype(D), length(d.μ))
+    lnjac = zero(eltype(D))
     for i in eachindex(δ)
         lo, hi = d.bounds[i]
         lo <= D[i] <= hi || return Inf

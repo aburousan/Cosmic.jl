@@ -18,11 +18,10 @@ Two design choices differ from the standard codes. There is no tight-coupling
 approximation: the pre-recombination era, where the Thomson rate exceeds every
 other scale in the problem, is handled by a stiff implicit integrator instead
 of an analytic expansion, so there is no switching error to tune. And the
-hierarchy truncations were set by convergence against CAMB rather than
-tradition — the defaults ``\ell_{\max,\gamma} = 25``, ``\ell_{\max,\nu} = 32``
-bring ``P(k)`` to 0.04% between ``k = 0.1`` and ``2\,\mathrm{Mpc}^{-1}``,
-where the textbook ``\ell_{\max} = 12`` leaves a 2% error from power reflected
-off the top of the tower.
+upper part of every multipole hierarchy absorbs what streams into it, where a
+plain cut at the textbook ``\ell_{\max} = 12`` leaves a 2% error in ``P(k)`` from power
+reflected off the top. The solution does not depend on ``\ell_{\max}`` to ``10^{-6}``, and ``P(k)``
+agrees with CAMB to 0.003% between ``k = 0.001`` and ``5\,\mathrm{Mpc}^{-1}``.
 
 The derivations of the evolution equations, including the curved-space
 generalizations, are collected in

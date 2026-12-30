@@ -164,7 +164,7 @@ Totals for ΛCDM, convolving each branching with the same heating history:
 
 |            | μ         | y         |
 |------------|-----------|-----------|
-| **derived (this solver, exact kernel, nx = 512)** | **1.630e-8** | **3.731e-9** |
+| **derived (this solver, exact kernel, nx = 512)** | **1.631e-8** | **3.730e-9** |
 | **Chluba 2013 (published)** | 1.647e-8 | 3.657e-9 |
 | CLASS      | 1.941e-8  | 3.467e-9  |
 
@@ -176,7 +176,7 @@ already good in this regime, which is exactly what the swap was supposed to show
 
 #### The CLASS discrepancy, and a wrong argument I made about it
 
-The derived μ = 1.630e-8 reproduces Chluba's own published Green's function (1.647e-8) to
+The derived μ = 1.631e-8 reproduces Chluba's own published Green's function (1.647e-8) to
 1.0%, but CLASS gives 1.941e-8 — a ~17% gap. What follows is first the wrong argument,
 then the actual resolution.
 
@@ -224,12 +224,12 @@ solver's evolved spectrum, one physical Δn(x), and read μ off it with both est
 
 | estimator, same spectrum (exact kernel, nx = 512) | μ | y |
 |---|---|---|
-| grid projection onto {G, Y, M} (visibility style) | 1.630e-8 | 3.731e-9 |
-| FIRAS-band weighted fit with {G, Y, M, S₁..₆} (CLASS's) | 2.082e-8 | 3.332e-9 |
+| grid projection onto {G, Y, M} (visibility style) | 1.631e-8 | 3.730e-9 |
+| FIRAS-band weighted fit with {G, Y, M, S₁..₆} (CLASS's) | 2.086e-8 | 3.326e-9 |
 | CLASS's own pipeline, for reference | 2.092e-8 | 3.376e-9 |
 
-The CLASS-style estimator applied to our own spectrum lands within 0.5% of CLASS
-(converging as the frequency grid refines: μ/CLASS = 0.907, 0.974, 0.991, 0.995
+The CLASS-style estimator applied to our own spectrum lands within 0.3% of CLASS
+(converging as the frequency grid refines: μ/CLASS = 1.035, 1.006, 0.999, 0.997
 at nx = 64, 128, 256, 512) — and its fitted temperature shift comes out *negative*,
 which is precisely the negative J_T in CLASS's branching file. The mechanism: much of
 ΛCDM's dissipation happens at z ≈ 5×10⁴–3×10⁵, where the spectrum is genuinely between

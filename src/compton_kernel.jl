@@ -184,12 +184,22 @@ end
 
 # --- Cached exact CMB kernel -------------------------------------------------
 
-const _COMPTON_KERNEL_TABLE = Ref{Any}(nothing)
+"ln of the scattering rate `logr[iy, ix, iθ]` and the quadrature weights `wy` of the scaled frequency shift `y`."
+struct ComptonKernelTable
+    ltheta::Vector{Float64}
+    lx::Vector{Float64}
+    y::Vector{Float64}
+    wy::Vector{Float64}
+    logr::Array{Float64,3}
+end
+
+const _COMPTON_KERNEL_TABLE = Ref{Union{Nothing,ComptonKernelTable}}(nothing)
 
 _ck_readvec(io, ::Type{T}, n) where {T} = read!(io, Vector{T}(undef, n))
 
 function _load_compton_kernel_table()
-    _COMPTON_KERNEL_TABLE[] !== nothing && return _COMPTON_KERNEL_TABLE[]
+    table = _COMPTON_KERNEL_TABLE[]
+    table === nothing || return table
     file = joinpath(@__DIR__, "..", "data", "thermalization", "compton_kernel.bin")
     isfile(file) || error("exact Compton cache missing: $file; regenerate it with the exact-kernel tabulator")
     tbl = open(file, "r") do io
@@ -201,27 +211,17 @@ function _load_compton_kernel_table()
         y = _ck_readvec(io, Float64, ny)
         wy = _ck_readvec(io, Float64, ny)
         logr = reshape(_ck_readvec(io, Float64, ntheta * nx * ny), ny, nx, ntheta)
-        (ltheta=ltheta, lx=lx, y=y, wy=wy, logr=logr)
+        ComptonKernelTable(ltheta, lx, y, wy, logr)
     end
     _COMPTON_KERNEL_TABLE[] = tbl
 end
 
-@inline function _ck_bracket(v, q)
-    a = clamp(searchsortedlast(v, q), 1, length(v) - 1)
-    f = clamp((q - v[a]) / (v[a+1] - v[a]), 0.0, 1.0)
-    a, f
-end
-
-@inline function _ck_lograte(tbl, iy, lx, ltheta)
-    ix, fx = _ck_bracket(tbl.lx, lx)
-    it, ft = _ck_bracket(tbl.ltheta, ltheta)
-    (1-ft) * ((1-fx) * tbl.logr[iy, ix, it] + fx * tbl.logr[iy, ix+1, it]) +
-    ft * ((1-fx) * tbl.logr[iy, ix, it+1] + fx * tbl.logr[iy, ix+1, it+1])
-end
+"Position and weights of the cubic through the four nodes around `q`; the edge value outside the table."
+_ck_nodes(v, q) = _lagrange(v, clamp(q, v[1], v[end]), Val(4))
 
 @inline function _ck_deposit(x, xo)
-    xo <= x[1] && return (1, 1, 1.0, 0.0)
-    xo >= x[end] && return (length(x), length(x), 1.0, 0.0)
+    xo <= x[1] && return (1, 1, one(xo), zero(xo))
+    xo >= x[end] && return (length(x), length(x), one(xo), zero(xo))
     j = clamp(searchsortedlast(x, xo), 1, length(x) - 1)
     f = (xo - x[j]) / (x[j+1] - x[j])
     j, j + 1, 1 - f, f
@@ -239,94 +239,99 @@ function _ck_volumes(x)
     vol
 end
 
-mutable struct ExactComptonOperator
-    table
+struct ExactComptonOperator{T<:Real}
+    table::ComptonKernelTable
     x::Vector{Float64}
     lnx::Vector{Float64}
     npl::Vector{Float64}
     bose::Vector{Float64}
     vol::Vector{Float64}
     eweight::Vector{Float64}
-    hdelta::Vector{Float64}
-    Cdelta::Vector{Float64}
-    Ctemp::Vector{Float64}
-    Jh::Matrix{Float64}
-    Jdelta::Matrix{Float64}
+    hdelta::Vector{T}
+    Cdelta::Vector{T}
+    Ctemp::Vector{T}
+    Jh::Matrix{T}
+    Jdelta::Matrix{T}
+    rate::Matrix{T}                # [iy, i]
 end
 
-function ExactComptonOperator(x::Vector{Float64})
+"`T` is the number type of the electron temperature and of the distortion."
+function ExactComptonOperator(x::Vector{Float64}, ::Type{T}=Float64) where {T<:Real}
     npl = @. 1 / expm1(x)
     bose = @. npl * (1 + npl)
-    z = zeros(length(x))
+    z = zeros(T, length(x))
     vol = _ck_volumes(x)
     ExactComptonOperator(_load_compton_kernel_table(), x, log.(x), npl, bose,
-        vol, vol .* x, copy(z), copy(z), copy(z), zeros(length(x), length(x)),
-        zeros(length(x), length(x)))
+        vol, vol .* x, copy(z), copy(z), copy(z), zeros(T, length(x), length(x)),
+        zeros(T, length(x), length(x)), zeros(T, length(_load_compton_kernel_table().y), length(x)))
 end
 
-function _ck_apply!(out, h, op::ExactComptonOperator, theta)
-    tbl, x, lnx, npl = op.table, op.x, op.lnx, op.npl
-    lt = log(theta)
-    root = sqrt(theta)
-    fill!(out, 0.0)
-    @inbounds for i in eachindex(x)
-        xi = x[i]
-        lxi = lnx[i]
-        hi = h[i]
-        for iy in eachindex(tbl.y)
-            s = root * tbl.y[iy]
-            xo = xi * exp(s)
-            no = xo < 700 ? 1 / expm1(xo) : 0.0
-            rate = tbl.wy[iy] * exp(_ck_lograte(tbl, iy, lxi, lt))
-            j1, j2, f1, f2 = _ck_deposit(x, xo)
+"""
+Call `f(i, j1, j2, f1, f2, a)` for every transition at electron temperature `theta`.
 
-            # Use the detailed-balance weak form. The destination is one
-            # linearly interpolated virtual state, h_o=f1*h[j1]+f2*h[j2], not
-            # two full-cell jumps. With v=phi(x_o)-phi(x_i), every directed
-            # transition contributes -a*v*v' to the discrete operator. Hence
-            # sum(vol*C)=0 and sum(vol*h*C)<=0 exactly, while h=x resolves the
-            # true sub-cell shift x_o-x_i instead of acquiring grid diffusion.
-            # No Fokker-Planck approximation is introduced; a is the cached
-            # exact-kernel weight and the 1/2 averages the forward/reverse
-            # representations that coincide in the continuum.
-            a = 0.5 * op.vol[i] * npl[i] * rate * (1 + no)
-            d = a * (f1 * h[j1] + f2 * h[j2] - hi)
-            out[i] += d / op.vol[i]
-            out[j1] -= f1 * d / op.vol[j1]
-            out[j2] -= f2 * d / op.vol[j2]
+This is the detailed-balance weak form. The destination is one linearly interpolated virtual
+state, h_o = f1*h[j1] + f2*h[j2], not two full-cell jumps. With v = phi(x_o) - phi(x_i), every
+directed transition contributes -a*v*v' to the discrete operator. Hence sum(vol*C) = 0 and
+sum(vol*h*C) <= 0 exactly, while h = x resolves the true sub-cell shift x_o - x_i instead of
+acquiring grid diffusion. No Fokker-Planck approximation is introduced; `a` is the cached
+exact-kernel weight and the 1/2 averages the forward and reverse representations, which
+coincide in the continuum.
+"""
+@inline function _ck_transitions(f::F, op::ExactComptonOperator, theta) where {F}
+    tbl, x, npl, rate = op.table, op.x, op.npl, op.rate
+    shift = exp.(sqrt(theta) .* tbl.y)
+    it, wt = _ck_nodes(tbl.ltheta, log(theta))
+    @inbounds for i in eachindex(x)
+        ix, wx = _ck_nodes(tbl.lx, op.lnx[i])
+        r = @view rate[:, i]
+        fill!(r, 0.0)
+        for (t, u) in zip(it, wt), (q, w) in zip(ix, wx)
+            @simd for iy in eachindex(r)
+                r[iy] += u * w * tbl.logr[iy, q, t]
+            end
+        end
+        for iy in eachindex(r)
+            xo = x[i] * shift[iy]
+            no = xo < 700 ? 1 / expm1(xo) : zero(xo)
+            a = 0.5 * op.vol[i] * npl[i] * tbl.wy[iy] * exp(r[iy]) * (1 + no)
+            f(i, _ck_deposit(x, xo)..., a)
         end
     end
-    out
 end
+
+"Collision terms `outs` of the nodal functions `hs`, each per Thomson optical depth."
+function _ck_apply!(outs::NTuple{N,Any}, hs::NTuple{N,Any}, op::ExactComptonOperator, theta) where {N}
+    foreach(out -> fill!(out, 0.0), outs)
+    _ck_transitions(op, theta) do i, j1, j2, f1, f2, a
+        ntuple(Val(N)) do n
+            out, h = outs[n], hs[n]
+            @inbounds begin
+                d = a * (f1 * h[j1] + f2 * h[j2] - h[i])
+                out[i] += d / op.vol[i]
+                out[j1] -= f1 * d / op.vol[j1]
+                out[j2] -= f2 * d / op.vol[j2]
+            end
+            nothing
+        end
+    end
+    outs
+end
+_ck_apply!(out::AbstractVector, h, op::ExactComptonOperator, theta) = _ck_apply!((out,), (h,), op, theta)[1]
 
 """Assemble the exact weak-form map from nodal `h` to collision `C`."""
 function _ck_matrix!(A, op::ExactComptonOperator, theta)
-    tbl, x, lnx, npl = op.table, op.x, op.lnx, op.npl
-    lt = log(theta)
-    root = sqrt(theta)
     fill!(A, 0.0)
-    @inbounds for i in eachindex(x)
-        xi = x[i]
-        lxi = lnx[i]
-        for iy in eachindex(tbl.y)
-            s = root * tbl.y[iy]
-            xo = xi * exp(s)
-            no = xo < 700 ? 1 / expm1(xo) : 0.0
-            rate = tbl.wy[iy] * exp(_ck_lograte(tbl, iy, lxi, lt))
-            j1, j2, f1, f2 = _ck_deposit(x, xo)
-            a = 0.5 * op.vol[i] * npl[i] * rate * (1 + no)
-            ids = (i, j1, j2)
-            vals = (-1.0, f1, f2)
-            # M*C = -a*v*v'*h, with diagonal mass M=diag(vol).
-            for r in 1:3, q in 1:3
-                A[ids[r], ids[q]] -= a * vals[r] * vals[q] / op.vol[ids[r]]
-            end
+    _ck_transitions(op, theta) do i, j1, j2, f1, f2, a
+        ids, vals = (i, j1, j2), (-1.0, f1, f2)
+        # M*C = -a*v*v'*h, with diagonal mass M = diag(vol)
+        @inbounds for r in 1:3, q in 1:3
+            A[ids[r], ids[q]] -= a * vals[r] * vals[q] / op.vol[ids[r]]
         end
     end
     A
 end
 
-"""Assemble the exact linear map from occupation perturbation `delta_n` to C."""
+"Assemble the exact linear map from occupation perturbation `delta_n` to C."
 function _ck_delta_matrix!(op::ExactComptonOperator, theta)
     _ck_matrix!(op.Jh, op, theta)
     @inbounds for j in axes(op.Jh, 2), i in axes(op.Jh, 1)
@@ -346,8 +351,7 @@ construction and a Planck/Bose-Einstein spectrum is stationary.
 function exact_compton_collision!(out, delta_n, op::ExactComptonOperator, theta,
     fractional_heat_per_tau=0.0; emission_source=nothing, emission_sink=nothing)
     @. op.hdelta = delta_n / op.bose
-    _ck_apply!(op.Cdelta, op.hdelta, op, theta)
-    _ck_apply!(op.Ctemp, op.x, op, theta)
+    _ck_apply!((op.Cdelta, op.Ctemp), (op.hdelta, op.x), op, theta)
 
     E_delta = dot(op.vol .* op.x, op.Cdelta)
     E_temp = dot(op.vol .* op.x, op.Ctemp)

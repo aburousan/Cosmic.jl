@@ -48,7 +48,7 @@ temperatures of dark matter and gas together (`T_dark_matter`), and the perturba
 the drag between the two fluids. The mass is in GeV, the cross section σ₀vⁿ in cm². P(k)
 agrees with CLASS 3.4.5 to 0.1% where the suppression is mild. For a particle of 1 MeV the
 temperatures of the two codes differ by 7% at ``z = 5000``; a separate integration of the
-temperature equation gives the value found here. Scattering on helium is not included, and
+temperature equation gives the value found here. Scattering on helium needs its own cross section, `σ_He`, zero by default;
 second-order perturbations refuse a model with scattering.
 
 ## Reference

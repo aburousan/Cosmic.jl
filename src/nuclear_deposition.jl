@@ -49,11 +49,11 @@ function _beta_be3(T)
     _alpha_be4(T) * saha * exp(-χ / (Constants.k_B_SI * T))
 end
 
-struct TraceNuclearHistory{ST,SB}
+struct TraceNuclearHistory{ST,SB,T<:Real}
     tritium::ST
     beryllium::SB
-    tritium_to_H::Float64
-    be7_to_H::Float64
+    tritium_to_H::T
+    be7_to_H::T
     zt_hi::Float64
     zt_lo::Float64
     zbe_hi::Float64
@@ -96,8 +96,8 @@ function trace_nuclear_history(c::Cosmology, rec::RecombinationSolution;
             function trhs!(du, u, _, z)
                 du[1] = _LAMBDA_T * u[1] / (Hs(z) * (1 + z))
             end
-            st = solve(ODEProblem(trhs!, [1.0], (zt_hi, zt_lo)), Rodas5P();
-                reltol=2e-11, abstol=1e-13)
+            st = solve(ODEProblem(trhs!, [one(Hs(zt_hi))], (zt_hi, zt_lo)), Rodas5P();
+                reltol=2e-11, abstol=1e-13, internalnorm=_value_norm)
             st.retcode == ReturnCode.Success || error("tritium history failed: $(st.retcode)")
 
             function brhs!(du, u, _, z)
@@ -110,8 +110,9 @@ function trace_nuclear_history(c::Cosmology, rec::RecombinationSolution;
                 du[2] = (-ne * X4 * ar + (bi + _LAMBDA_BE3) * X3) / den
                 du[3] = -_LAMBDA_BE3 * X3 / den
             end
-            sb = solve(ODEProblem(brhs!, [1.0, 0.0, 0.0], (zbe_hi, zbe_lo)),
-                Rodas5P(); reltol=2e-11, abstol=1e-14)
+            one_ = one(Hs(zbe_hi) * sum(_trace_temperature_electrons(c, rec, zbe_hi)))
+            sb = solve(ODEProblem(brhs!, [one_, zero(one_), zero(one_)], (zbe_hi, zbe_lo)),
+                Rodas5P(); reltol=2e-11, abstol=1e-14, internalnorm=_value_norm)
             sb.retcode == ReturnCode.Success || error("⁷Be history failed: $(sb.retcode)")
 
             yp = b.Y[IDX.p]

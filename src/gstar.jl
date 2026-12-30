@@ -130,5 +130,5 @@ well above the equality scale (≈ 0.01/Mpc).
 """
 function horizon_temperature(c::Cosmology, k)
     aH(T) = _H0_Mpc(c) * sqrt(_Ω_radiation_at(c, T)) / _a_of_T(c, T)
-    exp(find_zero(lnT -> log(aH(exp(lnT)) / k), (log(1e-6), log(1e22)), Bisection()))
+    exp(_root(lnT -> log(aH(exp(lnT)) / k), (log(1e-6), log(1e22))))
 end

@@ -207,6 +207,6 @@ function matter_power_spectrum(P::MatterPowerSpectrum, d::KineticDecoupling; nk=
 end
 
 "Temperature (MeV) at which γ = 2H."
-_decoupling_temperature(d::KineticDecoupling) = exp(find_zero(
+_decoupling_temperature(d::KineticDecoupling) = exp(_root(
     x -> (T = exp(x); log(d.γ(T) * _a_of_T(d.cosmo, T) / (2 * _aH_radiation(d.cosmo, T)))),
-    (log(1.0), log(d.m)), Bisection()))
+    (log(1.0), log(d.m))))

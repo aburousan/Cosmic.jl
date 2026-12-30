@@ -71,8 +71,8 @@ r_drag(r)                            # 147.2 Mpc — the BAO standard ruler
 | `halos.jl` | Press–Schechter and Sheth–Tormen mass functions, free-streaming and acoustic scales, minimal halo mass |
 | `kinetic_decoupling.jl` | Cutoff of cold dark matter from the Fokker–Planck equation in the Standard Model plasma, joined to P(k) |
 | `freeze_out.jl` | Thermal relic density with g_*(T) |
-| `cmb.jl` | C_ℓ^TT/EE/TE by line-of-sight integration (Seljak & Zaldarriaga); projection on a GPU through a package extension |
-| `second_order.jl`, `second_order_solver.jl` | Second-order Einstein–Boltzmann system without tight-coupling or fluid approximations; intrinsic CMB bispectrum with time delay and lensing, and its bias on local f_NL |
+| `cmb.jl`, `lensing.jl`, `tensors.jl` | C_ℓ by line-of-sight integration (Seljak & Zaldarriaga), lensed spectra, primordial tensors; projection on a GPU through a package extension |
+| `second_order.jl`, `second_order_neutrinos.jl`, `second_order_solver.jl` | Second-order Einstein–Boltzmann system without tight-coupling or fluid approximations, with massive neutrinos at every momentum; intrinsic CMB bispectrum of T and E from scalars, vectors and tensors with time delay and lensing, and its bias on local f_NL |
 | `planck.jl` | Planck 2018 likelihoods: `plik_lite` TT/TE/EE and low-ℓ TT, EE (data not shipped) |
 | `sigw_plasma.jl` | Kernel of induced gravitational waves in the Standard Model plasma: QCD equation of state, neutrino damping |
 | `gstar.jl` | g_*(T) of the Standard Model: calculated below 10 MeV from the solved neutrino decoupling, tabulated above with the lattice QCD equation of state |
@@ -120,28 +120,42 @@ everything downstream.
 
 ## Validation
 
-**Against CAMB 1.6.6 and CLASS 3.3.4**, run with an identical cosmology. Not a
-table of round numbers — these are live code outputs:
+**Against CAMB 1.6.5 and CLASS 3.3.4**, both run at high accuracy with the same cosmology
+(flat, massless neutrinos, Y_p = 0.2454, z_reio = 7.67). Not a table of round numbers, these are
+live code outputs:
 
 | Quantity | Cosmic | reference | diff |
 |---|---|---|---|
-| Age | 13.804049 Gyr | 13.803485 | 0.004% |
-| z_eq (CLASS `ρ−3P` / `3P`) | 3389.468959 | 3389.463840 | 0.00015% |
-| k_eq | 0.010340352 | 0.010340352 | 0.000% |
-| z_* | 1089.790 | 1089.796 | 0.001% |
-| z_drag | 1059.953 | 1059.991 | 0.004% |
-| r_s(z_drag) | 147.233 Mpc | 147.230 | 0.003% |
-| 100 θ_* | 1.039733 | 1.039727 | 0.001% |
-| σ₈ (massless ν) | 0.822268 | 0.822326 | 0.007% |
-| P(k) with massive ν, 1e-4 < k < 1 (CAMB 1.6.5) | — | — | **≤ 0.10%** |
-| **C_ℓ^TT**, ℓ = 2…2500 (CAMB 1.6.5) | — | — | **≤ 0.08%** |
-| **C_ℓ^EE**, ℓ = 2…2500 (CAMB 1.6.5) | — | — | **≤ 0.17%** |
+| Age | 13.80376600 Gyr | 13.80376598 (CLASS) | 2e-9 |
+| z_eq | 3388.3696 | 3388.3641 (CLASS) | 0.00016% |
+| z_* | 1089.7965 | 1089.7965 (CAMB) | 4e-8 |
+| z_drag | 1059.960 | 1059.992 (CAMB) | 0.003% |
+| r_s(z_drag) | 147.2328 Mpc | 147.2296 (CAMB) | 0.002% |
+| 100 θ_* | 1.0397288 | 1.0397268 (CAMB) | 0.0002% |
+| σ₈ | 0.822079 | 0.822089 (CAMB) | 0.001% |
+| P(k), 1e-3 < k < 5 /Mpc, z = 0 and 2, massless or massive ν | | CAMB | **≤ 0.003%** |
+| P(k), HMcode-2020 | | CAMB | ≤ 0.07% |
 | Planck 2018 `plik_lite` χ², 613 band powers | 586.81 | 586.81 (CLASS) | 0.00 |
 
+Largest difference of the scalar spectra:
 
-CAMB's reported derived parameter `zeq = 3388.3695` uses its conventional
-massless-radiation shortcut. The row above compares the physical pressure split
-used by CLASS and by `z_equality`.
+| | TT | EE | φφ | lensed TT | lensed EE | lensed BB |
+|---|---|---|---|---|---|---|
+| CAMB, 2 ≤ ℓ < 30 | 0.07% | 0.10% | 0.04% | 0.07% | 0.10% | 0.04% |
+| CAMB, 30 ≤ ℓ ≤ 2000 | 0.02% | 0.03% | 0.03% | 0.02% | 0.03% | 0.08% |
+| CLASS, 2 ≤ ℓ < 30 | 0.01% | 0.07% | | 0.01% | 0.07% | |
+| CLASS, 30 ≤ ℓ ≤ 2000 | 0.02% | 0.03% | 0.07% | 0.02% | 0.03% | |
+
+The lensed CAMB spectra come from a run carried to ℓ = 5000, because lensing takes power from beyond the
+last multipole; with ℓ_max = 2500 CAMB's own BB is 4% low at the end. The differences are as large as
+those between CAMB and CLASS.
+
+Massive neutrinos and `w0`, `wa` give the same picture. For a dark energy that is not a cosmological
+constant CAMB and CLASS use the PPF description by default and Cosmic the fluid equations; that
+changes TT by 0.3% at ℓ = 3. With the fluid in CAMB as well the difference is 0.06%.
+
+The linear P(k) of CLASS differs from Cosmic by up to 0.06%, and by 0.09% with massive neutrinos; CAMB and
+CLASS differ by the same amounts. Halofit agrees with CLASS to 0.02%. CAMB's own halofit differs from both by up to 0.3% at z = 0.
 
 The perturbation layer is separately checked against limits it cannot fake:
 
@@ -163,17 +177,19 @@ sum with the exact weight q√K/k² — not a quadrature pretending the spectrum
 continuous. CLASS switches to rescaled flat Bessels above ν = 4000 as a precision
 option; there is deliberately no such branch here.
 
-At matched, converged k_max:
+Largest differences, for Ω_k = ±0.02:
 
-| | reference | agreement |
-|---|---|---|
-| open scalar TT/TE/EE | CLASS 3.3.4 | ≤0.6% (TE/EE mostly ≤0.1%) |
-| closed scalar TT/TE/EE | CAMB 1.6.6 | TT ≤0.4%, TE/EE ≤0.7% |
-| flat + open tensor TT/TE/EE/BB | CLASS 3.3.4 | ≤1% |
-| closed tensor TT/TE/EE/BB | CAMB 1.6.6 | ≤3% (≤0.3% at ℓ ≤ 10) |
+| | reference | 2 ≤ ℓ < 10 | 10 ≤ ℓ |
+|---|---|---|---|
+| open TT, EE (ℓ ≤ 2500) | CLASS | 0.07% | 0.08% |
+| closed TT, EE (ℓ ≤ 2500) | CLASS | 0.07% | 0.09% |
+| flat tensor TT, EE, BB (ℓ ≤ 500) | CAMB | 0.6% | 0.12% |
+| flat tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.26% | 0.17% |
+| open tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.34% | 0.18% |
+| closed tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.24% | 0.16% |
 
-CAMB is the closed reference because CLASS 3.3.4 itself crashes on closed models
-(a harmonic-module spline index, then heap corruption).
+CLASS keeps only five photon multipoles for tensors by default. The numbers above are with
+`l_max_g_ten = 40`; with its default the difference reaches 2% in EE.
 
 ### CMB lensing
 
@@ -186,23 +202,10 @@ same algorithm as CLASS's `lensing.c` — the deflection variance σ²(β) is ke
 inside the exponential (not expanded in C_ℓ^φφ), which is what makes the lensed
 B-modes and the smoothed damping tail come out right.
 
-Validated against a live CLASS 3.3.4 lensed run (flat, massless ν, HyRec,
-matched reionization) at converged kmax and grid:
-
-| | agreement vs CLASS |
-|---|---|
-| lensed TT, ℓ = 30…2000 | 0.3% |
-| lensed EE, ℓ = 30…2000 | 0.4% |
-| lensed TE, ℓ = 30…2000 | \|ΔTE\|/√(TT·EE) ≤ 0.0023 |
-| C_ℓ^φφ, ℓ ≤ 1000 | ≤ 0.9% |
-
-Two things need their own resolution and are easy to get wrong. C_ℓ^φφ at high ℓ
-draws on much larger k than the temperature transfer does — the kernel reaches
-small comoving distance, hence high k — so it needs `kmax ≈ 0.7`, and a run
-tuned only for TT undershoots φφ by ~20% at ℓ = 2000. And the lensed BB is a
-pure off-diagonal EE→BB transfer, so its top few hundred multipoles are
-under-converged unless the unlensed spectra are carried a few hundred ℓ beyond
-`lmax` (the `dl_buffer`). Both are documented at the function.
+Two things need their own resolution and are easy to get wrong. C_ℓ^φφ at high ℓ draws on much
+larger k than the temperature transfer does, because the kernel reaches small distances. And lensing
+couples multipoles that are far apart, so the unlensed spectra are carried `dl_buffer` = 2000 beyond
+`lmax`; without it BB is several percent low near the end. Both are set automatically.
 
 Two comparison traps are worth recording, because each cost real time and each
 produces numbers that *look* like physics bugs. Low-ℓ C_ℓ takes large
@@ -236,8 +239,8 @@ produces a *plausible* answer rather than an obviously broken one:
   the baryon Jeans scale and costs ~1% in P(k) at k ≳ 1.
 - **Hierarchy truncation.** ℓ_max = 12 for the photons is a common textbook choice and it
   leaves a **2% error in P(k) at k = 1/Mpc** — power reflected off the top of the truncated
-  hierarchy leaks back down into the low multipoles that source the metric. ℓ_max_γ = 25,
-  ℓ_max_ν = 32 brings P(k) to 0.04% of CAMB.
+  hierarchy leaks back down into the low multipoles that source the metric. The upper part of
+  each hierarchy here absorbs what reaches it, which leaves P(k) within 0.003% of CAMB.
 - **k-sampling.** The BAO wiggles are periodic in *linear* k with period 2π/r_s ≈ 0.04 /Mpc,
   so a log grid that resolves the turnover at k_eq gives 2–3 points per wiggle by k ~ 0.2 and
   the interpolated P(k) comes out visibly kinked. `bao_k_grid` follows CLASS: 10 points per
@@ -295,11 +298,11 @@ reads it. Both, at nx = 512, against their proper references:
 
 | same spectrum, read as | μ | y | reference | agreement |
 |---|---|---|---|---|
-| visibility split (Chluba 2013) | 1.630e-8 | 3.731e-9 | 1.647e-8, 3.657e-9 | 1.0%, 2.0% |
-| FIRAS-band PCA (CLASS's) | 2.082e-8 | 3.332e-9 | 2.0921e-8, 3.3760e-9 | 0.5%, 1.3% |
+| visibility split (Chluba 2013) | 1.631e-8 | 3.730e-9 | 1.647e-8, 3.657e-9 | 1.0%, 2.0% |
+| FIRAS-band PCA (CLASS's) | 2.086e-8 | 3.326e-9 | 2.0921e-8, 3.3760e-9 | 0.3%, 1.5% |
 
-The PCA readoff converges on CLASS as the frequency grid refines — μ/CLASS =
-0.907, 0.974, 0.991, 0.995 at nx = 64, 128, 256, 512 — and swapping the exact
+The PCA readoff converges as the frequency grid refines — μ/CLASS =
+1.035, 1.006, 0.999, 0.997 at nx = 64, 128, 256, 512 — and swapping the exact
 kernel in for the Kompaneets operator moved the converged closure by ~0.1%: the
 exact treatment is physics-neutral where it should be and removes the
 approximation everywhere else.
@@ -319,7 +322,7 @@ gated (I₄ = ∫x⁴n_Pl(1+n_Pl)dx = 4π⁴/15 is the Bose stimulated-emission 
 > that signal as y and residuals, the FIRAS-band PCA fit books more of it as μ against a
 > negative ΔT. The ΔI(ν) is identical either way. This is closed by experiment, not
 > assertion — reading the same evolved spectrum with CLASS's own estimator reproduces
-> CLASS to 0.5%, and the check is pinned in the test suite. μ alone is not an observable:
+> CLASS to 0.3%, and the check is pinned in the test suite. μ alone is not an observable:
 > quote it only together with its convention.
 
 See [`docs/src/spectral_distortions.md`](docs/src/spectral_distortions.md) for the
@@ -331,7 +334,7 @@ Y_He is not an input. `cosmology(Yp = :bbn)` solves the nuclear network for it:
 
 ```julia
 b = bbn(ω_b = 0.02242, N_eff = 3.044)
-b.Y_p     # 0.24552   helium mass fraction
+b.Y_p     # 0.24554   helium mass fraction
 b.DH      # 2.44e-5   deuterium (PRIMAT chain; rates = :parthenope gives 2.50e-5)
 ```
 
@@ -360,13 +363,13 @@ Against both sBBN tables CLASS ships (τ_n = 878.4 s in all three codes):
 
 | ω_b | ΔN_eff | Cosmic | PRIMAT | diff | PArthENoPE | diff |
 |---|---|---|---|---|---|---|
-| 0.0224 | −1 | 0.23095 | 0.23127 | −0.14% | 0.23087 | +0.04% |
-| 0.0200 | 0 | 0.24442 | 0.24457 | −0.06% | 0.24422 | +0.08% |
-| 0.0224 | 0 | 0.24551 | 0.24567 | −0.06% | 0.24531 | +0.08% |
-| 0.0240 | 0 | 0.24617 | 0.24633 | −0.06% | 0.24597 | +0.08% |
-| 0.0224 | +1 | 0.25811 | 0.25816 | −0.02% | 0.25782 | +0.11% |
+| 0.0224 | −1 | 0.23097 | 0.23127 | −0.13% | 0.23087 | +0.04% |
+| 0.0200 | 0 | 0.24443 | 0.24457 | −0.06% | 0.24422 | +0.09% |
+| 0.0224 | 0 | 0.24553 | 0.24567 | −0.06% | 0.24531 | +0.09% |
+| 0.0240 | 0 | 0.24618 | 0.24633 | −0.06% | 0.24597 | +0.09% |
+| 0.0224 | +1 | 0.25812 | 0.25816 | −0.01% | 0.25782 | +0.12% |
 
-Within 0.14% of the PRIMAT table at every point (0.06% for ΔN_eff = 0) — the correct
+Within 0.13% of the PRIMAT table at every point (0.06% for ΔN_eff = 0) — the correct
 comparison, since the default chain *is* PRIMAT's — while the two reference codes
 disagree with each other by 0.15% at identical inputs.
 
@@ -375,12 +378,12 @@ compilation, which isolates the network solver itself from every data choice:
 
 | | Cosmic (`rates=:primat`) | PRyMordial | diff |
 |---|---|---|---|
-| Y_p | 0.245521 | 0.245612 | −0.04% |
-| D/H | 2.4373e-5 | 2.4365e-5 | +0.03% |
+| Y_p | 0.245535 | 0.245612 | −0.03% |
+| D/H | 2.4375e-5 | 2.4365e-5 | +0.04% |
 | ³He/H | 1.0309e-5 | 1.0384e-5 | −0.7% |
-| ⁷Li/H | 5.488e-10 | 5.493e-10 | −0.09% |
+| ⁷Li/H | 5.488e-10 | 5.493e-10 | −0.10% |
 
-With `rates = :parthenope` the same network gives D/H = 2.5014e-5 against PArthENoPE's
+With `rates = :parthenope` the same network gives D/H = 2.5017e-5 against PArthENoPE's
 own published 2.51e-5 at these inputs (Pisanti et al 2021, eq. 16): −0.3%. The 2.6% D/H
 and 13% ⁷Li/H moves between the two configurations are the genuine spread between the
 compilations — mostly d(p,γ)³He and the d+d channels for deuterium, ³He(α,γ)⁷Be and the
@@ -393,8 +396,8 @@ propagated by `bbn_mc` (500 draws):
 
 | | value | 68% range of the draws |
 |---|---|---|
-| Y_p | 0.24552 | 0.24542 – 0.24562 |
-| D/H | 2.437e-5 | 2.411e-5 – 2.463e-5 |
+| Y_p | 0.24554 | 0.24543 – 0.24564 |
+| D/H | 2.438e-5 | 2.411e-5 – 2.463e-5 |
 | ³He/H | 1.031e-5 | 1.019e-5 – 1.044e-5 |
 | ⁷Li/H | 5.49e-10 | 5.18e-10 – 5.63e-10 |
 
@@ -416,7 +419,8 @@ the PRIMAT table that CLASS ships:
 | + finite-temperature plasma QED (Brown & Sawyer) | +0.020% |
 | + solved decoupling history everywhere: T_νe in the weak rates, a(T_γ) as the clock, n_b/m̄ | −0.08% |
 | + one consistent rate compilation (PRIMAT chain) | −0.035% |
-| + QED interaction energy in the expansion rate of the network | **−0.066%** |
+| + QED interaction energy in the expansion rate of the network | −0.066% |
+| + spline instead of straight-line reading of the tabulated rates and clock | **−0.060%** |
 
 The finite-temperature correction is computed, not read: `bbn_thermal.jl` does the four
 integrals (thermal-photon exchange, differenced bremsstrahlung, thermal mass shift,
@@ -513,7 +517,10 @@ grids.  Cosmic does not vendor FortEPiaNO source code.
 
 Being precise about this, because "does what CLASS and CAMB do combined" is not yet true:
 
-- **Vector modes** — absent.
+- **Vector modes** at first order — absent. The vectors that second-order physics generates are included.
+- **Second order** is for flat space, adiabatic initial conditions and a cosmological constant.
+- **GPU**: the projection of flat spectra (scalar and tensor) and the kernel of induced gravitational waves.
+  The Boltzmann hierarchies are solved on CPU threads.
 - The dominant late-time (reionization + structure formation) contribution to the y-distortion.
 - **Asymmetric QKE histories** — the public FortEPiaNO reference assumes zero
   primordial lepton asymmetry. Unequal neutrino/antineutrino flavour matrices

@@ -9,8 +9,6 @@ built from that one function.
 
 using QuadGK: quadgk
 using OrdinaryDiffEq: ODEProblem, solve, Tsit5, Vern9
-using Interpolations: linear_interpolation, Line
-using Roots: find_zero, Bisection
 
 """
     Cosmology
@@ -161,12 +159,12 @@ Line-of-sight comoving distance in Mpc. With one redshift, the distance from
 us to `z₁`; with two, the distance between them.
 """
 function comoving_distance(c::Cosmology, z::Real; rtol=1e-10)
-    hubble_distance(c) * quadgk(a -> _comoving_integrand(c, a), scale_factor(z), 1.0; rtol)[1]
+    hubble_distance(c) * _integral(a -> _comoving_integrand(c, a), scale_factor(z), 1.0; rtol)
 end
 
 function comoving_distance(c::Cosmology, z₁::Real, z₂::Real; rtol=1e-10)
     hubble_distance(c) *
-    quadgk(a -> _comoving_integrand(c, a), scale_factor(z₂), scale_factor(z₁); rtol)[1]
+    _integral(a -> _comoving_integrand(c, a), scale_factor(z₂), scale_factor(z₁); rtol)
 end
 
 """
@@ -190,14 +188,15 @@ transverse_comoving_distance(c::Cosmology, z::Real; kws...) =
 function _transverse_from_radial(c::Cosmology, D_C)
     Ωk = Ω_k(c)
     D_H = hubble_distance(c)
+    x = Ωk * (D_C / D_H)^2
+    # close to flat, the series: it is exact to roundoff and smooth through Ω_k = 0
+    abs(x) < 1e-3 && return D_C * (1 + x / 6 * (1 + x / 20 * (1 + x / 42 * (1 + x / 72))))
     if Ωk > 0
         sq = sqrt(Ωk)
         return D_H / sq * sinh(sq * D_C / D_H)
     elseif Ωk < 0
         sq = sqrt(-Ωk)
         return D_H / sq * sin(sq * D_C / D_H)
-    else
-        return D_C
     end
 end
 
@@ -273,7 +272,7 @@ Age of the universe in Gyr at redshift `z`: t = ∫₀^a da/(a H(a)).
 """
 function age(c::Cosmology, z::Real=0.0; rtol=1e-10)
     a_end = scale_factor(z)
-    integral = quadgk(a -> 1 / (a * E(c, a)), 0.0, a_end; rtol)[1]
+    integral = _integral(a -> 1 / (a * E(c, a)), 0.0, a_end; rtol)
     hubble_time(c) * integral   # Gyr
 end
 
@@ -283,7 +282,7 @@ end
 Time elapsed between redshift `z` and today, in Gyr.
 """
 function lookback_time(c::Cosmology, z::Real; rtol=1e-10)
-    integral = quadgk(a -> 1 / (a * E(c, a)), scale_factor(z), 1.0; rtol)[1]
+    integral = _integral(a -> 1 / (a * E(c, a)), scale_factor(z), 1.0; rtol)
     hubble_time(c) * integral
 end
 
@@ -295,7 +294,7 @@ Boltzmann hierarchy is integrated in, and it doubles as the comoving particle
 horizon.
 """
 function conformal_time(c::Cosmology, a::Real; rtol=1e-10)
-    hubble_distance(c) * quadgk(x -> _comoving_integrand(c, x), 0.0, a; rtol)[1]
+    hubble_distance(c) * _integral(x -> _comoving_integrand(c, x), 0.0, a; rtol)
 end
 
 "Comoving distance to the horizon today, η₀, in Mpc."
@@ -339,7 +338,7 @@ Redshift of matter-radiation equality, from root-solving ρ_m(a) = ρ_r(a).
 """
 function z_equality(c::Cosmology)
     f(loga) = (a = exp(loga); log(ρ_matter(c, a) / ρ_radiation(c, a)))
-    loga_eq = find_zero(f, (log(1e-10), log(1.0)), Bisection())
+    loga_eq = _root(f, (log(1e-10), log(1.0)))
     redshift(exp(loga_eq))
 end
 
@@ -354,7 +353,7 @@ function scale_factor_of_time(c::Cosmology, t_Gyr::Real)
     t_Gyr <= 0 && return 0.0
     f(loga) = age(c, redshift(exp(loga))) - t_Gyr
     # Bracket generously: a ∈ [1e-12, 1e3] covers radiation era to far future.
-    loga = find_zero(f, (log(1e-12), log(1e3)), Bisection())
+    loga = _root(f, (log(1e-12), log(1e3)))
     exp(loga)
 end
 
@@ -377,8 +376,9 @@ function _solve_scf_history(V, dV, φ0, ρ_static, Ω_target; x_ini=log(1e-9), n
             du[1] = π / E
             du[2] = -3π - 3A * dV(φ) / E
         end
-        sol = solve(ODEProblem(rhs!, [float(φ0), 0.0], (x_ini, 0.0)),
-            Tsit5(); reltol=1e-10, abstol=1e-12)
+        u0 = [φ0, 0.0] .* one(A * ρ_static(1.0))
+        sol = solve(ODEProblem(rhs!, u0, (x_ini, 0.0)), Tsit5(); reltol=1e-10, abstol=1e-12,
+            internalnorm=_step_norm(A, u0[1], V(φ0), dV(φ0), ρ_static.((1e-9, 1e-3, 1.0))...))
         φ1, π1 = sol(0.0)
         (π1^2 / 6 + A * V(φ1), sol, A)
     end
@@ -398,9 +398,13 @@ function _solve_scf_history(V, dV, φ0, ρ_static, Ω_target; x_ini=log(1e-9), n
         (abs(ρm / Ω_target - 1) < 1e-10) && break
         ρm < Ω_target ? (lo = mid) : (hi = mid)
     end
-    xs = collect(range(x_ini, 0.0; length=npts))
-    lnρ = similar(xs)
-    wv = similar(xs)
+    if _derivative_order(ρ_static(1.0) * Ω_target * V(φ0)) > 0
+        lnA = _implicit(x -> log(ρscf_today(x)[1] / Ω_target), _value(log(A)))
+        _, sol, A = ρscf_today(lnA)
+    end
+    xs = range(x_ini, 0.0; length=npts)
+    lnρ = zeros(eltype(sol.u[1]), length(xs))
+    wv = similar(lnρ)
     for (i, x) in enumerate(xs)
         φ, π = sol(x)
         kin = π^2 / 6
@@ -408,8 +412,7 @@ function _solve_scf_history(V, dV, φ0, ρ_static, Ω_target; x_ini=log(1e-9), n
         lnρ[i] = log(kin + pot)
         wv[i] = (kin - pot) / (kin + pot)
     end
-    itp(y) = linear_interpolation(xs, y; extrapolation_bc=Line())
-    QuintessenceDE(exp(lnρ[end]), itp(lnρ), itp(wv))
+    QuintessenceDE(exp(lnρ[end]), _smooth_table(xs, lnρ), _smooth_table(xs, wv))
 end
 
 # Solve the decaying-DM background: coupled ln-densities of the decaying matter
@@ -439,11 +442,12 @@ function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12
         g_i = Γ / (H0 * sqrt(ρ_static(a_i) + ρd_i))
         ρr_i = max(g_i * ρd_i / 3, 1e-300)
         sol = solve(ODEProblem(rhs!, [log(ρd_i), log(ρr_i)], (x_ini, 0.0)),
-            Tsit5(); reltol=1e-10, abstol=1e-12)
+            Tsit5(); reltol=1e-10, abstol=1e-12,
+            internalnorm=_step_norm(1 + Γ / H0, H0, Ω_ini, ρ_static.((1e-9, 1e-3, 1.0))...))
         Ωd0 = exp(sol(0.0)[1])
         Ωr0 = exp(sol(0.0)[2])
         Ω_next = 1.0 - Ω_static0 - Ωd0 - Ωr0
-        converged = abs(Ω_next - Ω_DE) < closure_tol
+        converged = _magnitude(Ω_next - Ω_DE) < closure_tol
         Ω_DE = Ω_next
         converged && break
     end
@@ -609,6 +613,11 @@ function cosmology(;
     # Optional thermal warm-dark-matter relic. It rides the massive-neutrino
     # phase-space machinery (full momentum-resolved hierarchy), so it lands in
     # the ν_species list; its Ω today is Ω_wdm by construction.
+    for (name, Ω) in (("Ω_wdm", Ω_wdm), ("Ω_dcdm_ini", Ω_dcdm_ini))
+        iszero(_value(Ω)) && !iszero(Ω) && throw(ArgumentError(
+            "no derivative with respect to $name at zero, where the species is absent; " *
+            "take it at a small positive value"))
+    end
     if Ω_wdm > 0
         m_wdm === nothing && throw(ArgumentError(
             "Ω_wdm > 0 needs m_wdm (the relic mass in keV)"))

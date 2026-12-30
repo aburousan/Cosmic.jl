@@ -49,7 +49,7 @@ no extra input:
 
 using QuadGK: quadgk, gauss
 using OrdinaryDiffEq: ODEProblem, solve, Tsit5, ContinuousCallback, terminate!
-using Interpolations: linear_interpolation, cubic_spline_interpolation, gradient, Line
+using Interpolations: cubic_spline_interpolation, gradient, Line
 using DelimitedFiles: readdlm
 
 # --- the two Fermi integrals ------------------------------------------------
@@ -544,19 +544,18 @@ function decoupling_history()
     # power laws (T_ν ∝ T_γ with a frozen ratio), so a Line() extrapolation of ln T_ν
     # against ln T_γ continues them correctly. Linear-in-T_ν extrapolation does not:
     # below the table floor it crosses zero and hands ρ_ν a negative temperature.
-    (linear_interpolation(lnTg, log.(Te); extrapolation_bc=Line()),
-        linear_interpolation(lnTg, log.(Tm); extrapolation_bc=Line()),
-        linear_interpolation(lnTg, lna_abs; extrapolation_bc=Line()))
+    # Splines, because the BBN clock differentiates ln a.
+    _smooth_table(lnTg, log.(Te)), _smooth_table(lnTg, log.(Tm)), _smooth_table(lnTg, lna_abs)
 end
 
 # One concretely typed record, published in a single assignment. Three separate
 # references let a second thread see the first one filled and the others still empty.
-const _LogLine = typeof(linear_interpolation([0.0, 1.0], [0.0, 1.0]; extrapolation_bc=Line()))
+const _LogTable = typeof(_smooth_table(range(0.0, 1.0; length=6), zeros(6)))
 const _TCMB_REF = 2.7255      # K, the anchor of the tabulated ln a
 struct DecouplingHistory
-    lnT_e::_LogLine
-    lnT_μ::_LogLine
-    ln_a::_LogLine
+    lnT_e::_LogTable
+    lnT_μ::_LogTable
+    ln_a::_LogTable
 end
 const _DEC = Ref{Union{Nothing,DecouplingHistory}}(nothing)
 const _DEC_LOCK = ReentrantLock()

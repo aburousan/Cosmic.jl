@@ -25,7 +25,6 @@ Kompaneets approximation is used in the production solve.
 
 using OrdinaryDiffEq: ODEProblem, ODEFunction, solve, Rodas5P, ReturnCode
 using LinearAlgebra: dot
-using Interpolations: linear_interpolation
 using QuadGK: quadgk
 
 const _Cst = Constants
@@ -83,32 +82,23 @@ const _I4pl = 4π^4 / 15      # ∫x⁴ n_Pl(n_Pl+1) dx = 25.976
 #
 # ⟨g_ff⟩(γ², u): thermally averaged Karzas-Latter Gaunt factor, from the table
 # computed offline (exact ₂F₁ evaluation, Maxwell average, 30-digit
-# working precision, verified against van Hoof et al 2014). Bilinear in the log-log
+# working precision, verified against van Hoof et al 2014). Bicubic in the log-log
 # grid; outside the tabulated window the value is clamped to the edge, which is
 # safe because the window was chosen to cover the solver's whole (z, x) range.
 
-const _GAUNT_TBL = Ref{Union{Nothing,NamedTuple}}(nothing)
+const _GAUNT_TBL = Ref{Union{Nothing,_SurfaceTable}}(nothing)
+
+_uniform_nodes(v) = range(first(v), last(v); length=length(v))
 
 function _load_gaunt()
-    if _GAUNT_TBL[] === nothing
-        M = readdlm(joinpath(@__DIR__, "..", "data", "thermalization", "gaunt_ff.dat"))
-        lg2 = Float64.(M[1, 2:end])
-        lu = Float64.(M[2:end, 1])
-        _GAUNT_TBL[] = (lg2=lg2, lu=lu, g=Float64.(M[2:end, 2:end]),
-            dg2=lg2[2] - lg2[1], du=lu[2] - lu[1])
-    end
-    _GAUNT_TBL[]
+    table = _GAUNT_TBL[]
+    table === nothing || return table
+    M = readdlm(joinpath(@__DIR__, "..", "data", "thermalization", "gaunt_ff.dat"))
+    lg2, lu = Float64.(M[1, 2:end]), Float64.(M[2:end, 1])
+    _GAUNT_TBL[] = _smooth_surface(_uniform_nodes(lu), _uniform_nodes(lg2), Float64.(M[2:end, 2:end]))
 end
 
-function gaunt_ff(γ2, u)
-    t = _load_gaunt()
-    a = clamp((log10(γ2) - t.lg2[1]) / t.dg2, 0.0, length(t.lg2) - 1.000001)
-    b = clamp((log10(u) - t.lu[1]) / t.du, 0.0, length(t.lu) - 1.000001)
-    i, fi = floor(Int, a) + 1, a - floor(a)
-    j, fj = floor(Int, b) + 1, b - floor(b)
-    (1 - fi) * (1 - fj) * t.g[j, i] + fi * (1 - fj) * t.g[j, i+1] +
-    (1 - fi) * fj * t.g[j+1, i] + fi * fj * t.g[j+1, i+1]
-end
+gaunt_ff(γ2, u) = _load_gaunt()(log10(u), log10(γ2))
 
 """
     H_dc(x)
@@ -138,31 +128,22 @@ H_dc(x) = exp(-2x) * (1 + 1.5x + (29 / 24) * x^2 + (11 / 16) * x^3 + (5 / 12) * 
 # Generation: an offline emissivity generator; certification: positivity + eikonal
 # closure of |M|² (dc_check.jl), exact θ² rate scaling, node-doubling
 # convergence ≤1.1e-3, and agreement with the CS2012 fit to ≲0.7% for x ≤ 1
-# where that fit is good. Bilinear in (log10 θ, log10 x), edge-clamped: below
+# where that fit is good. Bicubic in (log10 θ, log10 x), edge-clamped: below
 # x = 1e-4 the function is its plateau, above x = 20 it is ~e^{-2x} ≈ 0 and
 # bremsstrahlung owns the spectrum anyway.
 
-const _DCGDC_TBL = Ref{Union{Nothing,NamedTuple}}(nothing)
+const _DCGDC_TBL = Ref{Union{Nothing,_SurfaceTable}}(nothing)
 
 function _load_dcgdc()
-    if _DCGDC_TBL[] === nothing
-        M = readdlm(joinpath(@__DIR__, "..", "data", "thermalization", "dc_gdc.dat"))
-        xg = Float64.(M[1, 2:end])
-        lx = log10.(xg)
-        lθ = log10.(Float64.(M[2:end, 1]))
-        # Interpolate ln[g·e^{2x}], not g. The table is exact at its nodes, but
-        # g ~ e^{-2x} falls ~30x per 0.075-dex cell at x ~ 10, and a linear
-        # chord there overshoots mid-cell by factors of a few -- enough spurious
-        # K_DC in the FIRAS band (absorption is amplified by e^x) to eat ~20%
-        # of mu. Peeling off the exact e^{-2x} leaves a slowly varying,
-        # polynomial-like surface that bilinear interpolation carries at
-        # sub-percent accuracy; the exponential is reattached exactly at the
-        # query point.
-        lh = log.(Float64.(M[2:end, 2:end])) .+ 2 .* xg'
-        _DCGDC_TBL[] = (lx=lx, lθ=lθ, lh=lh,
-            dx=lx[2] - lx[1], dθ=lθ[2] - lθ[1])
-    end
-    _DCGDC_TBL[]
+    table = _DCGDC_TBL[]
+    table === nothing || return table
+    M = readdlm(joinpath(@__DIR__, "..", "data", "thermalization", "dc_gdc.dat"))
+    xg = Float64.(M[1, 2:end])
+    # Interpolate ln[g·e^{2x}], not g. The table is exact at its nodes, but g ~ e^{-2x} falls
+    # ~30x per 0.075-dex cell at x ~ 10. Peeling off the exact e^{-2x} leaves a slowly varying
+    # surface; the exponential is reattached exactly at the query point.
+    lh = log.(Float64.(M[2:end, 2:end])) .+ 2 .* xg'
+    _DCGDC_TBL[] = _smooth_surface(_uniform_nodes(log10.(Float64.(M[2:end, 1]))), _uniform_nodes(log10.(xg)), lh)
 end
 
 """
@@ -171,19 +152,8 @@ end
 Exact double-Compton emission factor g_dc(x, θ) (see the table notes above);
 g_dc_exact(x→0, θ→0) → I₄^pl = 4π⁴/15.
 """
-function g_dc_exact(x, θ)
-    t = _load_dcgdc()
-    a = clamp((log10(x) - t.lx[1]) / t.dx, 0.0, length(t.lx) - 1.000001)
-    b = clamp((log10(θ) - t.lθ[1]) / t.dθ, 0.0, length(t.lθ) - 1.000001)
-    i, fi = floor(Int, a) + 1, a - floor(a)
-    j, fj = floor(Int, b) + 1, b - floor(b)
-    lh = (1 - fi) * (1 - fj) * t.lh[j, i] + fi * (1 - fj) * t.lh[j, i+1] +
-         (1 - fi) * fj * t.lh[j+1, i] + fi * fj * t.lh[j+1, i+1]
-    # The surface index is clamped to the grid, but the exponential uses the
-    # true x: past the table edge g keeps falling as e^{-2x} with the edge
-    # polynomial, instead of freezing at the edge value.
-    exp(lh - 2x)
-end
+# Outside the table the surface keeps its edge value, but the exponential uses the true x.
+g_dc_exact(x, θ) = exp(_load_dcgdc()(log10(θ), log10(x)) - 2x)
 
 """
     K_emission(c, rec, z, x)
@@ -210,7 +180,7 @@ invites -- underestimates photon production 26-fold and throws the thermalizatio
 redshift badly off. The 14.16θ term is the leading relativistic correction and
 only matters for z ≳ few×10⁶.
 
-**Bremsstrahlung** (their eq. 14), fully ionized H+He:
+**Bremsstrahlung** (their eq. 14) on the ions of `rec`: H⁺ and He⁺ with Z = 1, He²⁺ with Z = 2:
 
     K_BR = [ α λ_e³ θ^{-7/2} e^{-x} / (2π √(6π)) ] · Σᵢ Zᵢ² Nᵢ · g_ff
 
@@ -224,7 +194,7 @@ nucleus at its largest ionic charge gives
 capture *energy* is retained by `nuclear_deposition_rate`; their bounded
 free–free opacity is numerically irrelevant at the stated precision.
 """
-function K_emission(c::Cosmology, rec::RecombinationSolution, z, x)
+function K_emission(c::Cosmology, rec::RecombinationSolution, z, x, ions=_ion_densities(c, rec, z))
     θ = _theta_gamma(c, z)
 
     K_DC = (4 * _α_fs / (3π)) * θ^2 * g_dc_exact(x, θ)
@@ -241,11 +211,19 @@ function K_emission(c::Cosmology, rec::RecombinationSolution, z, x)
     # blackbody, and μ feels it through the critical frequency x_c ∝ √K_BR.
     Tz = c.Tcmb * (1 + z)
     γ2 = 157887.512 / Tz                              # Ry/k_B in K, over T_e ≈ T_γ
-    nH = n_H_of_z(c, z)
-    ΣZ2Ng = nH * (gaunt_ff(γ2, x) + 4 * f_He(c) * gaunt_ff(4γ2, x))
+    ΣZ2Ng = ions[1] * gaunt_ff(γ2, x) + 4 * ions[2] * gaunt_ff(4γ2, x)
     K_BR = (_α_fs * λe^3 * θ^(-7 / 2) * exp(-x) / (2π * sqrt(6π))) * ΣZ2Ng
 
     K_DC + K_BR
+end
+
+"""
+Densities [m⁻³] of the ions of charge 1 and 2. He²⁺ recombines near z = 6000 in Saha equilibrium, and the
+free electrons balance the charge.
+"""
+function _ion_densities(c, rec, z)
+    n2 = z > 3000 ? saha_state(c, z).x_HeIII * f_He(c) * n_H_of_z(c, z) : zero(n_H_of_z(c, z))
+    n_e(rec, z) - 2n2, n2
 end
 
 "Compton optical-depth rate dτ/dt = σ_T nₑ c, in 1/s."
@@ -315,19 +293,13 @@ Jacobian is tridiagonal plus a rank-1 term (the electron temperature is an
 integral over the whole spectrum), so it is taken dense.
 """
 function solve_thermalization(grid::ThermalizationSolver;
-    z_start=2e6, z_end=500.0, reltol=1e-8, abstol=1e-18, dtmax=0.02,
+    z_start=2e6, z_end=500.0, reltol=1e-6, abstol=1e-18, dtmax=0.1,
     source_nodes=600, sources=(;))
 
     c, rec, x = grid.cosmo, grid.rec, grid.x
     nx = length(x)
     source_nodes >= 2 || throw(ArgumentError("source_nodes must be at least 2"))
     op = _EmissionOp(x)
-    cop = ExactComptonOperator(x)
-    Ccomp = zeros(nx)
-    emsrc = zeros(nx)
-    emsnk = zeros(nx)
-    eweight = cop.eweight
-    penergy = zeros(nx)
     # Solve the trace-nuclear populations once and carry that same history
     # through every RHS evaluation. This is both faster and guarantees that
     # thermalization sees the composition produced by this cosmology's BBN.
@@ -344,9 +316,13 @@ function solve_thermalization(grid::ThermalizationSolver;
     # Newton/GMRES residual repeats the same quadratures thousands of times.
     # Cache their exact evaluations on the integration coordinate; 600/900-node
     # closure is a convergence gate in an offline closure-test script.
-    lz_source = collect(range(log(z_end + 1), log(z_start + 1); length=source_nodes))
+    lz_source = range(log(z_end + 1), log(z_start + 1); length=source_nodes)
     q_source = [heating_rate(c, rec, exp(lz) - 1; source_opts...) for lz in lz_source]
-    q_of_lz = linear_interpolation(lz_source, q_source)
+    q_of_lz = _smooth_table(lz_source, q_source)
+
+    R = typeof(q_source[1] * _dtau_dt(c, rec, z_start) * _theta_gamma(c, z_start) * E_z(c, z_start) * c.h)
+    cop = ExactComptonOperator(x, R)
+    Ccomp, emsrc, emsnk, penergy = ntuple(_ -> zeros(R, nx), 4)
 
     # Integration variable lz = ln(1+z); dt/dlz = -1/H.
     function rhs!(dΔn, Δn, p, lz)
@@ -360,10 +336,11 @@ function solve_thermalization(grid::ThermalizationSolver;
         θ = _theta_gamma(c, z)
         q_dz = q_of_lz(lz)
         qdot_frac = q_dz * H * (1 + z)
-        heat_per_tau = dτdt > 0 ? qdot_frac / dτdt : 0.0
+        heat_per_tau = dτdt > 0 ? qdot_frac / dτdt : zero(R)
 
+        ions = _ion_densities(c, rec, z)
         @inbounds for i in 1:nx
-            K = K_emission(c, rec, z, x[i])
+            K = K_emission(c, rec, z, x[i], ions)
             emsrc[i] = K * op.src_sh[i]
             emsnk[i] = K * op.snk_sh[i]
         end
@@ -389,8 +366,9 @@ function solve_thermalization(grid::ThermalizationSolver;
         dτdt = _dtau_dt(c, rec, z)
         θ = _theta_gamma(c, z)
 
+        ions = _ion_densities(c, rec, z)
         @inbounds for i in 1:nx
-            K = K_emission(c, rec, z, x[i])
+            K = K_emission(c, rec, z, x[i], ions)
             emsrc[i] = K * op.src_sh[i]
             emsnk[i] = K * op.snk_sh[i]
         end
@@ -404,7 +382,7 @@ function solve_thermalization(grid::ThermalizationSolver;
     end
 
     f = ODEFunction(rhs!; jac=jac!)
-    prob = ODEProblem(f, zeros(nx), (log(z_start + 1), log(z_end + 1)))
+    prob = ODEProblem(f, zeros(R, nx), (log(z_start + 1), log(z_end + 1)))
     # z_start sits at the thermalization wall (z_th ≈ 2e6): anything injected above
     # it is erased into a blackbody anyway, and starting higher only buys crippling
     # stiffness. z_end = 500 is past recombination, where Silk damping has stopped
@@ -414,7 +392,8 @@ function solve_thermalization(grid::ThermalizationSolver;
     # more expensive than matrix-free GMRES, but the latter loses the initial
     # solve at z=4e6. Source quadratures are cached above, so the robust direct
     # implicit solve remains practical.
-    solve(prob, Rodas5P(autodiff=false); reltol, abstol, maxiters=10^8, dtmax)
+    solve(prob, Rodas5P(autodiff=false); reltol, abstol, maxiters=10^8, dtmax,
+        internalnorm=_value_norm)
 end
 
 # --- Reading μ and y off the spectrum ---------------------------------------

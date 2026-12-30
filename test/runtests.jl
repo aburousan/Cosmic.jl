@@ -2,6 +2,7 @@ import KernelAbstractions
 using Cosmic
 using Test
 using QuadGK: quadgk
+using ForwardDiff
 using DelimitedFiles: writedlm
 using LinearAlgebra: Diagonal
 
@@ -454,7 +455,8 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test size(second_order_evolution(flat, rec, 0.05, 0.04, 0.03; m=1).I, 1) == 15
 
         # Electrons through recombination and reionization. Beyond the horizon regions differ by their
-        # age alone, so δ_e/δ_b = 1 - (d ln x_e/d ln a)/3; ionized gas has δ_e = δ_b.
+        # age alone, so δ_e/δ_b = 1 - (d ln x_e/d ln a)/3. Inside it, denser regions reionize
+        # earlier by δ ln(1+z) = b(k)δ, so δ_e/δ_b = 1 + b d ln x_e/d ln a.
         ionized = recombination(flat)
         bg = Cosmic.BackgroundCache(flat, ionized)
         t = Cosmic.SecondOrderTimes(bg; growth=1.02)
@@ -465,11 +467,13 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
             for z in (1100, 100, 15, 9, 7.6, 7, 5, 3.5, 1, 0)
                 j = argmin(abs.(1 ./ t.a[3, :] .- 1 .- z))
                 x, q = t.xs[3, j], δe[3, j] / Y[layout.b0, 3, j]
+                lnx(x) = log(x_e(ionized, exp(-x) - 1))
+                slope = z > 0 ? (lnx(x + 1e-3) - lnx(x - 1e-3)) / 2e-3 : 0.0
                 if k < 1e-4 && z > 0
-                    lnx(x) = log(x_e(ionized, exp(-x) - 1))
-                    @test q ≈ 1 - (lnx(x + 1e-3) - lnx(x - 1e-3)) / 6e-3 atol = 2e-2
+                    @test q ≈ 1 - slope / 3 atol = 2e-2 rtol = 5e-3
                 elseif z <= 5
-                    @test q ≈ 1 atol = 5e-3
+                    bias = 0.593 / (1 + k / (0.185 * flat.h))^0.564
+                    @test q ≈ 1 + bias * slope atol = 2e-2
                 end
             end
         end
@@ -484,8 +488,57 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         end
         @test_throws ArgumentError intrinsic_bispectrum(flat, rec; ℓmax=1000,
             ℓs=[2, 3, 4, 5, 6, 8, 10, 100, 500, 900, 950, 1000])
-        massive = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.06])
-        @test_throws ArgumentError second_order_evolution(massive, recombination(massive), 0.1, 0.1, 0.1)
+        dynamic = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.0], w0=-0.9)
+        @test_throws ArgumentError second_order_evolution(dynamic, recombination(dynamic), 0.1, 0.1, 0.1)
+    end
+
+    @testset "second order with massive neutrinos" begin
+        history(m) = (c = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=m, Yp=0.2477,
+            A_s=2.2e-9, n_s=0.96); (c, recombination(c; reionization=no_reionization)))
+        distance(a, b) = maximum(abs, a .- b) / maximum(abs, b)
+
+        # a tiny mass must give back the massless solution, for every helicity
+        massless, light = history([0.0, 0.0, 0.0]), history([1e-6, 1e-6, 1e-6])
+        for (m, metric) in ((0, (:Φ, :Ψ)), (1, (:ω,)), (2, (:γ,)))
+            a, b = (second_order_evolution(h..., 0.05, 0.04, 0.03; m) for h in (massless, light))
+            for v in (metric..., :I, :E, :N)
+                @test distance(getfield(b, v), getfield(a, v)) < 2e-6
+            end
+            m == 0 && @test distance(b.M[1, :], b.N[1, :]) < 1e-5
+        end
+
+        # The momentum constraint is not used by the solver. It is violated by the error of the momentum
+        # integrals alone, so it has to fall with more nodes.
+        heavy = history([0.3, 0.3, 0.3])
+        @test maximum(abs, second_order_evolution(heavy..., 0.05, 0.04, 0.03).constraint) < 5e-4
+        @test maximum(abs, second_order_evolution(heavy..., 0.05, 0.04, 0.03; nq=40).constraint) < 3e-5
+
+        # A mode much longer than the horizon is a change of coordinates, as in the massless case.
+        bg = Cosmic.BackgroundCache(heavy...)
+        t = Cosmic.SecondOrderTimes(bg; growth=1.02)
+        k, long, e = 0.02, 2e-5, 0.005
+        fo = Cosmic.first_order_modes(bg, t; ks=[long, k * exp(-e), k, k * exp(e)])
+        n, sl = length(t.ν.nodes), Cosmic._first_order_slots(9, length(t.ν.nodes))
+        X(i, q) = fo.f[i, q, 3, :]
+        moment(l, q) = [sum(t.ν.ρ[i, 3, j] * t.ν.v[i, 3, j]^l * fo.f[sl.M+20(i-1)+l, q, 3, j] for i in 1:n) /
+                        Cosmic._background_density(t.ν, 3, j) for j in eachindex(t.h)]
+        τ = t.τ[3, :]
+        ε = -X(sl.I, 1) ./ (4 .* t.ℋ[3, :])
+        slope(y, j) = ((y[j+1] - y[j]) * (τ[j] - τ[j-1]) / (τ[j+1] - τ[j]) +
+                       (y[j] - y[j-1]) * (τ[j+1] - τ[j]) / (τ[j] - τ[j-1])) / (τ[j+1] - τ[j-1])
+        known(Y, own, j) = ε[j] * slope(Y(3), j) + (Y(4)[j] - Y(2)[j]) / 2e + own * Y(3)[j]
+        s = second_order_evolution(heavy..., k, long, k; growth=1.02)
+        ρ = [Cosmic._background_density(t.ν, 3, j) for j in eachindex(t.h)] ./ t.a[3, :] .^ 2
+        for T in (30.0, 280.0, 350.0, 600.0, 2000.0)
+            j = argmin(abs.(τ .- T))
+            φ, ψ = X(Cosmic._FO_φ, 1)[j], X(Cosmic._FO_ψ, 1)[j]
+            @test s.Φ[j] ≈ known(q -> X(Cosmic._FO_φ, q), -2φ, j) rtol = 3e-3
+            @test s.Ψ[j] ≈ known(q -> X(Cosmic._FO_ψ, q), 2ψ, j) rtol = 3e-3
+            # the density contrast is relative to a background that the shift in time changes too
+            for l in 0:2
+                @test s.M[l+1, j] ≈ known(q -> moment(l, q), ε[j] * slope(log.(ρ), j), j) rtol = 5e-3 atol = 1e-2
+            end
+        end
     end
 
     FULL_TESTS && @testset "intrinsic bispectrum" begin
@@ -502,8 +555,8 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         n = b.ℓs
         pairs = [(i, j, d) for i in eachindex(n), j in eachindex(n), d in eachindex(n)
                  if i < j && iseven(n[i] + n[j] + n[d]) && abs(n[i] - n[j]) <= n[d] <= n[i] + n[j]]
-        one = [b.leg[i, n[j]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
-        two = [b.leg[j, n[i]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
+        one = [b.legs[1, 1, 1][i, n[j]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
+        two = [b.legs[1, 1, 1][j, n[i]-1, d] / b.Cℓ[n[i]-1] / b.Cℓ[n[j]-1] for (i, j, d) in pairs]
         @test sum(abs2, one .- two) < 1e-3 * sum(abs2, one)
         # Sachs-Wolfe plateau: b = -6 f_NL (C₁C₂ + C₂C₃ + C₃C₁), lowered by the ISW effect
         x = reduced_bispectrum(b, 4, 6, 6)
@@ -514,7 +567,7 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         end
         # lensing by the potentials along the way: C^Tφ C_ℓ
         Tφ = cmb_spectra(c, rec; ℓs=[5], lensing=true).Tφ[1] / (c.Tcmb * 1e6)
-        @test b.lensing[4, 39] ≈ Tφ * b.Cℓ[39] rtol = 1e-2
+        @test b.lensing[1, 1, 1][4, 39] ≈ Tφ * b.Cℓ[39] rtol = 1e-2
         F = fisher_fNL(b)
         @test abs(F.correlation) < 1
         @test F.F[2, 2] > 0
@@ -529,12 +582,27 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         phi_closed = Cosmic._hyperspherical_bessels(1, 40.0, 5, 0.2)[1][6]
         @test phi_open ≈ 0.1240565354867583 rtol = 2e-14
         @test phi_closed ≈ 0.12904941867739481 rtol = 2e-14
+        # near the origin at large β the coefficient of χ^ℓ alone would overflow
+        @test all(isfinite, Cosmic._hyperspherical_bessels(-1, 2000.0, 700, 2e-6)[1])
+
+        # one recurrence over all distances against the function of a single distance
+        for (K, β) in ((3e-9, 400.0), (-3e-9, 400.0), (1e-9, 40.0))
+            sgn, rootK = K > 0 ? 1 : -1, sqrt(abs(K))
+            χs = collect(range(1e-3 / (β * rootK), min(14000.0, 2.6 / rootK); length=300))
+            ℓs = [2, 5, 20, 39, 150, 390]
+            swept = zeros(length(ℓs), length(χs))
+            Cosmic._sweep_radials!(K, β * rootK, ℓs, χs) do j, ℓ, r, nodes, Φ, Φ₋
+                swept[j, nodes] .= view(Φ, eachindex(nodes))
+            end
+            single = reduce(hcat, [Cosmic._hyperspherical_bessels(sgn, β, 390, rootK * χ)[1][ℓs.+1] for χ in χs])
+            @test maximum(abs, swept .- single) < 2e-8
+        end
 
         # Projection is linear: a zero physical source must produce exactly
         # zero transfer.  This also guards every curved E/B quadrature
         # accumulator against accidentally reverting to uninitialised storage.
         scalar_source = (eta=[0.0, 1.0], S0=zeros(2), S1=zeros(2),
-            S2=zeros(2), SP=zeros(2))
+            S2=zeros(2), SP=zeros(2), SL=zeros(2))
         Kopen = -1e-8
         qscalar = 0.01
         kscalar = sqrt(qscalar^2 - Kopen)
@@ -551,6 +619,24 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test tT == zeros(2)
         @test tE == zeros(2)
         @test tB == zeros(2)
+
+        # CLASS 3.3.4 at high precision, HyRec, z_reio = 7.67: D_ℓ(TT), D_ℓ(EE) in μK² and
+        # [ℓ(ℓ+1)]²C_ℓ^φφ/2π at ℓ = 10, 220, 1000
+        for (Ωk, TT, EE, φφ) in (
+            (0.02, [819.0932996, 5751.344887, 1158.989462], [3.204234199e-3, 0.7466369276, 43.21449305],
+                [1.005574976e-7, 4.850925316e-8, 5.381302818e-9]),
+            (-0.02, [818.8916182, 5753.051897, 1020.710838], [2.940660945e-3, 1.020666126, 40.31339784],
+                [1.132920042e-7, 5.535417809e-8, 6.086614790e-9]))
+            c = cosmology(; h=0.6766, Ω_b=0.04897, Ω_c=0.2607, Ω_k=Ωk, Tcmb=2.7255, N_eff=3.044, Yp=0.2454,
+                A_s=2.105e-9, n_s=0.9665, m_ν=[0.0, 0.0, 0.0])
+            r = recombination(c; reionization=Reionization(z_reio=7.67), hydrogen=:hyrec)
+            s = lensed_cmb_spectra(c, r; lmax=1000).unlensed
+            at = [findfirst(==(ℓ), s.ℓ) for ℓ in (10, 220, 1000)]
+            D = [ℓ * (ℓ + 1) / 2π for ℓ in s.ℓ[at]]
+            @test D .* s.TT[at] ≈ TT rtol = 1e-3
+            @test all(isapprox.(D .* s.EE[at], EE; rtol=1.5e-3))
+            @test all(isapprox.(2π .* D .^ 2 .* s.φφ[at], φφ; rtol=2e-3))
+        end
     end
 
     FULL_TESTS && @testset "observables" begin
@@ -689,29 +775,28 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
     end
 
     FULL_TESTS && @testset "CMB lensing" begin
+        # j_ℓ from the recurrence in ℓ against SpecialFunctions
+        for x in (1e-4, 0.3, 3.0, π, 47.3, 900.0, 2600.0)
+            j = Cosmic._spherical_bessels!(zeros(2001), x)
+            for ℓ in (0, 1, 2, 3, 30, 47, 400, 899, 905, 2000)
+                @test j[ℓ+1] ≈ Cosmic.sphericalbesselj(ℓ, x) atol = 1e-13
+            end
+        end
+
         # The Wigner d-recurrence against closed forms, and orthogonality at a
         # multipole high enough to expose recursion instability if any existed.
-        μ = 0.3
-        buf = zeros(13)
-        Cosmic._wigner_d!(buf, 0, 0, μ, 12)
-        @test buf[2] ≈ μ atol = 1e-14
-        @test buf[3] ≈ (3μ^2 - 1) / 2 atol = 1e-14
-        Cosmic._wigner_d!(buf, 2, -2, μ, 12)
-        @test buf[3] ≈ ((1 - μ) / 2)^2 atol = 1e-14
-        Cosmic._wigner_d!(buf, 2, 0, μ, 12)
-        @test buf[3] ≈ sqrt(6) / 4 * (1 - μ^2) atol = 1e-14
-        Cosmic._wigner_d!(buf, 2, 2, μ, 12)
-        @test buf[3] ≈ ((1 + μ) / 2)^2 atol = 1e-14
+        μ = [0.3, -0.7]
+        d(m, mp) = Cosmic._wigner_d!(zeros(2, 13), Cosmic.WignerRecurrence(m, mp, 12), μ)
+        @test d(0, 0)[:, 2] ≈ μ atol = 1e-14
+        @test d(0, 0)[:, 3] ≈ (3μ .^ 2 .- 1) ./ 2 atol = 1e-14
+        @test d(2, -2)[:, 3] ≈ ((1 .- μ) ./ 2) .^ 2 atol = 1e-14
+        @test d(2, 0)[:, 3] ≈ sqrt(6) / 4 .* (1 .- μ .^ 2) atol = 1e-14
+        @test d(2, 2)[:, 3] ≈ ((1 .+ μ) ./ 2) .^ 2 atol = 1e-14
 
         xs, ws = Cosmic.gauss(1024)
-        big = zeros(401)
-        aa = 0.0
-        ab = 0.0
-        for (x, w) in zip(xs, ws)
-            Cosmic._wigner_d!(big, 3, -1, x, 400)
-            aa += w * big[301]^2      # ℓ = 300
-            ab += w * big[301] * big[304]
-        end
+        big = Cosmic._wigner_d!(zeros(1024, 401), Cosmic.WignerRecurrence(3, -1, 400), xs)
+        aa = sum(ws .* big[:, 301] .^ 2)      # ℓ = 300
+        ab = sum(ws .* big[:, 301] .* big[:, 304])
         @test aa * 601 / 2 ≈ 1 rtol = 1e-10
         @test abs(ab) < 1e-12
 
@@ -964,6 +1049,22 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
             @test (δ(r, k) / δ(r0, k))^2 ≈ ratio rtol = 3e-3
         end
         @test_throws ArgumentError DarkMatterScattering(m=1.0, σ0=1e-25, n=-5)
+        # No scattering at all, and the derivative there. The dark-matter temperature follows σ0
+        # linearly only below about 1e-32 cm², where the difference is lost in the modes.
+        response(σ) = δ(recombination(c; scattering=DarkMatterScattering(m=1.0, σ0=σ)), 0.5)
+        @test response(0.0) ≈ δ(r0, 0.5) rtol = 1e-6
+        @test ForwardDiff.derivative(response, 0.0) ≈
+              (4response(1e-30) - 3response(0.0) - response(2e-30)) / 2e-30 rtol = 1e-2
+        T_early(σ) = Cosmic._early_dm_temperature(DarkMatterScattering(m=1.0, σ0=σ), c, 1e4)[2][end]
+        @test ForwardDiff.derivative(T_early, 0.0) ≈ T_early(1e-36) / 1e-36 rtol = 2e-4
+        # helium: ratio of the two terms of arXiv:1808.00001, eq. A12, for m_He = 4 m_H
+        for n in (-2, 0, 2), m in (0.5, 10.0)
+            Tb, Tχ, mH, Y = 3e8, 1e8, Cosmic._m_p_GeV, c.Yp    # bulk velocity negligible
+            rate(σ_He) = Cosmic.drag_rate(DarkMatterScattering(; m, σ0=1e-26, n, σ_He), c, 1e4, Tb, Tχ)
+            x = Tχ * mH / (Tb * m)
+            F = 3 * (1 + mH / m) / (1 + 4mH / m) * ((1 + 4x) / 4 / (1 + x))^((n + 1) / 2)
+            @test rate(3e-26) / rate(0.0) ≈ 1 + Y / (1 - Y) * F rtol = 1e-2
+        end
     end
 
     @testset "induced gravitational waves in the plasma" begin
@@ -1028,11 +1129,11 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         Ω(x) = Cosmic.ρ_over_ρc0(de, exp(x)) / Cosmic.E(c, exp(x))^2
         dlnE(x) = (log(Cosmic.E(c, exp(x + 1e-3))) - log(Cosmic.E(c, exp(x - 1e-3)))) / 2e-3
         cB, cM, k = 0.2, 0.1, 0.2
-        M2(x) = exp(cM * Cosmic.quadgk(Ω, -15.0, x; rtol=1e-8)[1])
+        M2(x) = exp(cM * (x + 15) * Cosmic.quadgk(t -> Ω(-15 + (x + 15) * t), 0.0, 1.0; rtol=1e-8)[1])
         D(x) = Ω(x) + 1.5 * (cB * Ω(x))^2
         cs2(x) = ((2 - cB * Ω(x)) * (-dlnE(x) + cB * Ω(x) / 2 + cM * Ω(x)) +
                   cB * (Ω(x + 1e-3) - Ω(x - 1e-3)) / 2e-3 -
-                  Cosmic._matter_enthalpy_over_H2(c, exp(x)) / M2(x)) / D(x)
+                  Cosmic._enthalpy_over_H2(c, exp(x))[1] / M2(x)) / D(x)
         hf = stable_basis_solve(c, HorndeskiEFT(D_kin=D, M_star2=M2, c_s2=cs2, α_B0=cB * Ω(0.0)); x_min=-1.35)
         p = Cosmic.solve_perturbations(c, bg, k; lmax_ν=20, mg=hf)
         H0 = Cosmic.Constants.H0_in_invMpc(c.h)
@@ -1086,6 +1187,10 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test D(t.BB) ≈ [3.4783831e-5, 6.5068593e-4] rtol = 5e-3
         @test D(t.EE) ≈ [2.3157465e-5, 8.8068954e-4] rtol = 5e-3
         @test D(t.TT) ≈ [3.7109855, 1.7613856] rtol = 5e-3
+        g = tensor_cmb_spectra(c, r; r=0.01, lmax=100, ℓs=[8, 80], backend=KernelAbstractions.CPU())
+        for X in (:TT, :EE, :BB, :TE)
+            @test getfield(g, X) ≈ getfield(t, X) rtol = 1e-11
+        end
     end
 
     @testset "Planck likelihood reader" begin
@@ -1313,7 +1418,7 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         αB(x) = cB * ΩΛa(x)
         Dk(x) = ΩΛa(x) + 1.5αB(x)^2
         function cs2(x)
-            hm = Cosmic._matter_enthalpy_over_H2(c, exp(x)) / M2f(x)
+            hm = Cosmic._enthalpy_over_H2(c, exp(x))[1] / M2f(x)
             (-2cB * ΩΛa(x) * dlnE(x) -
              (2 - αB(x)) * (dlnE(x) - αB(x) / 2 - cM * ΩΛa(x)) - hm) / Dk(x)
         end
@@ -1385,39 +1490,40 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         for ℓ in (2, 10), (ν, d) in ((2000, 8000.0), (10000, 13000.0))
             # Closed eigenmodes require integer β = q/√K, so fix the eigenmode
             # and derive (q, k); the open case reuses the same q.
-            for sgn in (+1, -1)
+            # Closed and open space miss the flat radial functions by equal and opposite
+            # amounts at first order in K, so their mean must agree with flat to order K².
+            curved = map((+1, -1)) do sgn
                 q = ν * sqrt(K)
                 k = sqrt(q^2 - 3 * sgn * K)
-                B = Cosmic.TensorBesselTable([ℓ], 1.05 * k * d)
-                Tf, Ef, Bf = Cosmic._tensor_radials(B, 1, ℓ, k * d)
-                Tc, Ec, Bc = Cosmic._curved_tensor_radials(sgn * K, k, q, [ℓ], d)
-                # The tolerance is set by the *flat* table's linear
-                # interpolation (dx = 0.08, ~5e-4); the curved recurrence is
-                # exact.
-                @test Tc[1] ≈ Tf rtol = 1e-3
-                @test Ec[1] ≈ Ef rtol = 1e-3
-                @test Bc[1] ≈ Bf rtol = 1e-3
+                only.(Cosmic._curved_tensor_radials(sgn * K, k, q, [ℓ], d))
+            end
+            k = ν * sqrt(K)
+            B = Cosmic.TensorBesselTable([ℓ], 1.05 * k * d)
+            # a source of unit weight at the distance d
+            S = Cosmic.TensorSourceFunction(k, [0.0, 2.0], [1.0, 0.0], [1.0, 0.0])
+            flat = only.(Cosmic._project_tensor(S, B, d))
+            for (closed, open, f) in zip(curved..., flat)
+                @test (closed + open) / 2 ≈ f atol = 1e-6 * maximum(abs, flat)
             end
         end
 
-        # Mode maps: tensors live at k² = q² - 3K; on S³ the tower is the
-        # integer eigenmodes ν = 3, 4, ... with none skipped.
+        # Tensors live at k² = q² - 3K. On S³ the modes are ν = 3, 4, …, and at large ν every
+        # p-th one stands for p of them, so the weights must still add up to the whole range.
         Kc = 5e-10
-        ks, qs, discrete = Cosmic._tensor_mode_grid(-Kc, 14000.0, 20, 100, 0.003)
-        @test !discrete && all(@. abs(ks^2 - (qs^2 + 3Kc)) < 1e-18)
-        ks, qs, discrete = Cosmic._tensor_mode_grid(Kc, 14000.0, 20, 100, 0.003)
-        @test discrete && qs[1] ≈ 3 * sqrt(Kc) && length(qs) == length(unique(qs))
+        ks, qs, w = Cosmic._mode_grid(-Kc, 3, 14000.0, nothing, 0.03)
+        @test all(@. abs(ks^2 - (qs^2 + 3Kc)) < 1e-18)
+        @test sum(w) ≈ ks[end] - ks[1] rtol = 1e-6
+        ks, qs, w = Cosmic._mode_grid(Kc, 3, 14000.0, nothing, 0.03)
+        @test qs[1] ≈ 3 * sqrt(Kc) && issorted(qs) && allunique(qs)
         @test all(@. abs(ks^2 - (qs^2 - 3Kc)) < 1e-18)
+        @test length(qs) < 0.03 / sqrt(Kc) - 100
+        @test sum(w .* ks ./ qs) ≈ qs[end] - qs[1] rtol = 5e-3
 
-        # Spectrum smoke test at deliberately coarse nk: TT at low ℓ is
-        # insensitive to the k-grid (its radial decays as j/x²), so it must
-        # sit near the validated value (5.095 at ℓ=2 vs CLASS 5.099, with
-        # kmax = 0.056). EE/BB need the full 40-points-per-cycle grid and are
-        # validated against CLASS/CAMB separately, not here.
+        # Spectrum smoke test: 5.095 at ℓ = 2 with kmax = 0.056, where CLASS gives 5.099.
         c = cosmology(m_ν=Float64[])
         r = recombination(c; reionization=no_reionization)
         t = tensor_cmb_spectra(c, r; r=0.01, n_t=-0.01 / 8, lmax=20, ℓs=[2, 20],
-            nk=600, kmax=0.056, nη=2400, lmax_γ=16, lmax_ν=20)
+            kmax=0.056, lmax_γ=16, lmax_ν=20)
         DT = D_ℓ(t, :TT)
         @test DT[1] ≈ 5.095 rtol = 0.05
         @test all(D_ℓ(t, :EE) .> 0) && all(D_ℓ(t, :BB) .> 0)
@@ -1485,6 +1591,17 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
             nq=10, lmax_m=6, lmax_γ=8, lmax_ν=10, a_end=0.01)
         @test all(isfinite, pmix.sol(log(0.01)))
         @test all(isfinite, tmix.sol(log(0.01)))
+    end
+
+    @testset "truncated hierarchies absorb free streaming" begin
+        # The answer may not depend on where the multipole chains end.
+        c = cosmology(m_ν=[0.06, 0.0, 0.0])
+        bg = Cosmic.BackgroundCache(c, recombination(c))
+        at(k; kw...) = solve_perturbations(c, bg, k; saveat=[-1.0, 0.0], kw...)
+        for k in (0.02, 0.3)
+            short, long = at(k), at(k; lmax_γ=60, lmax_ν=120, lmax_m=70)
+            @test δ_matter_total_comoving(short, 1.0) ≈ δ_matter_total_comoving(long, 1.0) rtol = 1e-5
+        end
     end
 
     @testset "gauges" begin
@@ -2056,4 +2173,79 @@ end
 
     # cosmology(Yp = :bbn) must close the loop: helium consistent with its own ω_b
     @test 0.24 < c.Yp < 0.25
+end
+
+@testset "automatic derivatives" begin
+    # ForwardDiff through each layer against central differences.
+    p0 = [0.6777, 0.0483, 0.2589, 1.0, 0.965]
+    build(p; kw...) = cosmology(; h=p[1], Ω_b=p[2], Ω_c=p[3], m_ν=[0.0, 0.0, 0.0], Yp=0.2477,
+        A_s=2.1e-9 * p[4], n_s=p[5], kw...)
+    shifted(p, i, d) = [j == i ? p[j] + d : p[j] for j in eachindex(p)]
+    central(f, p, i, d) = (8 * (f(shifted(p, i, d)) - f(shifted(p, i, -d))) -
+                           (f(shifted(p, i, 2d)) - f(shifted(p, i, -2d)))) / 12d
+    function check(f, is, step, rtol)
+        g = ForwardDiff.gradient(f, p0)
+        for i in is
+            @test g[i] ≈ central(f, p0, i, step * p0[i]) rtol = rtol
+        end
+    end
+
+    check(p -> Cosmic.H_SI(build(p; m_ν=[0.06, 0.0, 0.0]), 2.0), 1:3, 1e-3, 1e-9)
+    check(p -> z_equality(build(p)), 1:3, 1e-3, 1e-9)
+    check(p -> transverse_comoving_distance(build(p), 1100.0), 1:3, 1e-3, 1e-9)
+    # curvature enters the distance through the geometry too, also at Ω_k = 0
+    D_M(Ωk) = transverse_comoving_distance(build(p0; Ω_k=Ωk), 1100.0)
+    @test ForwardDiff.derivative(D_M, 0.0) ≈ (D_M(1e-4) - D_M(-1e-4)) / 2e-4 rtol = 1e-6
+    # the damping of sound waves heats the photons in proportion to A_s
+    μ_dist(A) = (c = build([p0[1:3]; A; p0[5]]); distortion_amplitudes(c, recombination(c); cooling=false).μ)
+    @test ForwardDiff.derivative(μ_dist, 1.0) ≈ μ_dist(1.0) rtol = 1e-8
+    @test_throws ArgumentError ForwardDiff.derivative(
+        Ωk -> (c = build(p0; Ω_k=Ωk); solve_perturbations(c, recombination(c), 0.01).sol(0.0)[1]), 0.0)
+
+    check(p -> r_drag(recombination(build(p))), 1:3, 1e-3, 1e-7)
+    check(p -> τ_reio(recombination(build(p); reionization=Reionization(z_reio=8p[4]))), 1:4, 1e-3, 1e-6)
+    # a second derivative, of a root
+    z_eq(h) = z_equality(build([h; p0[2:end]]))
+    @test ForwardDiff.derivative(h -> ForwardDiff.derivative(z_eq, h), 0.68) ≈
+          (z_eq(0.6868) - 2z_eq(0.68) + z_eq(0.6732)) / 0.0068^2 rtol = 1e-3
+
+    contrast(p) = (c = build(p; m_ν=[0.06p[4], 0.0, 0.0]);
+        δ_matter_total_comoving(solve_perturbations(c, recombination(c), 0.05), 1.0))
+    check(contrast, 2:4, 1e-3, 1e-4)
+    # A short wavelength takes 10⁵ steps, in which derivatives left out of the error control grow
+    # without bound. A cross section of 10⁻²⁵ cm² has derivatives 10²⁵ times the solution.
+    small_scale(h) = (c = build([h; p0[2:end]]);
+        solve_perturbations(c, recombination(c), 10.0; saveat=[0.0]).sol(0.0)[1])
+    @test ForwardDiff.derivative(small_scale, 0.6777) ≈
+          (small_scale(0.6784) - small_scale(0.677)) / 0.0014 rtol = 1e-4
+    plain = build(p0)
+    drag(σ) = solve_perturbations(plain, recombination(plain;
+            scattering=DarkMatterScattering(m=1.0, σ0=σ)), 0.05).sol(0.0)[1]
+    @test ForwardDiff.derivative(drag, 1e-25) ≈ (drag(1.002e-25) - drag(0.998e-25)) / 4e-28 rtol = 1e-4
+    P(p) = (c = build(p); power(matter_power_spectrum(c, recombination(c); nk=6, kmin=0.05, kmax=0.2), 0.05))
+    check(P, 2:5, 1e-3, 1e-4)
+
+    Y_p(ω) = bbn(; ω_b=ω, N_eff=3.044, reltol=1e-8).Y_p
+    @test ForwardDiff.derivative(Y_p, 0.0222) ≈
+          (8 * (Y_p(0.0223) - Y_p(0.0221)) - (Y_p(0.0224) - Y_p(0.022))) / 0.0012 rtol = 1e-5
+
+    if FULL_TESTS
+        # C_ℓ at fixed wavenumbers
+        c = build(p0)
+        bg = Cosmic.BackgroundCache(c, recombination(c))
+        ks = Cosmic._projection_k_grid(bg.η(0.0), 0.03, nothing)
+        solved = Cosmic._solve_k_grid(bg, bg.rec, 0.03)
+        B = Cosmic.BesselTable([2, 30], 0.03 * 15500)
+        function C_EE(p)
+            cp = build(p)
+            bgp = Cosmic.BackgroundCache(cp, recombination(cp))
+            _, E = Cosmic._flat_transfers(cp, bgp, solved, ks, B; lmax_γ=20, lmax_ν=20, ic=:adiabatic, nη=1500)
+            w = [primordial_power(cp, k) / k for k in ks] .* Cosmic._trapz_weights(ks)
+            1e12 * Cosmic._k_integral(w, E, E)[1]
+        end
+        check(C_EE, 1:5, 1e-3, 1e-3)
+        s = ForwardDiff.derivative(A -> cmb_spectra(build([p0[1:3]; A; p0[5]]),
+                recombination(c); lmax=30, ℓs=[10]).TT[1], 1.0)
+        @test s ≈ cmb_spectra(c, recombination(c); lmax=30, ℓs=[10]).TT[1] rtol = 1e-6
+    end
 end

@@ -14,7 +14,6 @@ change to the *background* forces a re-solve.
 """
 
 using QuadGK: quadgk
-using Interpolations: linear_interpolation, Line
 
 """
     primordial_power(c, k)
@@ -37,11 +36,11 @@ _primordial_power(p, c::Cosmology, k) = p(k)
 Tabulated transfer function δ_m(k) at one redshift, ready to be turned into P(k).
 Built by [`matter_power_spectrum`](@ref).
 """
-struct MatterPowerSpectrum{C,I}
+struct MatterPowerSpectrum{C,T<:Real,I}
     cosmo::C
     z::Float64
     logk::Vector{Float64}
-    δm::Vector{Float64}      # transfer function, ℛ = 1 normalisation
+    δm::Vector{T}      # transfer function, ℛ = 1 normalisation
     interp::I
 end
 
@@ -68,7 +67,7 @@ buys something.
 function bao_k_grid(rec::RecombinationSolution, kmin, kmax;
     per_decade=10.0, per_decade_bao=70.0, bao_center=3.0, bao_width=4.0)
 
-    k_rec = 2π / sound_horizon(rec.cosmo, z_star(rec))
+    k_rec = _value(2π / sound_horizon(rec.cosmo, z_star(rec)))
     lnc = log(bao_center * k_rec)
     lnw = log(bao_width)
 
@@ -112,7 +111,7 @@ function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
     bg = BackgroundCache(c, rec)
     logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax)) :
            collect(range(log(kmin), log(kmax); length=nk))
-    δm = zeros(length(logk))
+    δm = zeros(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), length(logk))
     a = scale_factor(z)
     # `total=true` sums cdm+baryon+massive-ν (total matter); the default cold
     # (cdm+baryon) spectrum is what the halo mass function and σ(R) want, while
@@ -132,16 +131,16 @@ function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
 end
 
 """
-Interpolant of δ_m against ln k on a non-uniform grid: the cubic through the four
+Interpolant of δ_m against ln k on a non-uniform grid: the polynomial through the eight
 nearest nodes, taken of ln|δ| (δ runs from k² to ln k, and is close to straight in these
 variables). Outside the grid it continues the two physical asymptotes, a power law at
 low k and δ ∝ ln k + const at high k. If δ changes sign, as it does past the cutoff of
-warm dark matter, the cubic is taken of δ itself.
+warm dark matter, the polynomial is taken of δ itself.
 """
-struct TransferTable
+struct TransferTable{T<:Real}
     logk::Vector{Float64}
-    y::Vector{Float64}       # ln|δ|, or δ when `sgn == 0`
-    δ::Vector{Float64}
+    y::Vector{T}       # ln|δ|, or δ when `sgn == 0`
+    δ::Vector{T}
     sgn::Float64
 end
 
@@ -157,8 +156,8 @@ function (T::TransferTable)(x)
         i = clamp(searchsortedlast(xs, x), 1, n - 1)
         y[i] + (x - xs[i]) * (y[i+1] - y[i]) / (xs[i+1] - xs[i])
     else
-        idx, w = _lagrange4(xs, x)
-        sum(w[m] * y[idx[m]] for m in 1:4)
+        idx, w = _lagrange(xs, x, Val(min(8, n)))
+        sum(w[m] * y[idx[m]] for m in eachindex(idx))
     end
     T.sgn == 0 ? v : T.sgn * exp(v)
 end
@@ -215,10 +214,8 @@ function σ_R(P::MatterPowerSpectrum, R; rtol=1e-6)
         k = exp(logk)
         dimensionless_power(P, k) * top_hat_window(k * R)^2
     end
-    # `transfer` is piecewise linear in ln(k). Give every interpolation knot to
-    # the adaptive integrator so it never estimates one error polynomial across
-    # a derivative discontinuity. This also makes sigma_R stable as the k grid
-    # is refined, which is essential when f*sigma8 differentiates it in time.
+    # `transfer` is a different polynomial between any two nodes in ln(k). Give every node to the adaptive
+    # integrator, so that it never fits one polynomial across a break in the derivatives.
     sqrt(quadgk(integrand, P.logk...; rtol)[1])
 end
 
@@ -259,14 +256,13 @@ end
 f = dln D / dln a, the quantity redshift-space distortions measure. In ΛCDM it is
 close to Ω_m(a)^0.55.
 """
-function growth_rate(c::Cosmology, rec::RecombinationSolution, z; k=1e-3, h=1e-3)
+function growth_rate(c::Cosmology, rec::RecombinationSolution, z; k=1e-3, h=1e-2)
     bg = BackgroundCache(c, rec)
     p = solve_perturbations(c, bg, k)
     a = scale_factor(z)
     x = log(a)
+    # fourth order, one-sided near today, where the solution of the mode ends
     d(xx) = log(abs(δ_matter_comoving(p, exp(xx))))
-    # The mode is solved up to a = 1. Near that end use a one-sided stencil of the
-    # same order instead of extrapolating the solution past its last step.
-    x + h <= 0 ? (d(x + h) - d(x - h)) / (2h) :
-    (3d(x) - 4d(x - h) + d(x - 2h)) / (2h)
+    x + 2h <= 0 ? (d(x - 2h) - 8d(x - h) + 8d(x + h) - d(x + 2h)) / 12h :
+    (25d(x) - 48d(x - h) + 36d(x - 2h) - 16d(x - 3h) + 3d(x - 4h)) / 12h
 end

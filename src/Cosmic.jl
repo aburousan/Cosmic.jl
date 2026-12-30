@@ -22,6 +22,7 @@ every file.
 module Cosmic
 
 include("constants.jl")
+include("derivatives.jl")
 using .Constants
 
 include("species.jl")
@@ -50,6 +51,7 @@ include("freeze_out.jl")
 include("pbh.jl")
 include("second_order.jl")
 include("cmb.jl")
+include("second_order_neutrinos.jl")
 include("second_order_solver.jl")
 include("lensing.jl")
 include("planck.jl")

@@ -77,7 +77,21 @@ the neighbouring cubic (not-a-knot). The library default sets the second derivat
 zero at both ends, which costs several digits in the first and last few cells -- and
 the last cell of a table in ln a is today.
 """
-_smooth_table(xs, ys) = cubic_spline_interpolation(xs, ys; bc=Free(OnGrid()), extrapolation_bc=Line())
+_smooth_table(xs::AbstractRange, ys) = cubic_spline_interpolation(xs, _uniform(ys); bc=Free(OnGrid()), extrapolation_bc=Line())
+
+"Cubic spline of a smooth function known at the increasing, uneven nodes `xs`."
+function _smooth_table(xs, ys)
+    grid = range(first(xs), last(xs); length=length(xs))
+    read(x) = ((idx, w) = _lagrange(xs, x, Val(6)); sum(w[m] * ys[idx[m]] for m in 1:6))
+    _smooth_table(grid, read.(grid))
+end
+
+"Bicubic spline of the smooth samples `zs[i, j]` at the uniform nodes `xs[i]`, `ys[j]`; the edge value outside."
+function _smooth_surface(xs::AbstractRange, ys::AbstractRange, zs)
+    spline = cubic_spline_interpolation((xs, ys), zs; bc=Free(OnGrid()))
+    (x, y) -> spline(clamp(x, first(xs), last(xs)), clamp(y, first(ys), last(ys)))
+end
+const _SurfaceTable = typeof(_smooth_surface(range(0.0, 1.0; length=4), range(0.0, 1.0; length=4), zeros(4, 4)))
 
 """
 Return `sol` if the integration reached its end point and throw otherwise. A solver that
@@ -165,12 +179,14 @@ drawing ξ ~ N(0,1) per reaction is the PArthENoPE/PRIMAT Monte-Carlo convention
 """
 function _load_rate(name; ξ=0.0, subdir="")
     lnT9, lnR, lnσ = _rate_table(name, subdir)
-    # Interpolate in log-log: the rates span ~20 decades and are smooth powers of T9,
-    # so linear interpolation of the logs is far more faithful than of the values.
+    # Cubic in log-log: the rates span ~20 decades and are smooth powers of T9. A local rule,
+    # because some compilations join two fits and have a kink there.
     vals = ξ == 0.0 ? lnR : lnR .+ ξ .* lnσ
-    itp = linear_interpolation(lnT9, vals; extrapolation_bc=Line())
     lo, hi = exp(lnT9[1]), exp(lnT9[end])
-    T -> exp(itp(log(clamp(T, lo, hi))))
+    function rate(T)
+        idx, w = _lagrange(lnT9, log(clamp(T, lo, hi)), Val(4))
+        exp(w[1] * vals[idx[1]] + w[2] * vals[idx[2]] + w[3] * vals[idx[3]] + w[4] * vals[idx[4]])
+    end
 end
 
 function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
@@ -642,15 +658,15 @@ _zero_ρ(_T_γ) = 0.0
 
 Primordial abundances. `Y` holds n_i/n_b for each of [`NUCLIDES`](@ref).
 """
-struct BBNSolution
-    ω_b::Float64
-    N_eff::Float64
-    Y::Vector{Float64}
-    Y_p::Float64        # ⁴He mass fraction, CLASS/sBBN convention (real atomic masses)
-    Y_p_nucleon::Float64 # 4·Y(⁴He), the convention BBN papers usually headline
-    DH::Float64         # D/H by number
-    He3H::Float64
-    Li7H::Float64       # (⁷Li + ⁷Be)/H -- ⁷Be electron-captures to ⁷Li much later
+struct BBNSolution{T<:Real}
+    ω_b::T
+    N_eff::T
+    Y::Vector{T}
+    Y_p::T        # ⁴He mass fraction, CLASS/sBBN convention (real atomic masses)
+    Y_p_nucleon::T # 4·Y(⁴He), the convention BBN papers usually headline
+    DH::T         # D/H by number
+    He3H::T
+    Li7H::T       # (⁷Li + ⁷Be)/H -- ⁷Be electron-captures to ⁷Li much later
 end
 
 """
@@ -822,10 +838,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # decays means Y_p high, at the level of a part in a thousand -- the same
     # instantaneous-decoupling assumption the comment above n_b warns about, hiding in
     # the time variable instead of the density.
-    function dlna_dlnTγ(T_γ)
-        δ = 1e-4
-        (log(a_of(T_γ * exp(δ))) - log(a_of(T_γ * exp(-δ)))) / (2δ)
-    end
+    dlna_dlnTγ(T_γ) = ForwardDiff.derivative(l -> log(a_of(exp(l))), log(T_γ))
 
     # Everything above depends only on temperature, and the right-hand side is
     # evaluated thousands of times. The e± Fermi-Dirac integrals and the 200-point
@@ -833,11 +846,10 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # quadgk inside an RHS is not differentiable, so a Rosenbrock solver cannot even
     # build its Jacobian through it. Tabulate once, on a grid in ln T9, exactly as
     # `BackgroundCache` does for the perturbations.
-    lnT9s = collect(range(log(T9_end) - 0.1, log(T9_weak) + 0.1; length=900))
-    _ρb = similar(lnT9s)
-    _dtdlnT = similar(lnT9s)
-    _Γnp = similar(lnT9s)
-    _Γpn = similar(lnT9s)
+    lnT9s = range(log(T9_end) - 0.1, log(T9_weak) + 0.1; length=900)
+    R = typeof(float(ω_b * N_eff * τ_n * ξ_ν * hubble(T_of_T9(1.0)) * baryon_density(T_of_T9(1.0))))
+    _ρb = zeros(R, length(lnT9s))
+    _dtdlnT, _Γnp, _Γpn = similar(_ρb), similar(_ρb), similar(_ρb)
     # A nonzero ξ has its own finite-temperature QED correction. Build that
     # interpolation once before the threaded weak-rate loop so no worker can
     # accidentally reuse the shipped ξ=0 table or race its construction.
@@ -864,10 +876,17 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
                 direction=-1, thermal=thermal_weak, flavor=qke_electron_flavor)
         end
     end
-    ρb_of = linear_interpolation(lnT9s, log.(_ρb); extrapolation_bc=Line())
-    dt_of = linear_interpolation(lnT9s, _dtdlnT; extrapolation_bc=Line())
-    Γnp_of = linear_interpolation(lnT9s, log.(_Γnp); extrapolation_bc=Line())
-    Γpn_of = linear_interpolation(lnT9s, log.(max.(_Γpn, 1e-300)); extrapolation_bc=Line())
+    ρb_of = _smooth_table(lnT9s, log.(_ρb))
+    dt_of = _smooth_table(lnT9s, _dtdlnT)
+    Γnp_of = _smooth_table(lnT9s, log.(_Γnp))
+    # p → n needs 1.29 MeV from the plasma. Once the rate is below 1e-20 per second nothing
+    # depends on it and the integral is all rounding, so it continues as the Boltzmann factor.
+    cold = something(findlast(<(1e-20), _Γpn), 0)
+    lnΓpn = [log(_Γpn[max(i, cold + 1)]) for i in eachindex(_Γpn)]
+    for i in 1:cold
+        lnΓpn[i] -= _Q_NP_MEV * (1 / T_of_T9(exp(lnT9s[i])) - 1 / T_of_T9(exp(lnT9s[cold+1])))
+    end
+    Γpn_of = _smooth_table(lnT9s, lnΓpn)
 
     function rhs!(dY, Y, _, lnT9)
         T9 = exp(lnT9)
@@ -951,7 +970,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         ξ_ν * Tν_weak / Tγ_weak
     end
     rnp0 = exp(-_Q_NP_MEV / Tγ_weak - ξ_term)
-    w0 = [rnp0 / (1 + rnp0), 1 / (1 + rnp0)]
+    w0 = R[rnp0 / (1 + rnp0), 1 / (1 + rnp0)]
     weak_jac!(J, u, _, lnT9) = begin
         d = dt_of(lnT9)
         f, b = exp(Γnp_of(lnT9)) * d, exp(Γpn_of(lnT9)) * d
@@ -959,10 +978,13 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         J[2, 1] = f; J[2, 2] = -b
         nothing
     end
-    wsol = solve(ODEProblem(ODEFunction(weak_rhs!; jac=weak_jac!),
-            w0, (log(T9_weak), log(T9_start))), alg; reltol, abstol=1e-14)
+    ends = (log(T9_weak), log(T9_start), log(T9_end))
+    internalnorm = _step_norm(w0[1], exp.(Γnp_of.(ends))..., dt_of.(ends)...,
+        exp.(ρb_of.(ends[2:3]))...)
+    wsol = solve(ODEProblem(ODEFunction(weak_rhs!; jac=weak_jac!), w0, ends[1:2]), alg;
+        reltol, abstol=1e-14, internalnorm)
 
-    Y0 = zeros(length(NUCLIDES))
+    Y0 = zeros(R, length(NUCLIDES))
     Y0[IDX.n], Y0[IDX.p] = wsol.u[end]
 
     # ---- Stage 2: the full network ----
@@ -1012,7 +1034,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
 
     prob = ODEProblem(ODEFunction(rhs!; jac=jac!), Y0,
         (log(T9_start), log(T9_end)))
-    sol = solve(prob, alg; reltol, abstol, maxiters=10^7)
+    sol = solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm)
     return_sol && return sol
     sol.retcode == ReturnCode.Success ||
         @warn "BBN integration did not converge" sol.retcode
@@ -1023,11 +1045,11 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # Mass fraction with real atomic masses -- the convention CLASS's sBBN table uses.
     Yp = yHe4 * M_HE4_ATOM / (yH * M_H_ATOM + yHe4 * M_HE4_ATOM)
 
-    BBNSolution(ω_b, N_eff, Y, Yp, 4 * yHe4,
+    BBNSolution(R(ω_b), R(N_eff), Y, Yp, 4 * yHe4,
         Y[IDX.d] / yH, Y[IDX.He3] / yH, (Y[IDX.Li7] + Y[IDX.Be7]) / yH)
 end
 
-const _STANDARD_BBN_CACHE = Dict{NTuple{9,Float64},BBNSolution}()
+const _STANDARD_BBN_CACHE = Dict{NTuple{9,Float64},BBNSolution{Float64}}()
 const _STANDARD_BBN_CACHE_LOCK = ReentrantLock()
 
 # Shipped solutions for the standard parameter points (the `cosmology()`
@@ -1038,8 +1060,8 @@ const _STANDARD_BBN_CACHE_LOCK = ReentrantLock()
 const _BBN_STORE_FILE = joinpath(@__DIR__, "..", "data", "bbn", "standard_solutions.dat")
 
 function _load_bbn_store()
-    isfile(_BBN_STORE_FILE) || return Vector{Tuple{NTuple{9,Float64},BBNSolution}}()
-    out = Vector{Tuple{NTuple{9,Float64},BBNSolution}}()
+    isfile(_BBN_STORE_FILE) || return Vector{Tuple{NTuple{9,Float64},BBNSolution{Float64}}}()
+    out = Vector{Tuple{NTuple{9,Float64},BBNSolution{Float64}}}()
     nY = length(NUCLIDES)
     for line in eachline(_BBN_STORE_FILE)
         (startswith(line, "#") || isempty(strip(line))) && continue
@@ -1057,7 +1079,7 @@ end
 # Loaded lazily at first use: a `const = _load_bbn_store()` would run at
 # precompile time and freeze whatever the file contained THEN (including
 # nothing at all) into the compiled image.
-const _BBN_STORE = Ref{Union{Nothing,Vector{Tuple{NTuple{9,Float64},BBNSolution}}}}(nothing)
+const _BBN_STORE = Ref{Union{Nothing,Vector{Tuple{NTuple{9,Float64},BBNSolution{Float64}}}}}(nothing)
 
 function _get_bbn_store()
     if _BBN_STORE[] === nothing
@@ -1103,8 +1125,9 @@ end
 
 function _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n;
     ω_k=0.0, ω_de=0.0, w0=-1.0, wa=0.0, Tcmb=_TCMB_REF)
-    key = (Float64(ω_b), Float64(ω_m), Float64(N_eff), Float64(τ_n),
-        Float64(ω_k), Float64(ω_de), Float64(w0), Float64(wa), Float64(Tcmb))
+    key = float.((ω_b, ω_m, N_eff, τ_n, ω_k, ω_de, w0, wa, Tcmb))
+    # derivatives are not stored
+    key isa NTuple{9,Float64} || return _solve_standard_bbn_key(key; use_store=false)
     stored = lock(_STANDARD_BBN_CACHE_LOCK) do
         get!(_STANDARD_BBN_CACHE, key) do
             _solve_standard_bbn_key(key)

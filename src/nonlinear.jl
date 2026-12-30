@@ -27,7 +27,6 @@ is the default for serious use.
 """
 
 using QuadGK: quadgk
-using Roots: find_zero, Bisection
 
 # --- the non-linear scale (shared) -------------------------------------------
 
@@ -72,7 +71,7 @@ function nonlinear_scale(P::MatterPowerSpectrum)
     Rmax = 1 / exp(first(P.logk))
     σ2(Rmin) >= 1 || error("linear P(k) does not reach the non-linear scale; raise kmax")
     σ2(Rmax) <= 1 || error("linear P(k) already non-linear at the largest scale; lower kmin")
-    logR = find_zero(lr -> σ2(10.0^lr) - 1, (log10(Rmin), log10(Rmax)), Bisection(); xatol=1e-6)
+    logR = _root(lr -> σ2(10.0^lr) - 1, (log10(Rmin), log10(Rmax)); xatol=1e-9)
     R = 10.0^logR
     s1, s2, s3 = _gauss_moments(P, R)
     d1 = -s2 / s1
@@ -107,12 +106,12 @@ Non-linear P(k) from Takahashi et al. (2012). Callable via [`power`](@ref):
 `power(hf, k)` returns the non-linear P(k) in Mpc³. Also carries the linear
 spectrum it was built from and the non-linear-scale diagnostics.
 """
-struct HalofitSpectrum
-    lin::MatterPowerSpectrum
-    k_σ::Float64
-    n_eff::Float64
-    C::Float64
-    coef::NamedTuple
+struct HalofitSpectrum{P<:MatterPowerSpectrum,T<:Real,N<:NamedTuple}
+    lin::P
+    k_σ::T
+    n_eff::T
+    C::T
+    coef::N
 end
 
 """

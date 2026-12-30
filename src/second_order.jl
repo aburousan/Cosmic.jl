@@ -149,9 +149,8 @@ The result uses Cosmic/SONG's convention `X=Xbar+X1+X2/2`, so the
 symmetrised kernels in Pettinari thesis eqs. (3.96)--(3.100) receive their
 required overall factor two.
 
-`rho_dipole1/2` must be the complete sums `sum_s rho_s dipole_s` over every
-active matter and radiation species. They enter the tetrad contribution to
-the longitudinal constraint.
+`rho_dipole1/2` are the sums over every active species of 8πG ρ_s I_10/3, a third of the density-weighted
+dipole in gravitational units. They enter the tetrad contribution to the longitudinal constraint.
 """
 function _einstein_quadratic_sources(t::SecondOrderTriangle,
     q1::FirstOrderMetricSnapshot, q2::FirstOrderMetricSnapshot,
@@ -705,7 +704,7 @@ end
 # numbers below are those of STZ, Senatore, Tassev & Zaldarriaga.
 #
 # The collision term Q is the net rate of the atomic model that produced the background
-# (`rec.atom`), taken at displaced arguments; its partial derivatives are central differences
+# (`rec.atom`), taken at displaced arguments; its partial derivatives are automatic
 # of that one function. Helium has recombined by the time the equations are integrated.
 
 "Net hydrogen recombination rate Q [m⁻³ s⁻¹] of the three-level atom: ṅ_e|coll = Q, with C_P
@@ -743,13 +742,7 @@ function _saha_xe_of(nH, T, fHe)
         xHeIII = r1 * r2 / (1 + r1 + r1 * r2)
         xH + fHe * (xHeII + 2xHeIII) - xe
     end
-    lo, hi = 1e-10, 1 + 2fHe
-    for _ in 1:200
-        mid = 0.5 * (lo + hi)
-        (f(lo) * f(mid) <= 0) ? (hi = mid) : (lo = mid)
-        hi - lo < 1e-12 && break
-    end
-    0.5 * (lo + hi)
+    _root(f, (1e-10, 1 + 2fHe))
 end
 
 
@@ -796,11 +789,9 @@ as a post-processing ODE over the stored first-order solution. The rates are tho
 of the hydrogen model `rec` was computed with. Before x_e falls to `x_start` the gas
 is taken to be in Saha equilibrium at the perturbed density and temperature.
 
-Reionization is a given function of time in the background, which does not say how it varies from
-place to place. Here every gas element reionizes at the same proper time since the Big Bang. This
-is exact for modes beyond the horizon, where regions differ only by their age, and has no free
-parameter; inside the horizon it means a nearly uniform ionized fraction, without the bubbles of a
-patchy reionization.
+Reionization is a given function of time in the background. Its perturbation has two parts. Regions
+differ in age, which is all there is beyond the horizon, and denser regions are ionized earlier,
+as described in [`Reionization`](@ref); the density contrast that counts is the one at equal age.
 """
 function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
     p::PerturbationSolution; kws...)
@@ -811,12 +802,13 @@ function perturbed_recombination(c::Cosmology, rec::RecombinationSolution,
     function inputs(x)
         u = p.sol(x)
         φ, ψ, φ̇ = metric(u, x)
-        (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=u[3], θ_b=u[4], δ_γ=u[L.iγ], ψ, φ̇)
+        (; a=exp(x), ℋ_=bg.ℋ(x), δ_b=u[3], θ_b=u[4], δ_γ=u[L.iγ], ψ, φ̇,
+            δ_m=(Ω_b(c) * u[3] + Ω_c(c) * u[1]) / (Ω_b(c) + Ω_c(c)))
     end
     _perturbed_recombination(c, rec, p.k, inputs; x_early=first(p.sol.t), x_late=last(p.sol.t), kws...)
 end
 
-"The same for any first-order solution, given as `inputs(x) -> (; a, ℋ_, δ_b, θ_b, δ_γ, ψ, φ̇)` for
+"The same for any first-order solution, given as `inputs(x) -> (; a, ℋ_, δ_b, θ_b, δ_γ, ψ, φ̇, δ_m)` for
 `x_early` ≤ x ≤ `x_late`, starting in the radiation era."
 function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, inputs;
     x_early, x_late=0.0, x_start=0.995)
@@ -841,7 +833,6 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
             Hz=H_SI(c, z))
     end
 
-    ε = 1e-5
     fHe_ = f_He(c)
     T0fid3 = (2.7255 / c.Tcmb)^3
     dω_cb = (_ω_cb_rec(c) - 0.14175) * T0fid3
@@ -857,8 +848,7 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
         n_t0 = n_n + th.n_e
         # STZ eq. 37: Q⁰ = dn_e/dt + 3H n_e = n_H dx_e/dt, from the background history itself.
         # Differentiating x_e and not n_e leaves nothing when the ionization is frozen.
-        dz = min(2e-3 * (1 + z), z)
-        Q0 = dz > 0 ? -(1 + z) * th.Hz * th.nH * (residual(z + dz) - residual(z - dz)) / 2dz : 0.0
+        Q0 = -(1 + z) * th.Hz * th.nH * ForwardDiff.derivative(residual, z)
 
         # δ̇_b from continuity; δ_H per STZ eq. 40
         δ̇_b = -In.θ_b + 3 * In.φ̇                     # conformal-time derivative
@@ -873,18 +863,12 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
         rate(ne, nH, TM, TR, Hz) = effective ? _Q_hyrec(ne, nH, TM, TR, Hz, dω_cb, dω_bH, dNeff) :
                                    _peebles_Q(ne, nH, TM, Hz, rec.atom.fudge_H, escape(TR))
         args = (th.n_e, th.nH, th.T_M, th.T_R, th.Hz)
-        partial(i) = (rate(ntuple(j -> j == i ? args[j] * (1 + ε) : args[j], 5)...) -
-                      rate(ntuple(j -> j == i ? args[j] * (1 - ε) : args[j], 5)...)) / 2ε
-        δQ = partial(1) * δ_e + partial(2) * In.δ_b + partial(3) * (δTM / th.T_M) +
-             partial(4) * δTR_rel + partial(5) * δ_H
+        # first-order response of a rate to relative changes of its arguments
+        response(f, x, δ) = ForwardDiff.derivative(s -> f((x .* (1 .+ s .* δ))...), 0.0)
+        δTM_rel = δTM / th.T_M
+        δQ = response(rate, args, (δ_e, In.δ_b, δTM_rel, δTR_rel, δ_H))
         Λ0 = _kompaneets_Λ(th.n_e, th.T_R, th.T_M)
-        dΛ_ne = (_kompaneets_Λ(th.n_e * (1 + ε), th.T_R, th.T_M) -
-                 _kompaneets_Λ(th.n_e * (1 - ε), th.T_R, th.T_M)) / (2ε)
-        dΛ_TR = (_kompaneets_Λ(th.n_e, th.T_R * (1 + ε), th.T_M) -
-                 _kompaneets_Λ(th.n_e, th.T_R * (1 - ε), th.T_M)) / (2ε)
-        dΛ_TM = (_kompaneets_Λ(th.n_e, th.T_R, th.T_M * (1 + ε)) -
-                 _kompaneets_Λ(th.n_e, th.T_R, th.T_M * (1 - ε))) / (2ε)
-        δΛ = dΛ_ne * δ_e + dΛ_TR * (δTR / th.T_R) + dΛ_TM * (δTM / th.T_M)
+        δΛ = response(_kompaneets_Λ, (th.n_e, th.T_R, th.T_M), (δ_e, δTR_rel, δTM_rel))
 
         # conformal-time rates; a·(1 Mpc/c in s) converts the SI collision rates
         # to conformal Mpc units used by ℋ
@@ -912,10 +896,8 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
     # δ_e = δ_b + δln x_e^Saha, the logarithmic derivatives from the Saha equation itself
     function saha(x)
         In, nH, T = inputs(x), n_H_of_z(c, exp(-x) - 1), c.Tcmb * exp(-x)
-        εi = 1e-4
-        d(f) = (log(f(1 + εi)) - log(f(1 - εi))) / 2εi
-        In.δ_b * (1 + d(s -> _saha_xe_of(nH * s, T, fHe_))) +
-        In.δ_γ / 4 * d(s -> _saha_xe_of(nH, T * s, fHe_))
+        In.δ_b + ForwardDiff.derivative(
+            s -> log(_saha_xe_of(nH * (1 + s * In.δ_b), T * (1 + s * In.δ_γ / 4), fHe_)), 0.0)
     end
     # Ψ is constant and a ∝ η before `x_early`
     clock(x) = (In = inputs(x); In.a * In.ψ / In.ℋ_)
@@ -925,17 +907,21 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
         reltol=1e-8, abstol=1e-10)
     # x_e = x_reio(x_rec, η): the residual fraction and the clock are both perturbed
     reio = rec.reionization
+    bias = reio.bias / (1 + k / (reio.k_bias * c.h))^reio.slope_bias
     function electrons(x)
-        u, δ_b = sol(x), inputs(x).δ_b
+        u, In = sol(x), inputs(x)
+        δ_b = In.δ_b
         reio.enabled || return u[1]
         z, a = exp(-x) - 1, exp(x)
         x_rec = residual(z)
         full(z, x_rec) = reionization_x_e(reio, c, z, x_rec)
-        δx = full(z, x_rec * (1 + ε)) - full(z, x_rec * (1 - ε))
+        ∂x = ForwardDiff.derivative(x -> full(z, x), x_rec) * x_rec
         # at fixed x_rec; dz/dη = -ℋ/a
-        dz = 1e-4 * (1 + z)
-        rise = -(full(z + dz, x_rec) - full(z - dz, x_rec)) / 2dz * inputs(x).ℋ_ / a
-        δ_b + (δx / 2ε * (u[1] - δ_b) + rise * u[3] / a) / full(z, x_rec)
+        rise = -ForwardDiff.derivative(z -> full(z, x_rec), z) * In.ℋ_ / a
+        # contrast at equal age, and how far ahead in time the region is
+        δ_same_age = In.δ_m + 3 * In.ℋ_ * u[3] / a
+        ahead = u[3] / a + bias * δ_same_age / In.ℋ_
+        δ_b + (∂x * (u[1] - δ_b) + rise * ahead) / full(z, x_rec)
     end
     PerturbedRecombination(k, x -> x < x0 ? saha(x) : electrons(min(x, x1)),
         x -> x < x0 ? inputs(x).δ_γ / 4 * T_matter(rec, exp(-x) - 1) : sol(min(x, x1))[2])
@@ -944,11 +930,11 @@ end
 "STZ eq. 52: the exact super-horizon target δ_e/δ_b = 1 − ∂_η ln x_e/(3ℋ),
 from the background recombination history alone."
 function super_horizon_δe_ratio(c::Cosmology, rec::RecombinationSolution, z;
-    dz=1.0)
+)
     a = 1 / (1 + z)
     ℋmpc = a * H_Mpc(c, a)                       # conformal ℋ in 1/Mpc
     # dln x_e/dη = (dln x_e/dz)(dz/dη), with dz/dη = −(1+z)ℋ/a·a = −(1+z)ℋ
-    dlnxe_dz = (log(x_e(rec, z + dz)) - log(x_e(rec, z - dz))) / (2dz)
+    dlnxe_dz = ForwardDiff.derivative(q -> log(x_e(rec, q)), z)
     dlnxe_dη = -dlnxe_dz * (1 + z) * ℋmpc
     1 - dlnxe_dη / (3 * ℋmpc)
 end

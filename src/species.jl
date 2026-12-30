@@ -347,8 +347,8 @@ solves the coupled system
 self-consistently (fixed-point in the dark-energy closure) and stores the two
 histories as interpolants carried by this species pair.
 """
-struct DecayingCDM{I} <: Species
-    Γ::Float64            # decay rate, 1/Mpc
+struct DecayingCDM{T<:Real,I} <: Species
+    Γ::T            # decay rate, 1/Mpc
     lnρ::I                # x = ln a  ↦  ln(ρ/ρ_c0)
 end
 struct DecayRadiation{I} <: Species
@@ -429,7 +429,7 @@ end
 
 function ρ_over_ρc0(s::GeneralDarkEnergy, a)
     integrand(x) = (1 + s.w_func(x)) / x
-    s.Ω * exp(3 * quadgk(integrand, a, one(a); rtol=1e-10)[1])
+    s.Ω * exp(3 * _integral(integrand, a, one(a); rtol=1e-10))
 end
 w(s::GeneralDarkEnergy, a) = s.w_func(a)
 
@@ -447,8 +447,8 @@ precisely a fluid with rest-frame sound speed ĉ_s² = 1 (e.g. arXiv:1004.5509
 any non-Λ `AbstractDarkEnergy` with cs2_de = 1 by default — evolves the exact
 quintessence perturbations with no Klein–Gordon perturbation block needed.
 """
-struct QuintessenceDE{I1,I2} <: AbstractDarkEnergy
-    Ω::Float64            # realised Ω today
+struct QuintessenceDE{T<:Real,I1,I2} <: AbstractDarkEnergy
+    Ω::T            # realised Ω today
     lnρ::I1               # x = ln a ↦ ln(ρ/ρ_c0)
     w_itp::I2             # x = ln a ↦ w(a)
 end

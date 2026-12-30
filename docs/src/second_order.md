@@ -31,6 +31,24 @@ evolved together from the radiation era to today. The equations are those of
 [Pettinari's thesis](https://arxiv.org/abs/1405.2280). There is no tight-coupling, streaming or
 fluid approximation: the implicit solver is stable without them.
 
+Massive neutrinos are not in the thesis. Their distribution ``f = \bar f + F + G/2`` is followed at
+fixed comoving momentum ``q``. With ``v = q/\epsilon``, ``D = q\,\partial_q``, ``d = D\bar f`` and
+``\partial_n`` the gradient along the momentum, a geodesic of the perturbed metric gives
+
+```math
+\begin{aligned}
+F' + v\,\partial_n F &= -d\,(\Phi' - \partial_n\Psi/v),\\
+G' + v\,\partial_n G &= -d\left(\Phi^{(2)\prime} - \partial_n\Psi^{(2)}/v
+  - [\omega_n' + \mathcal H(1-v^2)\,\omega_n]/v - \gamma_{nn}'\right)\\
+ &\quad - 2\left[v(\Phi+\Psi)\,\partial_n F + (\Phi' - \partial_n\Psi/v)\,DF
+  - \nabla(\Psi/v + v\Phi)\cdot\nabla_{\!n} F + d\,(2\Phi\Phi' - (\Phi-\Psi)\,\partial_n\Psi/v)\right],
+\end{aligned}
+```
+
+that is time delay, redshift, lensing and the non-linear redshift. Every momentum node has its own
+hierarchy (`nq` nodes for each mass), and so has the slope ``DF``, which is integrated and not
+differenced between nodes.
+
 The electron density has its own perturbation, computed with the hydrogen model of the
 background recombination, following
 [Senatore, Tassev & Zaldarriaga](https://arxiv.org/abs/0812.3652).
@@ -70,7 +88,11 @@ limit is used.
   separately and largely cancel, for example ``1.734-1.892=-0.158`` at ``\ell=100``, where the exact
   answer is ``-0.158``.
 * **Momentum constraint.** It is not used by the solver and holds to
-  ``10^{-5}`` for the triangle of the tests.
+  ``2\times10^{-5}`` for the triangle of the tests.
+* **Massive neutrinos.** Three neutrinos of ``10^{-6}`` eV give the massless solution to ``10^{-7}`` for scalars,
+  vectors and tensors. For three of 0.3 eV the long-mode test holds for their density, momentum and
+  stress as well, and the momentum constraint is violated by ``3\times10^{-4}`` with 14 nodes and by
+  ``2\times10^{-5}`` with 60.
 * **SONG.** For ``(k_1,k_2,k) = (0.05, 0.04, 0.03)``/Mpc all fluid variables agree to 3–4 digits when SONG uses
   its Poisson equation (`phi_equation_song = P`). Its default equation violates the momentum
   constraint by up to 5 %.
@@ -80,34 +102,43 @@ limit is used.
   ``10^4`` when the lens is much larger than the lensed structure. CAMB puts the lensed
   ``C_\ell`` into this formula, which is a higher-order effect; here they are the unlensed ones. The two
   differ by 6 % at ``\ell=1900`` for this reason. At ``\ell<20`` the result is up to 10 % below the formula.
-* **Published bispectra.** For ``\ell_{\max}=2000``, straight paths and WMAP7 parameters (those of
-  Huang & Vernizzi; Pettinari et al. use slightly different ones):
+* **Published bispectra.** For ``\ell_{\max}=2000``, without time delay and lensing, each with the cosmological
+  parameters of the paper it is compared to. The runs here have no reionization, whose uniform damping of
+  the high multipoles drops out of both numbers.
 
   | | bias on local ``f_{\rm NL}`` | signal to noise |
   |---|---|---|
-  | Cosmic.jl | 0.52 | 0.45 |
-  | Pettinari et al. ([arXiv:1302.0832](https://arxiv.org/abs/1302.0832)), all but time delay and lensing | 0.50 | 0.47 |
-  | Huang & Vernizzi ([arXiv:1212.3573](https://arxiv.org/abs/1212.3573)) | 0.82 | 0.47 |
+  | Cosmic.jl, scalar second-order modes | 0.53 | 0.46 |
+  | Pettinari's thesis ([arXiv:1405.2280](https://arxiv.org/abs/1405.2280), eq. 6.85), scalars | 0.51 | 0.47 |
+  | Cosmic.jl, with vectors and tensors | 0.53 | 0.46 |
+  | Pettinari's thesis, with vectors and tensors | 0.44 | 0.50 |
+  | Cosmic.jl, scalars, parameters of Huang & Vernizzi | 0.53 | 0.46 |
+  | Huang & Vernizzi ([arXiv:1212.3573](https://arxiv.org/abs/1212.3573)), recombination | 0.82 | 0.47 |
 
-  With time delay the bias is 0.63 here. The three calculations do not divide the effects along the
-  path in the same way, and the difference from Huang & Vernizzi is not explained. In this
-  run reionization enters only as ``e^{-2\tau}`` in the amplitude.
-* **Source multipoles.** The number of multipoles kept in the line-of-sight integral matters at high
-  ``\ell``. For ``\ell_{\max}=2000`` and a cosmology close to the one above, the bias with time delay is
-  0.82, 0.624 and 0.619 for 5, 15 (the default) and 22 of them. Finer grids in time and wavenumber change
-  it by 0.001.
+  With time delay the bias is 0.64 here. Two differences are not explained. Vectors and tensors change the
+  bias by less than 0.001 here and by 0.07 in the thesis, which gives its non-scalar part an accuracy of 10 %.
+  The separation into helicities is not the same, because products of two first-order fields are taken on the
+  sky here and then contain all of them, but this does not affect the total. Huang & Vernizzi divide the
+  effects along the path in another way.
+* **Convergence.** For ``\ell_{\max}=300``, refining the default grid of wavenumbers by 1.5 changes the bias on
+  local ``f_{\rm NL}`` by less than ``4\times10^{-4}`` in T, E and TE. Halving the time step or the spacing of the
+  first-order grid, or raising the number of source multipoles or the angular resolution, changes it by ``3\times10^{-4}`` or less.
 * **Symmetry.** Nothing imposes that the two first-order legs can be exchanged. The norm of the
   antisymmetric part is a measure of the numerical error.
 
 ## Limits
 
-Flat space, adiabatic initial conditions, photons, baryons, cold dark matter, massless neutrinos
-and a cosmological constant; anything else is refused. The bispectrum uses the scalar (``m=0``)
-modes and temperature only: `second_order_evolution` evolves vectors and tensors (`m = 1, 2`), but
-they are not projected. The pressure of the baryons is neglected at second order. During
-reionization every gas element is taken to be ionized at the same proper time, which is exact beyond the
-horizon and leaves out the bubbles of a patchy reionization. The photons scattered then carry high
-multipoles, which the sources cut off at `lmax_los`, so use `no_reionization` for precise bispectra.
+Flat space, adiabatic initial conditions, photons, baryons, cold dark matter, neutrinos with or without mass,
+and a cosmological constant; anything else is refused.
+
+The polarized spectra and the scattering during reionization are included. Reionization is a given
+function of time in the background, and its perturbation follows [`Reionization`](@ref): regions differ
+in age, and dense regions are ionized earlier by a scale-dependent bias. Its default was measured in published
+simulations; the galaxies themselves are not modelled.
+
+The gas temperature ignores reionization, as in CAMB. CLASS lets the new electrons exchange heat with the
+CMB (6.9 K against 1.1 K at ``z = 6``), and by default neither has the heating by ultraviolet light, which is far
+larger. It matters only for the pressure of the baryons at ``z < 10`` and very small scales.
 
 ## API
 

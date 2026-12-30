@@ -32,9 +32,9 @@ tensors, which is a double-digit error on the coefficient at the smallest q.
 @inline function _curvature_streaming(K, k, ell, m::Integer=0)
     r = 1 + K * ((1 + abs(m)) - ell^2) / k^2
     # Closed eigenmodes have a finite angular tower.  Roundoff at its endpoint
-    # can make r a tiny negative number; a genuinely negative value means that
+    # can move r slightly off zero; a genuinely negative value means that
     # this multipole does not exist for the selected eigenmode.
-    sqrt(max(r, 0.0))
+    r > 1e-12 ? sqrt(r) : zero(r)
 end
 
 @inline function _curvature_cot_closure(K, k, eta)
@@ -46,10 +46,21 @@ end
     K > 0 ? rootK / (k * tan(chi)) : rootK / (k * tanh(chi))
 end
 
+"""
+The curvature `K` with a check: a derivative with respect to curvature cannot be carried
+through the equations of flat space.
+"""
+function _checked_curvature(c::Cosmology)
+    K = spatial_curvature_K(c)
+    iszero(_value(K)) && !iszero(K) && throw(ArgumentError(
+        "perturbations cannot be differentiated with respect to Ω_k at Ω_k = 0; use a small non-zero Ω_k"))
+    K
+end
+
 @inline _sinK(sgnK, x) = sgnK == 1 ? sin(x) : sgnK == -1 ? sinh(x) : x
 @inline _cosK(sgnK, x) = sgnK == 1 ? cos(x) : sgnK == -1 ? cosh(x) : 1.0
 @inline _cotK(sgnK, x) = _cosK(sgnK, x) / _sinK(sgnK, x)
-@inline _mode_root(sgnK, beta, ell) = sqrt(max(beta^2 - sgnK * ell^2, 0.0))
+@inline _mode_root(sgnK, beta, ell) = (r = beta^2 - sgnK * ell^2; r > 1e-12 * beta^2 ? sqrt(r) : zero(r))
 
 """
     _hyperspherical_bessels(sgnK, beta, lmax, chi)
@@ -69,13 +80,11 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
     sgnK in (-1, 0, 1) || throw(ArgumentError("sgnK must be -1, 0, or 1"))
     beta > 0 || throw(ArgumentError("hyperspherical beta must be positive"))
     lmax >= 0 || throw(ArgumentError("lmax must be nonnegative"))
-    x = float(chi)
-    b = float(beta)
-    Phi = zeros(lmax + 1)
+    x, b = promote(float(chi), float(beta))
+    Phi = zeros(typeof(x), lmax + 1)
     # Closed eigenmodes terminate at ell=beta-1.  Zero initialisation makes
     # that exact termination explicit for the derivative arrays as well.
-    dPhi = zeros(lmax + 1)
-    d2Phi = zeros(lmax + 1)
+    dPhi, d2Phi = zero(Phi), zero(Phi)
 
     if sgnK == 0
         for ell in 0:lmax
@@ -109,18 +118,13 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
     # first curvature-dependent correction gives relative error O((beta*chi)^4)
     # and joins smoothly onto the recurrence well before the turning point.
     if abs(b * x) < 0.1
-        coeff = 1.0
+        lead = one(x)               # leading term, a product so that x^ell cannot underflow alone
         for ell in 0:lmax
-            if ell > 0
-                coeff *= _mode_root(sgnK, b, ell) / (2ell + 1)
-            end
-            a2 = -(b^2 - sgnK * (ell^2 + 3ell + 3) / 3) / (2 * (2ell + 3))
-            xl = x^ell
-            Phi[ell+1] = coeff * xl * (1 + a2 * x^2)
-            dPhi[ell+1] = coeff *
-                (ell == 0 ? 2a2 * x : ell * x^(ell-1) + a2 * (ell + 2) * x^(ell+1))
-            lead2 = ell < 2 ? 0.0 : ell * (ell - 1) * x^(ell-2)
-            d2Phi[ell+1] = coeff * (lead2 + a2 * (ell + 2) * (ell + 1) * xl)
+            ell > 0 && (lead *= _mode_root(sgnK, b, ell) * x / (2ell + 1))
+            a2 = -(b^2 - sgnK * (ell^2 + 3ell + 3) / 3) / (2 * (2ell + 3)) * x^2
+            Phi[ell+1] = lead * (1 + a2)
+            dPhi[ell+1] = lead / x * (ell + a2 * (ell + 2))
+            d2Phi[ell+1] = lead / x^2 * (ell * (ell - 1) + a2 * (ell + 2) * (ell + 1))
         end
         return Phi, dPhi, d2Phi
     end
@@ -150,11 +154,12 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
             end
         end
     else
-        # Miller recurrence.  In the closed case Phi_beta=0 is the exact upper
-        # boundary.  In the open case a buffer of 64 orders is ample below the
-        # turning point and is checked against a larger buffer in the tests.
-        top = sgnK == 1 ? max(round(Int, b) - 1, max_nonzero) : max_nonzero + 64
-        work = zeros(top + 2) # indices ell+1, with an extra Phi_(top+1)
+        # Miller recurrence, started far enough above the turning point that the arbitrary
+        # start has decayed by more than 1e-16; in the closed case at most at Phi_beta=0,
+        # which is an exact boundary.
+        top = max_nonzero + 25 + ceil(Int, 12cbrt(max_nonzero + 1))
+        sgnK == 1 && (top = max(min(round(Int, b) - 1, top), max_nonzero))
+        work = zeros(typeof(x), top + 2) # indices ell+1, with an extra Phi_(top+1)
         work[top+1] = 1.0
         for ell in top:-1:1
             work[ell] = ((2ell + 1) * cotx * work[ell+1] -
@@ -163,7 +168,7 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
             # Ratios, not the arbitrary Miller normalization, carry physics.
             # Keep the recursion away from overflow without changing them.
             if abs(work[ell]) > 1e150
-                work[ell:end] .*= 1e-150
+                view(work, ell:length(work)) .*= 1e-150
             end
         end
         scale = phi0 / work[1]
@@ -186,4 +191,67 @@ function _hyperspherical_bessels(sgnK::Int, beta::Real, lmax::Int, chi::Real)
             (ell * (ell + 1) / sinx^2 - b^2 + sgnK) * Phi[ell+1]
     end
     Phi, dPhi, d2Phi
+end
+
+const _SWEEP_X = 30
+
+"""
+    _sweep_radials!(f, K, q, ℓs, χs)
+
+Hyperspherical Bessel functions of one mode at all distances `χs`, by one upward recurrence
+in ℓ. At every ℓ in `ℓs` (increasing) it calls `f(i, ℓ, r_ℓ, nodes, Φ, Φ₋)`, where `Φ` and
+`Φ₋` hold Φ_ℓ and Φ_{ℓ-1} at the positions `nodes`.
+
+Upward recurrence is stable while ℓ < β S_K(χ) and then loses precision as fast as Φ_ℓ decays.
+A distance therefore leaves the sweep where Φ_ℓ has dropped to 1e-6 of its peak. Distances with
+β S_K(χ) < $(_SWEEP_X) use [`_hyperspherical_bessels`](@ref), which is accurate at the origin.
+"""
+function _sweep_radials!(f::F, K, q, ℓs, χs) where {F}
+    sgn, rootK = K > 0 ? 1 : -1, sqrt(abs(K))
+    β = q / rootK
+    R = typeof(β * χs[1])
+    S = [_sinK(sgn, rootK * χ) for χ in χs]
+    order = sortperm(S; by=_value, rev=true)
+    reach = [(x = _value(β * S[i]); x + 5.6cbrt(x) + 2) for i in order]    # decreasing
+    n = length(order)
+    n_up = count(i -> _value(β * S[i]) >= _SWEEP_X, order)
+    ℓ_top = min(last(ℓs), sgn == 1 ? round(Int, _value(β)) - 1 : last(ℓs))
+
+    cot = [_cotK(sgn, rootK * χs[i]) for i in order]
+    Φ, Φ₋ = zeros(R, n), zeros(R, n)
+    ℓ_near = min(ℓ_top, ceil(Int, _SWEEP_X + 5.6cbrt(_SWEEP_X) + 2))
+    near = zeros(R, ℓ_near + 1, n - n_up)
+    for m in n_up+1:n
+        near[:, m-n_up] .= first(_hyperspherical_bessels(sgn, β, ℓ_near, rootK * χs[order[m]]))
+    end
+    for m in 1:n
+        x = β * rootK * χs[order[m]]
+        Φ[m] = m > n_up ? near[1, m-n_up] : sin(x) / (β * S[order[m]])
+        Φ₋[m] = cos(x) / S[order[m]]        # makes both recurrences below hold from ℓ = 0
+    end
+    m, next, r_old = n, 1, one(β)
+    ℓs[1] == 0 && (f(next, 0, r_old, view(order, 1:n), Φ, Φ₋); next += 1)
+    for ℓ in 1:ℓ_top
+        next > length(ℓs) && break
+        while m > 0 && reach[m] < ℓ
+            m -= 1
+        end
+        m == 0 && break
+        r = _mode_root(sgn, β, ℓ)
+        a = 1 / r
+        @inbounds @simd ivdep for i in 1:min(m, n_up)
+            new = a * ((2ℓ - 1) * cot[i] * Φ[i] - r_old * Φ₋[i])
+            Φ₋[i] = Φ[i]
+            Φ[i] = new
+        end
+        if ℓ <= ℓ_near
+            for i in n_up+1:m
+                Φ₋[i] = Φ[i]
+                Φ[i] = near[ℓ+1, i-n_up]
+            end
+        end
+        ℓs[next] == ℓ && (f(next, ℓ, r, view(order, 1:m), Φ, Φ₋); next += 1)
+        r_old = r
+    end
+    nothing
 end

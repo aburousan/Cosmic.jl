@@ -34,6 +34,7 @@ makedocs(;
         "Second order & bispectrum" => "second_order.md",
         "Induced gravitational waves" => "sigw.md",
         "Spectral distortions" => "spectral_distortions.md",
+        "Automatic derivatives" => "derivatives.md",
         "API index" => "api.md",
     ],
 )

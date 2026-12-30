@@ -65,7 +65,10 @@ Hierarchies are truncated (M&B eq. 65) by
 
     Ḟ_ℓmax = k F_ℓmax₋₁ - (ℓmax + 1)/η · F_ℓmax  [ - κ̇ F_ℓmax for photons ]
 
-which absorbs outgoing power instead of reflecting it back down the hierarchy.
+which lets most of the outgoing power through. What it still reflects is removed by an extra damping
+of the multipoles above 0.3 ℓmax, rising smoothly from zero:
+
+    Ḟ_ℓ → Ḟ_ℓ - Γ ((ℓ - ℓ₀)/(ℓmax - ℓ₀))² F_ℓ ,   ℓ₀ = 0.3 ℓmax,  Γ ∝ k
 
 ## Adiabatic initial conditions
 

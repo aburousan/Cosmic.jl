@@ -24,15 +24,15 @@ function free_streaming_k(c::Cosmology; m, T_kd, a=1.0)
     a_kd, a_join = _a_of_T(c, T_kd), _a_of_T(c, T_join)
     a > a_join || throw(ArgumentError("a must lie after T = $(T_join) MeV"))
     # ∫ dt/a² = ∫ dln a /(a · aH)
-    late = quadgk(x -> (s = exp(x); 1 / (s^2 * H_Mpc(c, s))), log(a_join), log(a); rtol=1e-8)[1]
-    early = quadgk(x -> 1 / (exp(x) * _aH_radiation(c, _T_of_a(c, exp(x)))),
-        log(a_kd), log(a_join); rtol=1e-7)[1]
+    late = _integral(x -> (s = exp(x); 1 / (s^2 * H_Mpc(c, s))), log(a_join), log(a); rtol=1e-8)
+    early = _integral(x -> 1 / (exp(x) * _aH_radiation(c, _T_of_a(c, exp(x)))),
+        log(a_kd), log(a_join); rtol=1e-7)
     1 / (a_kd * sqrt(T_kd / (2m)) * (early + late))
 end
 
 "Photon temperature (MeV) at scale factor `a`, from entropy conservation."
 _T_of_a(c::Cosmology, a) =
-    exp(find_zero(x -> log(_a_of_T(c, exp(x)) / a), (log(1e-10), log(1e22)), Bisection()))
+    exp(_root(x -> log(_a_of_T(c, exp(x)) / a), (log(1e-10), log(1e22))))
 
 """
     acoustic_k(c, T_kd)

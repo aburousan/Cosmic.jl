@@ -31,7 +31,7 @@ import QuadGK
 # Everything here depends only on the background, not on k, so it is tabulated
 # once and shared across every mode.
 
-struct BackgroundCache{C,R,I1,I2,I3,I4,I5,I6,I7,D}
+struct BackgroundCache{C,R,I1,I2,I3,I4,I5,I6,I7,T,D}
     cosmo::C
     rec::R
     ℋ::I1        # x = ln a  ->  aH        [1/Mpc]
@@ -41,7 +41,7 @@ struct BackgroundCache{C,R,I1,I2,I3,I4,I5,I6,I7,D}
     P_mν::I5      # x         ->  massive-neutrino P/ρ_c0
     dP_mν_dx::I6  # x         ->  d(P_mν/ρ_c0)/dln a
     rhoP_mν::I7   # x         ->  massive-neutrino (ρ+P)/ρ_c0
-    Ω::NamedTuple{(:γ, :ν, :b, :c),NTuple{4,Float64}}   # today's densities
+    Ω::NamedTuple{(:γ, :ν, :b, :c),NTuple{4,T}}   # today's densities
     drag::D       # x -> dark-matter drag rate [1/Mpc] and sound speed squared, or nothing
 end
 
@@ -85,19 +85,11 @@ function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
     #    1/a² and the bracket becomes 5/3. Taking it from the actual T_b(a) rather
     #    than hard-coding 4/3 keeps both regimes right.
     fHe = f_He(c)
-    c_s2s = similar(as)
-    for (i, a) in enumerate(as)
-        z = redshift(a)
-        T_b = T_matter(rec, z)
-        xe = x_e(rec, z)
-        μ = (1 + 3.9715 * fHe) / (1 + fHe + xe)
-        # dlnT_b/dlna by central difference in ln a
-        δ = 1e-3
-        Tp = T_matter(rec, redshift(a * exp(δ)))
-        Tm = T_matter(rec, redshift(a * exp(-δ)))
-        dlnT_dlna = (log(Tp) - log(Tm)) / (2δ)
-        c_s2s[i] = Constants.k_B_SI * T_b /
-                   (μ * Constants.m_H_SI * Constants.c_SI^2) * (1 - dlnT_dlna / 3)
+    Tbs = [T_matter(rec, redshift(a)) for a in as]
+    dlnT_dlna = _slope(log.(Tbs), hx)
+    c_s2s = map(as, Tbs, dlnT_dlna) do a, T_b, slope
+        μ = (1 + 3.9715 * fHe) / (1 + fHe + x_e(rec, redshift(a)))
+        Constants.k_B_SI * T_b / (μ * Constants.m_H_SI * Constants.c_SI^2) * (1 - slope / 3)
     end
 
     # Massive-neutrino background pressure enters the Horndeski scalar equation
@@ -106,8 +98,7 @@ function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
     # Tabulate it once on the same uniform ln(a) grid. The derivative stencils
     # and pressure interpolants are fourth-order accurate.
     mν = Tuple(get_all_species(c, MassiveNeutrinos))
-    P_mνs = zeros(length(as))
-    rhoP_mνs = zeros(length(as))
+    P_mνs, rhoP_mνs = zero(ℋs), zero(ℋs)
     if !isempty(mν)
         for (i, a) in enumerate(as), m in mν
             P = P_over_ρc0(m, a)
@@ -120,10 +111,11 @@ function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
     drag = nothing
     if rec.dm !== nothing
         s = rec.dm.model
-        lnT = [log(T_dark_matter(rec, redshift(a))) for a in as]
-        R = [drag_rate(s, c, redshift(a), T_matter(rec, redshift(a)), exp(t)) for (a, t) in zip(as, lnT)]
-        slope = _slope(lnT, hx)
-        c2 = [_thermal(exp(t), s.m) * (1 - d / 3) for (t, d) in zip(lnT, slope)]
+        T = [T_dark_matter(rec, redshift(a)) for a in as]
+        R = [drag_rate(s, c, redshift(a), T_matter(rec, redshift(a)), t) for (a, t) in zip(as, T)]
+        # c² = (k_B/m)(T_χ - dT_χ/dln a / 3), with T_χ = ratio × T_cmb/a
+        ratio = T .* as ./ c.Tcmb
+        c2 = [_thermal(c.Tcmb / a * (4r - d) / 3, s.m) for (a, r, d) in zip(as, ratio, _slope(ratio, hx))]
         drag = (rate=_smooth_table(xs, R), c2=_smooth_table(xs, c2))
     end
 
@@ -137,7 +129,7 @@ function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
         _smooth_table(xs, P_mνs),
         _smooth_table(xs, dP_mνs_dx),
         _smooth_table(xs, rhoP_mνs),
-        (γ=float(Ω_γ(c)), ν=float(_Ω_or_zero(c, MasslessNeutrinos)), b=float(Ω_b(c)), c=float(Ω_c(c))), drag,
+        NamedTuple{(:γ, :ν, :b, :c)}(float.(promote(Ω_γ(c), _Ω_or_zero(c, MasslessNeutrinos), Ω_b(c), Ω_c(c)))), drag,
     )
 end
 
@@ -160,8 +152,9 @@ end
 """
     MassiveNuGrid
 
-Gauss nodes in comoving momentum q for the weight q³f₀(q). Fourteen of them give the same
-matter power spectrum as forty Gauss-Legendre nodes on the same interval.
+Gauss nodes in comoving momentum q for the weight q f₀(q). The perturbations of slow neutrinos do
+not vanish at q → 0, and the integrands q²εf₀Ψ are then a smooth function times this weight, but not
+times the q³f₀ of the background density, for which the error falls only like a power of the number of nodes.
 
 Massive neutrinos are the one species that cannot be reduced to a fluid. A fluid
 has a single velocity at each point. A free-streaming gas of *massive* particles
@@ -181,8 +174,7 @@ end
 function MassiveNuGrid(nq::Int; qmax=25.0, dist::NeutrinoDistribution=FermiDirac())
     q, w = lock(_NU_NODES_LOCK) do
         get!(_NU_NODES, (nq, float(qmax), dist)) do
-            # Gauss rule for the weight q³f₀, which puts the nodes where the particles are.
-            W(q) = q^3 * nu_f0(dist, q)
+            W(q) = q * nu_f0(dist, q)
             q, w = QuadGK.gauss(W, nq, 0.0, qmax; rtol=1e-10)
             (q, w ./ W.(q))
         end
@@ -276,10 +268,10 @@ end
 
 The solved hierarchy for one wavenumber `k` (1/Mpc).
 """
-struct PerturbationSolution{C,R,S,M,B,F}
+struct PerturbationSolution{C,R,K<:Real,S,M,B,F}
     cosmo::C
     rec::R
-    k::Float64
+    k::K
     sol::S
     lmax_γ::Int
     lmax_ν::Int
@@ -317,12 +309,7 @@ _fld_species(c::Cosmology) = begin
 end
 
 _dwda(s::W0WaDarkEnergy, a) = -s.wa
-# relative step: an absolute one underflows a < h to negative scale factors
-# (the solver starts at a ~ 1e-9)
-_dwda(s::GeneralDarkEnergy, a; ε=1e-4) =
-    (w(s, a * (1 + ε)) - w(s, a * (1 - ε))) / (2ε * a)
-_dwda(s::QuintessenceDE, a; ε=1e-4) =
-    (w(s, a * (1 + ε)) - w(s, a * (1 - ε))) / (2ε * a)
+_dwda(s::AbstractDarkEnergy, a) = ForwardDiff.derivative(x -> w(s, x), a)
 
 # Does w(a) cross −1 anywhere the perturbations are evolved? (A canonical
 # scalar field cannot — 1+w = φ̇²/ρ ≥ 0 — so quintessence always says no.)
@@ -638,12 +625,12 @@ function _metric_evaluator(p::PerturbationSolution)
 end
 
 """
-Free-streaming coefficients for one mode: `s[ℓ+1]` = √(q²-Kℓ²)/k and the two
+Free-streaming coefficients for one mode of helicity m: `s[ℓ+1]` = √(q²-Kℓ²)/k and the two
 recursion weights `dn[ℓ+1]` = ℓ s_ℓ/(2ℓ+1), `up[ℓ+1]` = (ℓ+1) s_{ℓ+1}/(2ℓ+1). They depend
 on k and ℓ only, so they are computed once and not on every call.
 """
-function _tower_coefficients(K, k, lmax)
-    s = [_curvature_streaming(K, k, ℓ) for ℓ in 0:(lmax+1)]
+function _tower_coefficients(K, k, lmax, m=0)
+    s = _constant([_curvature_streaming(K, k, ℓ, m) for ℓ in 0:(lmax+1)])
     (; s, dn=[ℓ * s[ℓ+1] / (2ℓ + 1) for ℓ in 0:lmax],
         up=[(ℓ + 1) * s[ℓ+2] / (2ℓ + 1) for ℓ in 0:lmax])
 end
@@ -663,6 +650,23 @@ end
     @inbounds @simd ivdep for ℓ in ℓs
         du[i0+ℓ] = rate * (tw.dn[ℓ+1] * u[i0+ℓ-1] - tw.up[ℓ+1] * u[i0+ℓ+1]) -
                    damp * u[i0+ℓ]
+    end
+end
+
+const _LAYER_START = 0.3
+
+"""
+Absorbing layer on the upper part of a free-streaming tower. A finite hierarchy reflects
+part of what streams into its top, and the reflection comes back down to the monopole after
+kη ≈ 2ℓmax: with ℓmax = 50 it put 6e-4 into P(k) at k = 5/Mpc. In flat and open space nothing
+that streams to high ℓ returns, and in closed space only after light has crossed half the
+universe, so the layer removes it. The moments the metric needs change by less than 1e-6
+against a hierarchy with ℓmax = 450.
+"""
+@inline function _absorb!(du, u, i0, lmax, rate)
+    l0 = floor(Int, _LAYER_START * lmax)
+    @inbounds @simd ivdep for ℓ in l0+1:lmax
+        du[i0+ℓ] -= rate * ((ℓ - l0) / (lmax - l0))^2 * u[i0+ℓ]
     end
 end
 
@@ -713,6 +717,7 @@ function _rhs!(du, u, p, x)
     let ℓ = L.lmax_γ
         du[iγ+ℓ] = inv * (k * (s(ℓ) * u[iγ+ℓ-1] - (ℓ + 1) * cotend * u[iγ+ℓ]) -
                            κ̇ * u[iγ+ℓ])
+        _absorb!(du, u, iγ, ℓ, inv * k)
     end
 
     # ---- Photons: polarization ---------------------------------------------
@@ -722,6 +727,7 @@ function _rhs!(du, u, p, x)
     let ℓ = L.lmax_γ
         du[iG+ℓ] = inv * (k * (s(ℓ) * u[iG+ℓ-1] - (ℓ + 1) * cotend * u[iG+ℓ]) -
                            κ̇ * u[iG+ℓ])
+        _absorb!(du, u, iG, ℓ, inv * k)
     end
 
     # ---- Massless neutrinos: the same hierarchy, but free-streaming (κ̇ = 0) --
@@ -731,6 +737,7 @@ function _rhs!(du, u, p, x)
     _tower!(du, u, iν, 3:(L.lmax_ν-1), tw, inv * k, 0.0)
     let ℓ = L.lmax_ν
         du[iν+ℓ] = inv * k * (s(ℓ) * u[iν+ℓ-1] - (ℓ + 1) * cotend * u[iν+ℓ])
+        _absorb!(du, u, iν, ℓ, inv * k)
     end
 
     # ---- Massive neutrinos: one hierarchy per momentum bin -------------------
@@ -758,6 +765,7 @@ function _rhs!(du, u, p, x)
                 let ℓ = L.lmax_m
                     du[i0+ℓ] = inv * (qkε * s(ℓ) * u[i0+ℓ-1] -
                                       (ℓ + 1) * k * cotend * u[i0+ℓ])
+                    _absorb!(du, u, i0, ℓ, inv * qkε)
                 end
             end
         end
@@ -788,6 +796,7 @@ function _rhs!(du, u, p, x)
         let ℓ = L.lmax_dr
             du[idr+ℓ] = inv * (k * (s(ℓ) * u[idr+ℓ-1] -
                                     (1 + ℓ) * cotend * u[idr+ℓ]))
+            _absorb!(du, u, idr, ℓ, inv * k)
         end
     end
 
@@ -890,8 +899,7 @@ function _rhs!(du, u, p, x)
                 # background p̃̇_dr: P_dr = ρ_dr/3 is NOT ∝ a⁻⁴ — the decay source
                 # aΓρ_dcdm feeds ρ_dr, so use the true background derivative.
                 Pdr = ρdr / 3
-                hx = 1e-5
-                dPdr_dx = (exp(dcdm.lnρr(x + hx)) - exp(dcdm.lnρr(x - hx))) / (2hx) / 3
+                dPdr_dx = (-4ρdr + a * dcdm.Γ / ℋ_ * ρdc) / 3
                 ptd += 3 * H0^2 * H * (dPdr_dx - αM * Pdr) / M2
             end
             Pπ = -4.5 * H0^2 * a^2 * Σσv / (k^2 * M2)
@@ -1002,19 +1010,20 @@ function _column_groups(J::SparseMatrixCSC)
     groups
 end
 
-const _JACOBIAN_PLANS = Dict{Layout,Tuple{SparseMatrixCSC{Float64,Int},Vector{Vector{Int}}}}()
+const _JACOBIAN_PLANS = Dict{Any,Tuple{SparseMatrixCSC{Float64,Int},Vector{Vector{Int}}}}()
 const _JACOBIAN_LOCK = ReentrantLock()
 
-"In-place exact Jacobian for the hierarchy laid out as `L`."
-function _hierarchy_jacobian(L::Layout)
+"In-place exact Jacobian of the linear system `rhs!` for the hierarchy laid out as `L`."
+function _hierarchy_jacobian(L, rhs!::F=_rhs!) where {F}
     J0, groups = lock(_JACOBIAN_LOCK) do
         get!(_JACOBIAN_PLANS, L) do
             J = _hierarchy_pattern(L)
             (J, _column_groups(J))
         end
     end
-    v, dv = zeros(L.n), zeros(L.n)
+    v = zeros(L.n)
     function jac!(J, _, p, x)
+        dv = zeros(eltype(J), L.n)
         rv = rowvals(J0)
         fill!(J, 0.0)
         for g in groups
@@ -1022,7 +1031,7 @@ function _hierarchy_jacobian(L::Layout)
             for j in g
                 v[j] = 1.0
             end
-            _rhs!(dv, v, p, x)
+            rhs!(dv, v, p, x)
             for j in g, i in nzrange(J0, j)
                 J[rv[i], j] = dv[rv[i]]
             end
@@ -1189,7 +1198,8 @@ function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
          sum(m.Ω_rel for m in mν; init=0.0)
     f_ν = Ων / (Ωγ + Ων)
 
-    u = zeros(L.n)
+    # every parameter the right-hand side depends on decides the number type
+    u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * k * f_ν), L.n)
     K = spatial_curvature_K(c)
     if ic !== :adiabatic
         _isocurvature_ic!(u, c, bg, k, L, x0, mν, ic)
@@ -1304,15 +1314,14 @@ end
 # --- Driver -----------------------------------------------------------------
 
 """
-    solve_perturbations(c, bg, k; lmax_γ = 12, lmax_ν = 12)
+    solve_perturbations(c, bg, k; lmax_γ = 25, lmax_ν = 50)
 
 Integrate the Boltzmann hierarchy for one mode `k` (1/Mpc).
 
-Defaults for the hierarchy truncations are set by convergence against CAMB, not by
-tradition: ℓ_max_γ = 12 (a common textbook choice) leaves a 2% error in P(k) at
-k = 1/Mpc, because power reflected off the top of the truncated hierarchy leaks back
-into the low multipoles that source the metric. ℓ_max_γ = 25, ℓ_max_ν = 32 brings
-P(k) to 0.04% of CAMB across 0.1 < k < 2.
+A truncated hierarchy reflects power off its top, back into the low multipoles that source
+the metric: with ℓ_max_γ = 12, a common textbook choice, that is a 2% error in P(k) at
+k = 1/Mpc. Here the upper part of each hierarchy absorbs what reaches it, and the solution
+does not depend on ℓ_max to 1e-6. P(k) agrees with CAMB to 0.003% for 0.001 < k < 5.
 
 The start time is chosen per mode so that the mode is comfortably outside the
 horizon (kη ≈ 1e-2) and deep in radiation domination -- both are what make the
@@ -1345,7 +1354,7 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     de_scheme::Symbol=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing,
     stiff_ratio=10.0, a_start=1e-8, saveat=nothing)
 
-    K = spatial_curvature_K(c)
+    K = _checked_curvature(c)
     if mg !== nothing
         K == 0 || throw(ArgumentError(
             "Horndeski perturbations are implemented for flat space only"))
@@ -1446,12 +1455,26 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     # The full dense history of one mode is ~100 MB. With a mode per thread, writing it
     # out costs more than the arithmetic, so callers that know where they will look say so.
     keep = saveat === nothing ? (;) : (; saveat, dense=false, save_everystep=false)
-    sol = cb === nothing ? solve(prob, alg; reltol, abstol, maxiters=10^7, keep...) :
-          solve(prob, alg; reltol, abstol, maxiters=10^7, callback=cb,
+    internalnorm = _mode_norm(bg, k, K, mg === nothing ? stiff_ratio : 0.0)
+    sol = cb === nothing ? solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm, keep...) :
+          solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm, callback=cb,
         tstops=[mg.x_on], keep...)
     _finished(sol, "perturbations at k = $k")
 
     PerturbationSolution(c, bg.rec, k, sol, lmax_γ, lmax_ν, lmax_m, nq, nmν, mg, bg, fld)
+end
+
+"""
+Error norm for the hierarchy at wavenumber `k`, see [`_step_norm`](@ref). The implicit method is
+in use while κ̇ > `stiff_ratio` max(k, ℋ).
+"""
+function _mode_norm(bg, k, K, stiff_ratio)
+    grid = range(-14.0, 0.0; length=600)
+    i = findlast(x -> bg.κ̇(x) > stiff_ratio * max(k, bg.ℋ(x)), grid)
+    until = i === nothing ? -Inf : grid[i] + 0.1
+    xs = (-14.0, -7.0, -5.0, -1.0, 0.0)
+    drag = bg.drag === nothing ? () : map(x -> 1 + bg.drag.rate(x) / bg.ℋ(x), xs)
+    _step_norm(k, 1 + K / k^2, bg.ℋ.(xs)..., bg.κ̇.(xs)..., bg.Ω.b, bg.Ω.c, bg.Ω.γ, drag...; until)
 end
 
 "Convenience: build the background cache and solve in one call."

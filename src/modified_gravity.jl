@@ -31,7 +31,6 @@ default of fixing the expansion history and modifying only the perturbations.
 """
 
 using OrdinaryDiffEq: ODEProblem, solve, Vern9
-using Interpolations: linear_interpolation, Line
 
 export HorndeskiEFT, HorndeskiFunctions, stable_basis_solve
 
@@ -39,7 +38,8 @@ export HorndeskiEFT, HorndeskiFunctions, stable_basis_solve
     HorndeskiEFT(; D_kin, M_star2, c_s2, α_B0 = 0.0)
 
 Stable-basis specification of a linear Horndeski model (α_T = 0). `D_kin`,
-`M_star2` and `c_s2` are callables of x = ln a returning the de-mixed kinetic
+`M_star2` and `c_s2` are callables of x = ln a, for any real number type since they
+are differentiated with ForwardDiff, returning the de-mixed kinetic
 term D = α_K + 3α_B²/2, the effective Planck mass squared, and the scalar
 sound speed squared; all three must be positive at every x (this IS the
 no-ghost + no-gradient stability requirement, imposed by construction).
@@ -85,27 +85,23 @@ struct HorndeskiFunctions{I1,I2,I3,I4,I5,I6,FM,S}
     x_on::Float64
 end
 
-# d ln f/dx by 5-point central stencil. The background and the user's basis
-# functions are smooth; h = 1e-3 puts the O(h⁴) truncation error near 1e-13
-# without complex-step or AD requirements on the callables.
-function _dln_dx(f, x; h=1e-3)
-    (-log(f(x + 2h)) + 8log(f(x + h)) - 8log(f(x - h)) + log(f(x - 2h))) / (12h)
-end
-
-# (ρ_m + p_m)/H² in units 3H² = ρ_tot, matter = every species except dark
-# energy: 3 Σ_m (1 + w_s) Ω_s(a). Curvature is geometry, not a fluid — the
-# Newtonian-gauge system here is derived for flat space, so its presence is
-# rejected in stable_basis_solve rather than summed.
-function _matter_enthalpy_over_H2(c::Cosmology, a)
+# (ρ + p)/H² in units 3H² = ρ_tot, of the matter (every species except dark energy) and of
+# everything: 3 Σ (1 + w_s) Ω_s(a). Since the total energy is conserved, the second one is
+# -2 d ln H/dx. The perturbation equations use the same sums, and terms that nearly cancel
+# there need them to agree. Curvature is geometry, not a fluid — the Newtonian-gauge system here
+# is derived for flat space, so its presence is rejected in stable_basis_solve rather than summed.
+function _enthalpy_over_H2(c::Cosmology, a)
     E2 = zero(a)
-    hm = zero(a)
+    matter = zero(a)
+    total = zero(a)
     for s in c.species
         ρ = ρ_over_ρc0(s, a)
+        h = (1 + w(s, a)) * ρ
         E2 += ρ
-        s isa AbstractDarkEnergy && continue
-        hm += (1 + w(s, a)) * ρ
+        total += h
+        s isa AbstractDarkEnergy || (matter += h)
     end
-    3hm / E2
+    3matter / E2, 3total / E2
 end
 
 """
@@ -127,10 +123,15 @@ function stable_basis_solve(c::Cosmology, spec::HorndeskiEFT;
     any(s -> s isa Curvature, c.species) &&
         throw(ArgumentError("stable-basis Horndeski requires a flat cosmology"))
 
-    dlnE_dx(x) = (-log(E(c, exp(x + 2e-3))) + 8log(E(c, exp(x + 1e-3))) -
-                  8log(E(c, exp(x - 1e-3))) + log(E(c, exp(x - 2e-3)))) / 12e-3
-
-    αM(x) = _dln_dx(spec.M_star2, x)
+    αM(x) = ForwardDiff.derivative(y -> log(spec.M_star2(y)), x)
+    try
+        αM(0.0) + ForwardDiff.derivative(spec.D_kin, 0.0)
+    catch err
+        err isa MethodError || rethrow()
+        throw(ArgumentError("M_star2 and D_kin are differentiated automatically and have to accept any " *
+            "real number. An integral up to x can be written over a fixed interval, " *
+            "∫₀¹ (x - x₀) f(x₀ + (x - x₀)t) dt. The call failed with: " * first(sprint(showerror, err), 300)))
+    end
 
     function rhs(u, p, x)
         α_B = u
@@ -140,30 +141,26 @@ function stable_basis_solve(c::Cosmology, spec::HorndeskiEFT;
         M2 = spec.M_star2(x)
         (cs2 > 0 && D > 0 && M2 > 0) || error(
             "stability input violated at x=$x: c_s²=$cs2, D_kin=$D, M*²=$M2")
-        cs2 * D + (2 - α_B) * (dlnE_dx(x) - α_B / 2 - αM(x)) +
-        _matter_enthalpy_over_H2(c, a) / M2
+        matter, total = _enthalpy_over_H2(c, a)
+        cs2 * D - (2 - α_B) * (total / 2 + α_B / 2 + αM(x)) + matter / M2
     end
     sol = solve(ODEProblem(rhs, spec.α_B0, (0.0, x_min)), Vern9();
         reltol=1e-12, abstol=1e-14)
 
-    xs = collect(range(x_min, 0.0; length=nx))
+    xs = range(x_min, 0.0; length=nx)
     αBv = [sol(x) for x in xs]
     αMv = [αM(x) for x in xs]
     αKv = [spec.D_kin(x) - 1.5 * sol(x)^2 for x in xs]
-    # α_B' exactly from the ODE; D_kin' and α_M' by stencil of the (smooth)
-    # user callables, α_K' = D_kin' − 3 α_B α_B' by the defining relation
+    # α_B' from the ODE, α_K' = D_kin' − 3 α_B α_B' by the defining relation
     αBxv = [rhs(sol(x), nothing, x) for x in xs]
-    Dx(x) = (-spec.D_kin(x + 2e-3) + 8 * spec.D_kin(x + 1e-3) -
-             8 * spec.D_kin(x - 1e-3) + spec.D_kin(x - 2e-3)) / 12e-3
-    αKxv = [Dx(x) - 3 * sol(x) * rhs(sol(x), nothing, x) for x in xs]
-    αMxv = [(-αM(x + 2e-3) + 8αM(x + 1e-3) - 8αM(x - 1e-3) + αM(x - 2e-3)) /
-            12e-3 for x in xs]
-    itp(v) = linear_interpolation(xs, v, extrapolation_bc=Line())
+    αKxv = [ForwardDiff.derivative(spec.D_kin, x) - 3 * sol(x) * rhs(sol(x), nothing, x) for x in xs]
+    αMxv = [ForwardDiff.derivative(αM, x) for x in xs]
+    itp(v) = _smooth_table(xs, v)
     # Activation floor is RELATIVE to the spec's own peak kinetic term: the
     # scalar stays frozen (GR equations) until D_kin exceeds 1e-4 of its
     # maximum. An absolute floor (1e-8) let the scalar switch on while D_kin
     # was still ~3e-8, and the 1/D_kin in the second-order EOM then amplified
-    # any α-function noise into a blow-up (2026-07-18 testset). The frozen
+    # any α-function noise into a blow-up. The frozen
     # window carries no scalar dynamics, so raising the floor shifts nothing
     # physical — validated: the hi_class propto_omega φ ratio is unchanged.
     Dv = [spec.D_kin(x) for x in xs]
@@ -172,6 +169,6 @@ function stable_basis_solve(c::Cosmology, spec::HorndeskiEFT;
     i_on === nothing && error(
         "stable-basis spec never reaches a dynamically meaningful regime " *
         "(needs D_kin > $(Dfloor) with α_B² ≤ D_kin somewhere)")
-    HorndeskiFunctions(xs, itp(αBv), itp(αKv), itp(αMv),
+    HorndeskiFunctions(collect(xs), itp(αBv), itp(αKv), itp(αMv),
         itp(αBxv), itp(αKxv), itp(αMxv), spec.M_star2, spec, xs[i_on])
 end

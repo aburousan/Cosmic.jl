@@ -148,7 +148,7 @@ function silk_heating_rate(c::Cosmology, rec::RecombinationSolution, z;
     lo = kmin / kD
     hi = min(kmax / kD, 10.0)
     hi <= lo && return 0.0
-    quadgk(integrand, lo, hi; rtol=1e-8)[1]
+    _integral(integrand, lo, hi; rtol=1e-8)
 end
 
 """
@@ -169,7 +169,7 @@ function damping_scale(c::Cosmology, rec::RecombinationSolution, a; rtol=1e-6)
         (16 / 15 + R^2 / (1 + R)) / (6 * (1 + R)) /
         (a′^3 * H_Mpc(c, a′) * ne * Constants.σ_T_Mpc2)
     end
-    inv_kD2 = quadgk(integrand, 1e-8, a; rtol)[1]
+    inv_kD2 = _integral(integrand, 1e-8, a; rtol)
     1 / sqrt(inv_kD2)
 end
 
@@ -201,7 +201,8 @@ function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z)
     inj = rec.injection
     _has_injection(inj) || return 0.0
     # the barrier keeps the compiler from unrolling nested adaptive integrals, which takes minutes
-    t = inj.Γ_dec > 0 ? Base.inferencebarrier(age)(c, z)::Float64 * Constants.Gyr_SI : 0.0
+    T = typeof(H_SI(c, z))
+    t = inj.Γ_dec > 0 ? convert(T, Base.inferencebarrier(age)(c, z))::T * Constants.Gyr_SI : zero(T)
     χ = (1 + 2 * min(x_e(rec, z), 1.0)) / 3
     ργ = Constants.a_rad_SI * (c.Tcmb * (1 + z))^4
     χ * injection_rate(inj, c, z, t) / (ργ * H_SI(c, z) * (1 + z))
@@ -246,7 +247,8 @@ function distortion_amplitudes(c::Cosmology, rec::RecombinationSolution;
     x, w = gauss(order)
     lz = [(l[i] + l[i+1] + (l[i+1] - l[i]) * t) / 2 for i in 1:length(l)-1 for t in x]
     wz = [(l[i+1] - l[i]) / 2 * t for i in 1:length(l)-1 for t in w]
-    q = similar(lz)
+    q = zeros(typeof(first(wz) * heating_rate(c, rec, exp(lz[1]) - 1; silk, cooling, nuclear, injection,
+        nuclear_history=nh)), length(lz))
     Threads.@threads for i in eachindex(lz)
         z = exp(lz[i]) - 1
         q[i] = wz[i] * (z + 1) * heating_rate(c, rec, z; silk, cooling, nuclear, injection,

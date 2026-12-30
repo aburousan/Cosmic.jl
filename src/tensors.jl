@@ -47,10 +47,36 @@ end
 @inline _itν(L::TensorLayout, s, iq, ℓ) =
     L.iM + ((s - 1) * L.nq + (iq - 1)) * (L.lmax_m + 1) + ℓ
 
-struct TensorPerturbationSolution{C,R,S}
+function _towers(L::TensorLayout)
+    towers = [(L.iF, L.lmax_γ), (L.iG, L.lmax_γ), (L.iN, L.lmax_ν)]
+    for s in 1:L.nmν, iq in 1:L.nq
+        push!(towers, (_itν(L, s, iq, 0), L.lmax_m))
+    end
+    towers
+end
+
+# Scattering reads ℓ = 0, 2, 4 of the photons and the wave equation the same moments of
+# everything that streams; the wave drives the monopoles.
+_hierarchy_pattern(L::TensorLayout) = begin
+    rows, cols = [L.ih, L.ihdot], [L.ihdot, L.ih]
+    couple(i, j) = (push!(rows, i); push!(cols, j))
+    for (i0, lmax) in _towers(L)
+        for ℓ in 0:lmax, m in max(ℓ - 1, 0):min(ℓ + 1, lmax)
+            couple(i0 + ℓ, i0 + m)
+        end
+        couple(i0, L.ihdot)
+        foreach(ℓ -> couple(L.ihdot, i0 + ℓ), (0, 2, 4))
+    end
+    for i in (L.iF, L.iG), i0 in (L.iF, L.iG), ℓ in (0, 2, 4)
+        couple(i, i0 + ℓ)
+    end
+    sparse(vcat(rows, 1:L.n), vcat(cols, 1:L.n), 1.0, L.n, L.n)
+end
+
+struct TensorPerturbationSolution{C,R,K<:Real,S}
     cosmo::C
     rec::R
-    k::Float64
+    k::K
     sol::S
     x_start::Float64
     lmax_γ::Int
@@ -96,74 +122,42 @@ function _tensor_massive_source(u, L, G, mν, a, H0)
 end
 
 function _tensor_rhs!(du, u, p, x)
-    bg, k, K, L, G, mν = p
-    mgf = length(p) >= 7 ? p[7] : nothing
+    bg, k, K, L, G, mν, mgf, tw = p
     c = bg.cosmo
     a = exp(x)
-    Hconf = getproperty(bg, Symbol("\u210b"))(x)
-    η = bg.η(x)
+    Hconf = bg.ℋ(x)
     κ = bg.κ̇(x)
     H0 = Constants.H0_in_invMpc(c.h)
     hdot = u[L.ihdot]
     P = _tensor_P(u, L)
-    s(ell) = _curvature_streaming(K, k, ell, 2)
-    cotend = _curvature_cot_closure(K, k, η)
+    cotend = _curvature_cot_closure(K, k, bg.η(x))
 
-    # Photon temperature hierarchy F_l^(2), including the exact Thomson source.
-    @inbounds begin
-        du[L.iF] = -k * u[L.iF+1] + sqrt(6) * hdot -
-                    κ * (u[L.iF] + sqrt(6) * P)
-        for ℓ in 1:(L.lmax_γ-1)
-            du[L.iF+ℓ] = k / (2ℓ + 1) *
-                (ℓ * s(ℓ) * u[L.iF+ℓ-1] -
-                 (ℓ + 1) * s(ℓ + 1) * u[L.iF+ℓ+1]) - κ * u[L.iF+ℓ]
-        end
-        ℓ = L.lmax_γ
-        du[L.iF+ℓ] = k * (s(ℓ) * u[L.iF+ℓ-1] - (ℓ + 1) * cotend * u[L.iF+ℓ]) -
-                         κ * u[L.iF+ℓ]
-
-        # Linear polarization hierarchy G_l^(2).
-        du[L.iG] = -k * u[L.iG+1] - κ * (u[L.iG] - sqrt(6) * P)
-        for ℓ in 1:(L.lmax_γ-1)
-            du[L.iG+ℓ] = k / (2ℓ + 1) *
-                (ℓ * s(ℓ) * u[L.iG+ℓ-1] -
-                 (ℓ + 1) * s(ℓ + 1) * u[L.iG+ℓ+1]) - κ * u[L.iG+ℓ]
-        end
-        ℓ = L.lmax_γ
-        du[L.iG+ℓ] = k * (s(ℓ) * u[L.iG+ℓ-1] - (ℓ + 1) * cotend * u[L.iG+ℓ]) -
-                         κ * u[L.iG+ℓ]
-
-        # Massless, collisionless neutrinos.
-        du[L.iN] = -k * u[L.iN+1] + sqrt(6) * hdot
-        for ℓ in 1:(L.lmax_ν-1)
-            du[L.iN+ℓ] = k / (2ℓ + 1) *
-                (ℓ * s(ℓ) * u[L.iN+ℓ-1] -
-                 (ℓ + 1) * s(ℓ + 1) * u[L.iN+ℓ+1])
-        end
-        ℓ = L.lmax_ν
-        du[L.iN+ℓ] = k * (s(ℓ) * u[L.iN+ℓ-1] - (ℓ + 1) * cotend * u[L.iN+ℓ])
+    # Interior and closure of one free-streaming hierarchy: photon temperature F_l^(2),
+    # photon polarization G_l^(2) and neutrinos.
+    hierarchy!(i0, lmax, rate, damp) = begin
+        _tower!(du, u, i0, 1:lmax-1, tw, rate, damp)
+        du[i0+lmax] = rate * tw.s[lmax+1] * u[i0+lmax-1] -
+                      ((lmax + 1) * k * cotend + damp) * u[i0+lmax]
+        _absorb!(du, u, i0, lmax, rate)
     end
+    hierarchy!(L.iF, L.lmax_γ, k, κ)
+    hierarchy!(L.iG, L.lmax_γ, k, κ)
+    hierarchy!(L.iN, L.lmax_ν, k, zero(k))
+    du[L.iF] = -k * u[L.iF+1] + sqrt(6) * hdot - κ * (u[L.iF] + sqrt(6) * P)
+    du[L.iG] = -k * u[L.iG+1] - κ * (u[L.iG] - sqrt(6) * P)
+    du[L.iN] = -k * u[L.iN+1] + sqrt(6) * hdot
 
-    # Exact momentum-dependent massive-neutrino tensor hierarchy.
+    # Massive neutrinos, momentum by momentum.
     for (jν, m) in enumerate(mν), iq in 1:L.nq
         Gs = _nu_grid(G, jν)
         q = Gs.q[iq]
-        ε = sqrt(q^2 + (m.y1 * a)^2)
-        qkε = k * q / ε
+        qkε = k * q / sqrt(q^2 + (m.y1 * a)^2)
         i0 = _itν(L, jν, iq, 0)
-        dlnf = Gs.dlnf0[iq]
-        du[i0] = -qkε * u[i0+1] - sqrt(6) * hdot * dlnf / 4
-        @inbounds for ℓ in 1:(L.lmax_m-1)
-            du[i0+ℓ] = qkε / (2ℓ + 1) *
-                (ℓ * s(ℓ) * u[i0+ℓ-1] -
-                 (ℓ + 1) * s(ℓ + 1) * u[i0+ℓ+1])
-        end
-        ℓ = L.lmax_m
-        du[i0+ℓ] = qkε * s(ℓ) * u[i0+ℓ-1] - (ℓ + 1) * k * cotend * u[i0+ℓ]
+        hierarchy!(i0, L.lmax_m, qkε, zero(k))
+        du[i0] = -qkε * u[i0+1] - sqrt(6) * hdot * Gs.dlnf0[iq] / 4
     end
 
-    ργ = Ω_γ(c) / a^4
-    ρν = _Ω_or_zero(c, MasslessNeutrinos) / a^4
+    ργ, ρν = bg.Ω.γ / a^4, bg.Ω.ν / a^4
     gw_source = -4sqrt(6) * H0^2 * a^2 *
         (ργ * _tensor_stress_combo(u, L.iF) + ρν * _tensor_stress_combo(u, L.iN))
     L.nmν > 0 && (gw_source += _tensor_massive_source(u, L, G, mν, a, H0))
@@ -199,7 +193,7 @@ function _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
         K < 0 && (h0 *= sqrt(tanh(pi * sqrt(q2 / -K) / 2)))
     end
     h2 = -h0 * (k^2 + 2K) * η^2 / (6 + (8 / 5) * Ωfs / Ωr)
-    u = zeros(L.n)
+    u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * h2), L.n)
     u[L.ih] = h0 + h2
     u[L.ihdot] = 2h2 / η
     u[L.iN] = sqrt(6) * h2
@@ -231,7 +225,7 @@ and curvature-normalised regular initial mode.  No flat radial projection is
 performed by this function.
 """
 function solve_tensor_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
-    lmax_γ=12, lmax_ν=16, lmax_m=12, nq=20,
+    lmax_γ=35, lmax_ν=20, lmax_m=12, nq=20,
     a_end=1.0, reltol=1e-8, abstol=1e-11, mg::Union{Nothing,HorndeskiFunctions}=nothing,
     saveat=nothing, stiff_ratio=30.0)
 
@@ -242,14 +236,15 @@ function solve_tensor_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     k = float(k)
 
     x0 = min(_tensor_start(bg, k), log(a_end))
+    tw = _tower_coefficients(K, k, max(lmax_γ, lmax_ν, lmax_m), 2)
     u0 = _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
-    prob = ODEProblem(_tensor_rhs!, u0, (x0, log(a_end)), (bg, k, K, L, G, mν, mg))
+    prob = ODEProblem(ODEFunction(_tensor_rhs!; jac=_hierarchy_jacobian(L, _tensor_rhs!)), u0, (x0, log(a_end)), (bg, k, K, L, G, mν, mg, tw))
     # Same split as for the scalars: implicit while Thomson scattering is fast, explicit
     # once the system only oscillates.
     stiff(integ) = bg.κ̇(integ.t) > stiff_ratio * max(k, bg.ℋ(integ.t))
-    alg = CompositeAlgorithm((KenCarp4(), DP8()), integ -> stiff(integ) ? 1 : 2)
+    alg = CompositeAlgorithm((KenCarp4(linsolve=ChainSolver(L, 4)), DP8()), integ -> stiff(integ) ? 1 : 2)
     keep = saveat === nothing ? (;) : (; saveat, dense=false, save_everystep=false)
-    sol = solve(prob, alg; reltol, abstol, maxiters=10^7, keep...)
+    sol = solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm=_mode_norm(bg, k, K, stiff_ratio), keep...)
     _finished(sol, "tensor perturbations at k = $k")
     TensorPerturbationSolution(c, bg.rec, k, sol, x0,
         lmax_γ, lmax_ν, lmax_m, nq, length(mν))
@@ -261,20 +256,18 @@ solve_tensor_perturbations(c::Cosmology, rec::RecombinationSolution, k::Real; kw
 tensor_h(p::TensorPerturbationSolution, a) = p.sol(log(a))[_tensor_layout(p).ih]
 tensor_hdot(p::TensorPerturbationSolution, a) = p.sol(log(a))[_tensor_layout(p).ihdot]
 
-struct TensorSourceFunction
-    k::Float64
-    η::Vector{Float64}
-    S_T::Vector{Float64}
-    S_P::Vector{Float64}
+struct TensorSourceFunction{K<:Real,T<:Real}
+    k::K
+    η::Vector{T}
+    S_T::Vector{T}
+    S_P::Vector{T}
 end
 
 function tensor_source_function(bg::BackgroundCache, p::TensorPerturbationSolution; nη=3000,
-    xs=nothing)
+    xs=range(p.x_start, 0.0; length=nη))
     L = _tensor_layout(p)
-    xs === nothing && (xs = range(p.x_start, 0.0; length=nη))
-    ηs = [bg.η(x) for x in xs]
-    ST = zeros(nη)
-    SP = zeros(nη)
+    ηs = [bg.η(x) * one(bg.κ̇(x)) for x in xs]
+    ST, SP = zero(ηs), zero(ηs)
     for (i, x) in enumerate(xs)
         u = p.sol(x)
         z = redshift(exp(x))
@@ -298,81 +291,91 @@ end
 
 function TensorBesselTable(ℓs::Vector{Int}, xmax; dx=0.08)
     nx = ceil(Int, xmax / dx) + 2
-    jt = zeros(length(ℓs), nx)
-    jpt = similar(jt)
-    jppt = similar(jt)
-    Threads.@threads for i in eachindex(ℓs)
-        ℓ = ℓs[i]
-        for n in 2:nx
-            x = (n - 1) * dx
-            j = sphericalbesselj(ℓ, x)
-            jp = ℓ * j / x - sphericalbesselj(ℓ + 1, x)
-            jt[i, n] = j
+    jt, jpt, jppt = ntuple(_ -> zeros(length(ℓs), nx), 3)
+    jppt[:, 1] .= (ℓs .== 2) .* 2 / 15          # the origin, where everything else vanishes
+    _each_bessel(maximum(ℓs) + 1, nx, dx) do n, x, j
+        for (i, ℓ) in enumerate(ℓs)
+            jp = ℓ * j[ℓ+1] / x - j[ℓ+2]
+            jt[i, n] = j[ℓ+1]
             jpt[i, n] = jp
-            jppt[i, n] = -2jp / x - (1 - ℓ * (ℓ + 1) / x^2) * j
+            jppt[i, n] = -2jp / x - (1 - ℓ * (ℓ + 1) / x^2) * j[ℓ+1]
         end
     end
     TensorBesselTable(ℓs, dx, jt, jpt, jppt)
 end
 
-# j and j′ from cubic Hermite interpolation of the table, j″ from Bessel's equation.
-@inline function _tensor_bessel(B::TensorBesselTable, iℓ, x)
-    x <= 0 && return (0.0, 0.0, 0.0)
-    t = x / B.dx
-    n = floor(Int, t) + 1
-    n >= size(B.j, 2) && return (0.0, 0.0, 0.0)
-    w0, w1, d0, d1 = _hermite(t - (n - 1))
-    ℓ = B.ℓs[iℓ]
-    @inbounds begin
-        j = w0 * B.j[iℓ, n] + w1 * B.j[iℓ, n+1] + B.dx * (d0 * B.jp[iℓ, n] + d1 * B.jp[iℓ, n+1])
-        jp = w0 * B.jp[iℓ, n] + w1 * B.jp[iℓ, n+1] + B.dx * (d0 * B.jpp[iℓ, n] + d1 * B.jpp[iℓ, n+1])
-    end
-    (j, jp, -2jp / x - (1 - ℓ * (ℓ + 1) / x^2) * j)
-end
+"""
+    _project_tensor(S, B, η0; far=true)
 
-@inline function _tensor_radials(B, iℓ, ℓ, x)
-    if x == 0
-        # j_2(x)=x²/15+O(x⁴).  The tensor temperature and E operators
-        # therefore both tend to 1/5; all ℓ>2 functions vanish at the origin.
-        return ℓ == 2 ? (0.2, 0.2, 0.0) : (0.0, 0.0, 0.0)
-    end
-    if x < 4B.dx
-        # Interpolation cannot preserve j_l∝x^l through the first cell;
-        # evaluate the exact special function and analytic recurrences there.
-        j = sphericalbesselj(ℓ, x)
-        jp = ℓ * j / x - sphericalbesselj(ℓ + 1, x)
-        jpp = -2jp / x - (1 - ℓ * (ℓ + 1) / x^2) * j
-    else
-        j, jp, jpp = _tensor_bessel(B, iℓ, x)
-    end
-    T = sqrt(3 / 8 * (ℓ + 2) * (ℓ + 1) * ℓ * (ℓ - 1)) * j / x^2
-    E = (jpp + 4jp / x - (1 - 2 / x^2) * j) / 4
-    Bm = (jp + 2j / x) / 2
-    (T, E, Bm)
-end
+T, E and B transfer functions of one flat mode at the multipoles of `B`. With j″ from Bessel's
+equation the radial functions of Hu & White (1997) are
 
-function _project_tensor(S, iℓ, ℓ, B, η0)
-    tT = tE = tB = 0.0
-    for i in 1:(length(S.η)-1)
-        dη = S.η[i+1] - S.η[i]
-        aT = aE = aB = 0.0
-        for j in (i, i + 1)
-            x = S.k * (η0 - S.η[j])
-            rT, rE, rB = _tensor_radials(B, iℓ, ℓ, x)
-            aT += S.S_T[j] * rT
-            aE += S.S_P[j] * rE
-            aB += S.S_P[j] * rB
+    T = √[3(ℓ+2)!/8(ℓ-2)!] j/x²,   E = [2x j′ + (ℓ(ℓ+1) + 2 - 2x²) j] / 4x²,   B = (j′ + 2j/x)/2.
+
+`far = false` leaves out x ≥ 1, the part that reads the table and that a GPU can do.
+"""
+function _project_tensor(S, B, η0; far=true)
+    R = typeof(S.S_T[1] * S.k * η0)
+    nℓ, nx, dx = length(B.ℓs), size(B.j, 2), B.dx
+    tT, tE, tB = zeros(R, nℓ), zeros(R, nℓ), zeros(R, nℓ)
+    LL = [float(ℓ * (ℓ + 1)) for ℓ in B.ℓs]
+    sorted = issorted(B.ℓs)
+    w = _trapezoid_weights(S.η)
+    near = zeros(typeof(S.k * η0), 20)
+    @inbounds for i in eachindex(S.η)
+        x = S.k * (η0 - S.η[i])
+        x < 0 && continue
+        sT, sP = w[i] * S.S_T[i], w[i] * S.S_P[i]
+        if x < 1e-3
+            # j₂ = x²/15 at the origin, where every ℓ > 2 vanishes
+            for l in 1:nℓ
+                B.ℓs[l] == 2 && (tT[l] += sT / 15; tE[l] += sP / 5; tB[l] += sP * x / 15)
+            end
+            continue
         end
-        tT += dη * aT / 2
-        tE += dη * aE / 2
-        tB += dη * aB / 2
+        top = sorted ? searchsortedlast(B.ℓs, _bessel_reach(_value(x))) : nℓ
+        cT, e0, e1, eL = sT / x^2, sP * (1 / x^2 - 1) / 2, sP / 2x, sP / 4x^2
+        b0, b1 = sP / x, sP / 2
+        if x < 1
+            # the operators divide by x², so no interpolation here
+            _spherical_bessels!(near, x)
+            for l in 1:nℓ
+                ℓ = B.ℓs[l]
+                ℓ + 2 > length(near) && continue
+                j = near[ℓ+1]
+                jp = ℓ / x * j - near[ℓ+2]
+                tT[l] += cT * j
+                tE[l] += (e0 + LL[l] * eL) * j + e1 * jp
+                tB[l] += b0 * j + b1 * jp
+            end
+            continue
+        end
+        far || continue
+        t = x / dx
+        n = floor(Int, t) + 1
+        n >= nx && continue
+        w0, w1, d0, d1 = _hermite(t - (n - 1))
+        d0, d1 = dx * d0, dx * d1
+        @simd ivdep for l in 1:top
+            j = w0 * B.j[l, n] + w1 * B.j[l, n+1] + d0 * B.jp[l, n] + d1 * B.jp[l, n+1]
+            jp = w0 * B.jp[l, n] + w1 * B.jp[l, n+1] + d0 * B.jpp[l, n] + d1 * B.jpp[l, n+1]
+            tT[l] += cT * j
+            tE[l] += (e0 + LL[l] * eL) * j + e1 * jp
+            tB[l] += b0 * j + b1 * jp
+        end
     end
-    (tT, tE, tB)
+    tT .*= _tensor_T_prefactor.(B.ℓs)
+    tT, tE, tB
 end
+_tensor_T_prefactor(ℓ) = sqrt(3 / 8 * (ℓ + 2) * (ℓ + 1) * ℓ * (ℓ - 1))
+
+"The x ≥ 1 part of `_project_tensor` for all modes at once, on a KernelAbstractions backend."
+_project_tensor_far(backend, args...) = throw(ArgumentError(
+    "load KernelAbstractions and a GPU package to use backend = $backend"))
 
 "Exact curved-FRW tensor temperature/E/B radial functions for all requested l."
 function _curved_tensor_radials(K, k, q, elllist, distance)
-    T = zeros(length(elllist)); E = zeros(length(elllist)); Bm = zeros(length(elllist))
+    T, E, Bm = ntuple(_ -> zeros(typeof(K * k * distance), length(elllist)), 3)
     if distance <= 0 || sqrt(abs(K)) * distance < 1e-8
         for (i, ell) in enumerate(elllist)
             if ell == 2
@@ -414,62 +417,48 @@ function _curved_tensor_radials(K, k, q, elllist, distance)
 end
 
 "Project one curved tensor source without any flat-Bessel substitution."
-function _project_tensor_curved(S, elllist, K, k, q, eta0)
-    # These are quadrature accumulators, not output buffers.  They must all
-    # start at the additive identity; `similar` would leave E/B undefined.
-    tT = zeros(length(elllist)); tE = zeros(length(elllist));
-    tB = zeros(length(elllist))
-    rT0, rE0, rB0 = _curved_tensor_radials(K, k, q, elllist, eta0 - S.η[1])
-    for i in 1:(length(S.η)-1)
-        rT1, rE1, rB1 = _curved_tensor_radials(K, k, q, elllist, eta0 - S.η[i+1])
-        dη = S.η[i+1] - S.η[i]
-        @inbounds for j in eachindex(elllist)
-            tT[j] += dη * (S.S_T[i] * rT0[j] + S.S_T[i+1] * rT1[j]) / 2
-            tE[j] += dη * (S.S_P[i] * rE0[j] + S.S_P[i+1] * rE1[j]) / 2
-            tB[j] += dη * (S.S_P[i] * rB0[j] + S.S_P[i+1] * rB1[j]) / 2
+function _project_tensor_curved(S, ℓs, K, k, q, η0)
+    R = typeof(K * k * η0 * S.S_T[1])
+    TT, EE, BB = zeros(R, length(ℓs)), zeros(R, length(ℓs)), zeros(R, length(ℓs))
+    sgn, rootK = K > 0 ? 1 : -1, sqrt(abs(K))
+    β, rk = q / rootK, rootK / k
+    s₋, s₊, sb = sqrt(1 - K / k^2), sqrt(1 + 2K / k^2), sqrt(1 + 3K / k^2)
+    χ = [max(η0 - η, 1e-5 / q) for η in S.η]
+    w = _trapezoid_weights(S.η)
+    # The operators of `_curved_tensor_radials`, with Φ″ from the radial equation.
+    t, e0, e2, e1, b0, b1 = ntuple(_ -> zeros(R, length(χ)), 6)
+    cot = [_cotK(sgn, rootK * x) for x in χ]
+    for i in eachindex(χ)
+        csc2 = (rk / _sinK(sgn, rootK * χ[i]))^2
+        t[i] = w[i] * S.S_T[i] * csc2 / (s₊ * s₋)
+        P = w[i] * S.S_P[i] / (2s₊ * s₋)
+        e0[i] = P / 2 * (rk^2 * (sgn - β^2) - 1 - 4K / k^2 + 2 * (rk * cot[i])^2)
+        e2[i] = P / 2 * csc2
+        e1[i] = P * rk^2 * cot[i]
+        b0[i] = P * sb * 2rk * cot[i]
+        b1[i] = P * sb * rk
+    end
+    _sweep_radials!(K, q, ℓs, χ) do j, ℓ, r, nodes, Φ, Φ₋
+        x = y = z = zero(R)
+        @inbounds @simd for m in eachindex(nodes)
+            i = nodes[m]
+            dΦ = r * Φ₋[m] - (ℓ + 1) * cot[i] * Φ[m]
+            x += t[i] * Φ[m]
+            y += (e0[i] + ℓ * (ℓ + 1) * e2[i]) * Φ[m] + e1[i] * dΦ
+            z += b0[i] * Φ[m] + b1[i] * dΦ
         end
-        rT0, rE0, rB0 = rT1, rE1, rB1
+        TT[j] = x * sqrt(3 / 8 * (ℓ + 2) * (ℓ + 1) * ℓ * (ℓ - 1))
+        EE[j], BB[j] = y, z
     end
-    tT, tE, tB
+    TT, EE, BB
 end
 
-function _tensor_mode_grid(K, eta0, lmax, nk, kmax)
-    nk >= 12 || throw(ArgumentError("tensor spectra require nk >= 12"))
-    if iszero(K)
-        ksplit = min(0.015, kmax / 2)
-        nlo = min(max(8, nk ÷ 4), nk - 2)
-        nhi = nk - nlo
-        ks = vcat(exp.(range(log(2e-6), log(ksplit); length=nlo)),
-            range(ksplit, kmax; length=nhi + 1)[2:end])
-        return ks, copy(ks), false
-    elseif K < 0
-        # q is continuous for the sub-curvature spectrum; k²=q²-3K.
-        qmax2 = kmax^2 + 3K
-        qmax2 > (2e-6)^2 || throw(ArgumentError("kmax does not reach the open tensor continuum"))
-        qmax = sqrt(qmax2)
-        qsplit = min(0.015, qmax / 2)
-        nlo = min(max(8, nk ÷ 4), nk - 2)
-        nhi = nk - nlo
-        qs = vcat(exp.(range(log(2e-6), log(qsplit); length=nlo)),
-            range(qsplit, qmax; length=nhi + 1)[2:end])
-        return sqrt.(qs.^2 .- 3K), qs, false
-    else
-        # On S^3, beta=q/sqrt(K)=3,4,... is discrete for tensors.  Retain every
-        # eigenmode: subsampling this list would be a geometric approximation.
-        rootK = sqrt(K)
-        numax = max(3, floor(Int, sqrt(kmax^2 / K + 3)))
-        nus = collect(3:numax)
-        qs = rootK .* nus
-        return sqrt.(qs.^2 .- 3K), qs, true
-    end
-end
-
-struct TensorCMBSpectra
+struct TensorCMBSpectra{T<:Real}
     ℓ::Vector{Int}
-    TT::Vector{Float64}
-    EE::Vector{Float64}
-    BB::Vector{Float64}
-    TE::Vector{Float64}
+    TT::Vector{T}
+    EE::Vector{T}
+    BB::Vector{T}
+    TE::Vector{T}
 end
 
 function D_ℓ(s::TensorCMBSpectra, which::Symbol=:BB)
@@ -478,98 +467,79 @@ function D_ℓ(s::TensorCMBSpectra, which::Symbol=:BB)
     [ℓ * (ℓ + 1) * C[i] / (2π) for (i, ℓ) in enumerate(s.ℓ)]
 end
 
-const _TENSOR_SOLVES_PER_PERIOD = 12
+const _TENSOR_PHASE_STEP = 1.2
 
-"Nodes with `n` per period 2π/η₀ of the late-time source, over the range of `ks`."
-function _tensor_solve_grid(ks, n, η0)
-    m = ceil(Int, (last(ks) - first(ks)) * η0 / 2π * n) + 1
-    m >= length(ks) ? ks : collect(range(first(ks), last(ks); length=max(m, 4)))
-end
-
-function _tensor_source_at(sources, ks_solve, k)
-    idx, w = _lagrange4(ks_solve, k)
-    mix(f) = sum(w[m] .* getfield(sources[idx[m]], f) for m in 1:4)
-    TensorSourceFunction(k, sources[1].η, mix(:S_T), mix(:S_P))
+"""
+ln a of the time nodes of the tensor line of sight: steps of 0.003 in ln a, shortened late to
+`_TENSOR_PHASE_STEP`/kmax in conformal time. The gravitational wave and the radial function each
+turn with phase kη, so their product is sampled as long as kΔη stays below π.
+"""
+function _tensor_time_grid(bg, kmax, refine)
+    x = range(log(_SOURCE_A_MIN), 0.0; length=8001)
+    rate = [hypot(1 / 0.003, kmax / _TENSOR_PHASE_STEP / _value(bg.ℋ(t))) for t in x]
+    n = cumsum(vcat(0.0, (rate[2:end] .+ rate[1:end-1]) .* step(x) ./ 2))
+    # invert n(x), whose derivative is `rate`, by cubic Hermite interpolation
+    xs = map(range(0.0, n[end]; length=ceil(Int, refine * n[end]))) do m
+        i = clamp(searchsortedlast(n, m), 1, length(n) - 1)
+        w0, w1, d0, d1 = _hermite((m - n[i]) / (n[i+1] - n[i]))
+        w0 * x[i] + w1 * x[i+1] + (n[i+1] - n[i]) * (d0 / rate[i] + d1 / rate[i+1])
+    end
+    xs[1], xs[end] = log(_SOURCE_A_MIN), 0.0
+    xs
 end
 
 """
     tensor_cmb_spectra(c, rec; r=0.01, n_t=-r/8, ...)
 
-Primordial tensor CMB spectra.  `r` is the tensor-to-scalar ratio at `k_pivot`;
+Primordial tensor CMB spectra. `backend` moves the projection to a GPU, as in
+[`cmb_spectra`](@ref), for flat space. `r` is the tensor-to-scalar ratio at `k_pivot`;
 the default tilt is the single-field consistency relation but can be supplied
 independently.  The returned spectra are raw C_l in μK² and include primordial
 tensor TT, EE, BB, and TE (not lensing-generated scalar BB).
 """
 function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     r=0.01, n_t=-r / 8, lmax=300, nk=nothing, kmax=nothing, ℓs=nothing,
-    lmax_γ=12, lmax_ν=16, lmax_m=12, nq=10, nη=3000, nk_solve=:auto)
+    lmax_γ=35, lmax_ν=20, lmax_m=12, nq=10, refine_η=1.0, backend=nothing)
 
     r >= 0 || throw(ArgumentError("tensor-to-scalar ratio r must be nonnegative"))
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
-    # The tensor E/B radial operators do not decay at large x (E → -j/2,
-    # B → j'/2), so EE and BB keep accumulating from k far above lmax/η0 --
-    # truncating at the usual ~2·lmax/η0 leaves them up to an order of
-    # magnitude low at low lmax while TT/TE (whose radial falls as j/x²) look
-    # converged. The grid must reach the tensor source cutoff (~0.06/Mpc,
-    # where h' at recombination has died; at lmax = 300 stopping there costs 4% of BB)
-    # and resolve the transfer oscillation
-    # period 2π/η0 with ~40 points per cycle, or EE/BB alias by several
-    # percent. Validated against CLASS (flat, open) and CAMB (closed) at
-    # ℓ ≤ 20 to ≤1%.
-    kmax === nothing && (kmax = max(5.0 * lmax / η0, 0.06))
-    nk === nothing && (nk = ceil(Int, 40 * kmax * η0 / (2π)))
-    K = spatial_curvature_K(c)
-    ks, qs, discrete = _tensor_mode_grid(K, η0, lmax, nk, kmax)
+    # The E and B radial functions do not decay at large x (E → -j/2, B → j′/2), so EE and BB
+    # collect power from k far above ℓ/η₀, up to where h′ at recombination has died.
+    kmax === nothing && (kmax = max(8lmax / _value(η0), 0.1))
+    kmax = _value(kmax)              # the grids carry no derivatives
+    K = _checked_curvature(c)
+    backend === nothing || iszero(K) || throw(ArgumentError("the GPU projection is for flat space only"))
+    ks, qs, dk = _mode_grid(K, 3, η0, nk, kmax)
     ℓlist = ℓs === nothing ? _default_ℓs(lmax) : collect(Int.(ℓs))
-    B = iszero(K) ? TensorBesselTable(ℓlist, 1.02 * kmax * η0) : nothing
-    ΔT = zeros(length(ℓlist), length(ks))
-    ΔE = similar(ΔT)
-    ΔB = similar(ΔT)
-
-    # The sources vary with k no faster than 2π/η₀, the projection four times as finely
-    # sampled as that: solve on the coarser grid and interpolate the sources in k.
-    ks_solve = (!iszero(K) || nk_solve === nothing) ? ks :
-               _tensor_solve_grid(ks, nk_solve === :auto ? _TENSOR_SOLVES_PER_PERIOD : nk_solve, η0)
-    xs = range(_tensor_start(bg, last(ks_solve)), 0.0; length=nη)
-    sources = Vector{TensorSourceFunction}(undef, length(ks_solve))
+    B = iszero(K) ? TensorBesselTable(ℓlist, 1.02 * kmax * _value(η0)) : nothing
+    ΔT = zeros(typeof(η0 * bg.κ̇(0.0) * K), length(ℓlist), length(ks))
+    ΔE, ΔB = similar(ΔT), similar(ΔT)
+    xs = _tensor_time_grid(bg, kmax, refine_η)
+    sources = backend === nothing ? nothing : ntuple(_ -> similar(ΔT, length(xs), length(ks)), 2)
     _with_serial_blas() do
-        Threads.@threads :greedy for ik in eachindex(ks_solve)
-            grid = iszero(K) ? xs : nothing
-            p = solve_tensor_perturbations(c, bg, ks_solve[ik]; lmax_γ, lmax_ν, lmax_m, nq, saveat=grid)
-            sources[ik] = tensor_source_function(bg, p; nη, xs=grid)
+        Threads.@threads :greedy for j in reverse(eachindex(ks))
+            p = solve_tensor_perturbations(c, bg, ks[j]; lmax_γ, lmax_ν, lmax_m, nq, saveat=xs)
+            S = tensor_source_function(bg, p; xs)
+            if backend !== nothing
+                sources[1][:, j] .= S.S_T
+                sources[2][:, j] .= S.S_P
+            end
+            tT, tE, tB = iszero(K) ? _project_tensor(S, B, η0; far=backend === nothing) :
+                         _project_tensor_curved(S, ℓlist, K, ks[j], qs[j], η0)
+            ΔT[:, j] .= tT
+            ΔE[:, j] .= tE
+            ΔB[:, j] .= tB
         end
     end
-    Threads.@threads for ik in eachindex(ks)
-        if iszero(K)
-            S = _tensor_source_at(sources, ks_solve, ks[ik])
-            for (i, ℓ) in enumerate(ℓlist)
-                ΔT[i, ik], ΔE[i, ik], ΔB[i, ik] = _project_tensor(S, i, ℓ, B, η0)
-            end
-        else
-            tT, tE, tB = _project_tensor_curved(sources[ik], ℓlist, K, ks[ik], qs[ik], η0)
-            ΔT[:, ik] .= tT; ΔE[:, ik] .= tE; ΔB[:, ik] .= tB
+    if backend !== nothing
+        η = [bg.η(x) * one(bg.κ̇(x)) for x in xs]
+        for (Δ, far) in zip((ΔT, ΔE, ΔB), _project_tensor_far(backend, η, sources..., B, ks, η0))
+            Δ .+= far
         end
     end
 
-    Pt(k) = r * c.A_s * (k / c.k_pivot)^n_t
-    TμK2 = (c.Tcmb * 1e6)^2
-    TT = zeros(length(ℓlist)); EE = similar(TT); BB = similar(TT); TE = similar(TT)
-    for i in eachindex(ℓlist)
-        if discrete
-            # Integral dk is replaced by the exact S^3 mode sum with
-            # dk=(q/k)dq and dq=sqrt(K).
-            weight(j) = qs[j] * sqrt(K) / ks[j]^2
-            TT[i] = 4π * sum(j -> Pt(ks[j]) * ΔT[i, j]^2 * weight(j), eachindex(ks)) * TμK2
-            EE[i] = 4π * sum(j -> Pt(ks[j]) * ΔE[i, j]^2 * weight(j), eachindex(ks)) * TμK2
-            BB[i] = 4π * sum(j -> Pt(ks[j]) * ΔB[i, j]^2 * weight(j), eachindex(ks)) * TμK2
-            TE[i] = 4π * sum(j -> Pt(ks[j]) * ΔT[i, j] * ΔE[i, j] * weight(j), eachindex(ks)) * TμK2
-        else
-            TT[i] = 4π * _trapz(j -> Pt(ks[j]) * ΔT[i, j]^2 / ks[j], ks) * TμK2
-            EE[i] = 4π * _trapz(j -> Pt(ks[j]) * ΔE[i, j]^2 / ks[j], ks) * TμK2
-            BB[i] = 4π * _trapz(j -> Pt(ks[j]) * ΔB[i, j]^2 / ks[j], ks) * TμK2
-            TE[i] = 4π * _trapz(j -> Pt(ks[j]) * ΔT[i, j] * ΔE[i, j] / ks[j], ks) * TμK2
-        end
-    end
+    w = [4π * r * c.A_s * (k / c.k_pivot)^n_t / k for k in ks] .* dk .* (c.Tcmb * 1e6)^2
+    TT, EE, BB, TE = _k_integral(w, ΔT, ΔT), _k_integral(w, ΔE, ΔE), _k_integral(w, ΔB, ΔB), _k_integral(w, ΔT, ΔE)
     TensorCMBSpectra(ℓlist, TT, EE, BB, TE)
 end

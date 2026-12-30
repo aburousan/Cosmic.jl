@@ -38,12 +38,12 @@ conformal Newtonian gauge (no tight-coupling approximation) with
 momentum-resolved massive neutrinos, adiabatic and all four regular
 isocurvature initial conditions, decaying-dark-matter and dark-energy
 perturbation sectors, and tensor modes — in flat, open, and closed geometries.
-CMB temperature and polarization agree with CLASS at the 0.3% level; the
-lensed spectra (computed by the exact correlation-function method) at 0.3–0.4%
-with ``C_\ell^{\phi\phi}`` to better than 1%.
+CMB temperature and polarization agree with CAMB and CLASS to 0.1%, and so do the
+lensed spectra (computed by the exact correlation-function method) up to ``\ell = 2000``
+and ``C_\ell^{\phi\phi}``.
 
-The matter power spectrum, linear and nonlinear: halofit (0.25% against
-CLASS), HMcode-2020 (sub-percent against CAMB to ``k = 1\,h``/Mpc), and the
+The matter power spectrum, linear and nonlinear: halofit (0.02% against
+CLASS), HMcode-2020 (0.07% against CAMB), and the
 exact 1-loop EFT of large-scale structure with IR resummation, whose loop
 integrals match the independent FFTLog code FAST-PT to better than 0.5%.
 
