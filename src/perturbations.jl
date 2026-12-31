@@ -89,7 +89,10 @@ function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
     dlnT_dlna = _slope(log.(Tbs), hx)
     c_s2s = map(as, Tbs, dlnT_dlna) do a, T_b, slope
         μ = (1 + 3.9715 * fHe) / (1 + fHe + x_e(rec, redshift(a)))
-        Constants.k_B_SI * T_b / (μ * Constants.m_H_SI * Constants.c_SI^2) * (1 - slope / 3)
+        # the light that reionizes the gas also heats it, so its T(a) no longer tells T(ρ)
+        response = rec.late !== nothing && redshift(a) < rec.late.z ?
+                   rec.late.slope(log(1 + redshift(a))) : -slope / 3
+        Constants.k_B_SI * T_b / (μ * Constants.m_H_SI * Constants.c_SI^2) * (1 + response)
     end
 
     # Massive-neutrino background pressure enters the Horndeski scalar equation

@@ -28,6 +28,19 @@ reproduces the Planck 2018 ``\tau = 0.0544``; `z_reio_from_τ` inverts the map
 when the optical depth is the preferred parameter. Pass `no_reionization` to
 switch it off.
 
+The electrons set free by reionization exchange heat with the CMB, which the temperature `T_b` includes. By default
+nothing else heats the gas, as in CLASS, and the temperatures agree with version 3.3.4 to
+``2\times10^{-4}``. `Reionization(heat = 5.0)` adds the energy that ultraviolet light leaves in the gas, in eV per
+ionization, together with recombination, collisional and free–free cooling of the ionized regions; the gas
+then reaches about ``10^4`` K. The equations are those of Hui & Gnedin (1997).
+
+This matters only for the pressure of the baryons on small scales: with `heat = 5` the matter fluctuations at
+``k = 1``/Mpc are lower by 0.2 %, and at 50/Mpc by 27 %. The sound speed follows from how the gas responds to
+compression. CLASS uses the slope of the temperature with redshift instead, as if every element of gas
+followed the mean history. While reionization heats the gas its ``c_b^2`` is therefore negative, near ``z = 8`` for
+the default history. Here ``c_b^2`` stays positive. The default history changes the matter fluctuations by
+``3\times10^{-5}`` at ``k = 1``/Mpc and by ``2\times10^{-3}`` at 50/Mpc.
+
 ## Exotic energy injection
 
 `Injection` adds dark-matter annihilation (`p_ann`, the CLASS

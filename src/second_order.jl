@@ -139,6 +139,7 @@ struct FirstOrderMetricSnapshot{T<:Number}
     psi_prime::T
     phi_prime_prime::T
 end
+FirstOrderMetricSnapshot(x::Number...) = FirstOrderMetricSnapshot(promote(x...)...)
 
 """
     _einstein_quadratic_sources(t, q1, q2, Hc, Hc_prime;
@@ -829,7 +830,7 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
     function thermal(z)
         nH = n_H_of_z(c, z)
         xe = residual(z)
-        (; nH, n_e=xe * nH, T_M=T_matter(rec, z), T_R=c.Tcmb * (1 + z),
+        (; nH, n_e=xe * nH, T_M=rec.T_rec_interp(log(1 + z)), T_R=c.Tcmb * (1 + z),
             Hz=H_SI(c, z))
     end
 
@@ -903,7 +904,7 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
     clock(x) = (In = inputs(x); In.a * In.ψ / In.ℋ_)
     age = clock(x_early) / 2 + quadgk(clock, x_early, x0; rtol=1e-6)[1]
     y0 = [saha(x0), inputs(x0).δ_γ / 4 * T_matter(rec, z_start), age]
-    sol = solve(ODEProblem(rhs!, y0, (x0, x1)), Rodas5P(autodiff=false); dt=1e-5,
+    sol = solve(ODEProblem(rhs!, y0, (x0, x1)), Rodas5P(autodiff=false); dt=1e-5, internalnorm=_value_norm,
         reltol=1e-8, abstol=1e-10)
     # x_e = x_reio(x_rec, η): the residual fraction and the clock are both perturbed
     reio = rec.reionization

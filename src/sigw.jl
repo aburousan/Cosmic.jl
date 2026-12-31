@@ -90,11 +90,12 @@ end
 Induced-GW background evaluated today: wavenumbers `k` (1/Mpc), frequencies
 `f` (Hz), and `Ωh²` = Ω_GW,0(k)h². Built by [`sigw_spectrum`](@ref).
 """
-struct SIGWSpectrum
+struct SIGWSpectrum{T<:Real}
     k::Vector{Float64}
     f::Vector{Float64}
-    Ωh²::Vector{Float64}
+    Ωh²::Vector{T}
 end
+SIGWSpectrum(k, f, Ω::AbstractVector) = (v = collect(_uniform(Ω)); SIGWSpectrum{eltype(v)}(k, f, v))
 
 const _f_of_k_Hz = Constants.c_SI / (2π * Constants.Mpc_SI)   # 1.546e-15 Hz per 1/Mpc
 
@@ -220,7 +221,7 @@ _sigw_ubks(a, b) = exp.(range(log(a), log(b); length=max(4, ceil(Int, log(b / a)
 # a spurious dynamic range that has no bearing on the integral.
 function _sigw_support(Pζ, kmin, kmax; rel=1e-8, n=400)
     ks = exp.(range(log(kmin), log(kmax); length=n))
-    ps = Pζ.(ks)
+    ps = _value.(Pζ.(ks))
     pmax = maximum(ps)
     pmax <= 0 && return (kmin, kmax)
     idx = findall(≥(rel * pmax), ps)
@@ -313,13 +314,13 @@ function sigw_hybrid(Pζ, k; f_NL, ksupp, conv=nothing, rtol=1e-4)
     2 * F^2 * _sigw_omega_ts((a, b) -> cf(a) * Pζ(b), k; rtol)
 end
 
-# inverse-CDF sampler of ln k weighted by 𝒫_ζ over [klo, khi]: returns the log-k
-# grid, its normalised cumulative ∫𝒫 dln k, and the total A = ∫𝒫 dln k. Used to
-# importance-sample the spectrum legs of the connected term so the sharply peaked
-# 𝒫_ζ factors cancel against the sampling density instead of wrecking the variance.
+# Sampler of ln k with a density close to 𝒫_ζ over [klo, khi], for the legs of the connected
+# diagrams: the sharp peak of 𝒫_ζ then cancels in the weight 𝒫_ζ/density. The density is
+# constant in each cell of the grid and carries no derivatives, so the sample points stay where
+# they are when a parameter of 𝒫_ζ changes, and all of the change is in the weights.
 function _sigw_lnk_cdf(Pζ, klo, khi; n=800)
     lnk = collect(range(log(klo), log(khi); length=n))
-    p = [Pζ(exp(l)) for l in lnk]
+    p = [_value(Pζ(exp(l))) for l in lnk]
     cdf = zeros(n)
     for i in 2:n
         cdf[i] = cdf[i-1] + 0.5 * (p[i] + p[i-1]) * (lnk[i] - lnk[i-1])
@@ -328,11 +329,36 @@ function _sigw_lnk_cdf(Pζ, klo, khi; n=800)
     A > 0 && (cdf ./= A)
     (lnk, cdf, A)
 end
-@inline function _sigw_draw(lnk, cdf, r)
+# a wavenumber and its weight
+@inline function _sigw_draw(Pζ, lnk, cdf, r)
     j = clamp(searchsortedfirst(cdf, r), 2, length(cdf))
     c0, c1 = cdf[j-1], cdf[j]
     w = c1 > c0 ? (r - c0) / (c1 - c0) : 0.0
-    exp(lnk[j-1] + w * (lnk[j] - lnk[j-1]))
+    q = exp(lnk[j-1] + w * (lnk[j] - lnk[j-1]))
+    q, Pζ(q) * (lnk[j] - lnk[j-1]) / (c1 - c0)
+end
+
+# Mean of `sample(rng)` over `N` draws on all threads, and its standard error. Rejected samples
+# are zero, and so are the rare ones that are not finite.
+function _sigw_mean(sample, N, seed)
+    nt = max(Threads.nthreads(), 1)
+    sums = fetch.(map(1:nt) do t
+        Threads.@spawn begin
+            rng = MersenneTwister(seed + t)
+            s = s2 = zero(sample(copy(rng)))
+            for _ in 1:(N ÷ nt)
+                val = sample(rng)
+                isfinite(_value(val)) || continue
+                s += val
+                s2 += val^2
+            end
+            s, s2
+        end
+    end)
+    n = nt * (N ÷ nt)
+    n == 0 && return (0.0, 0.0)
+    m, m2 = sum(first, sums) / n, sum(last, sums) / n
+    m, sqrt(max(_value(m2 - m^2), 0.0) / n)
 end
 @inline _sigw_cth(u, v) = clamp((1 + u^2 - v^2) / (2u), -1.0, 1.0)
 
@@ -347,7 +373,7 @@ The connected "Z" contribution to the f_NL² induced-GW density during RD
 with w = w₀₁₂ = |k−q−q'|/k (their eq. 32) and F_NL = 3/5 f_NL. This is a genuine
 five-dimensional integral with an oscillatory cos2φ₁ and no factorisation, so it
 is evaluated by importance-sampled Monte Carlo: the two spectrum legs v, v' are
-drawn ∝ 𝒫_ζ (cancelling the peaked factors), giving
+drawn nearly ∝ 𝒫_ζ (cancelling the peaked factors), giving for an exact draw
 
     Ω_Z = (4/3)F_NL² A² · E[cos2φ₁ · I(u,v)I(u',v') · uu'/(vv'w³) · 𝒫_ζ(wk) · W_u W_u'],
 
@@ -360,47 +386,25 @@ function sigw_Z_connected(Pζ, k; f_NL, ksupp, N=8_000_000, seed=12345, II=_sigw
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
     lnk, cdf, A = _sigw_lnk_cdf(Pζ, es[1], es[2])
     A > 0 || return (0.0, 0.0)
-    nt = max(Threads.nthreads(), 1)
-    S = zeros(nt)
-    S2 = zeros(nt)
-    cn = zeros(Int, nt)
-    Threads.@threads for t in 1:nt
-        rng = MersenneTwister(seed + t)
-        s = 0.0
-        s2 = 0.0
-        c = 0
-        for _ in 1:(N ÷ nt)
-            v = _sigw_draw(lnk, cdf, rand(rng)) / k
-            vp = _sigw_draw(lnk, cdf, rand(rng)) / k
-            Wu = (1 + v) - abs(1 - v)
-            u = abs(1 - v) + Wu * rand(rng)
-            Wup = (1 + vp) - abs(1 - vp)
-            up = abs(1 - vp) + Wup * rand(rng)
-            φ = 2π * rand(rng)
-            ct = _sigw_cth(u, v)
-            st = sqrt(1 - ct^2)
-            ctp = _sigw_cth(up, vp)
-            stp = sqrt(1 - ctp^2)
-            w2 = 1 + u^2 + up^2 + 2u * up * (st * stp * cos(φ) + ct * ctp) - 2u * ct - 2up * ctp
-            w2 <= 0 && continue
-            w = sqrt(w2)
-            val = cos(2φ) * II(u, v, up, vp) * (u * up / (v * vp * w^3)) *
-                  Pζ(w * k) * Wu * Wup
-            isfinite(val) || continue
-            s += val
-            s2 += val^2
-            c += 1
-        end
-        S[t] = s
-        S2[t] = s2
-        cn[t] = c
+    m, err = _sigw_mean(N, seed) do rng
+        q, P = _sigw_draw(Pζ, lnk, cdf, rand(rng))
+        q′, P′ = _sigw_draw(Pζ, lnk, cdf, rand(rng))
+        v, vp = q / k, q′ / k
+        Wu = (1 + v) - abs(1 - v)
+        u = abs(1 - v) + Wu * rand(rng)
+        Wup = (1 + vp) - abs(1 - vp)
+        up = abs(1 - vp) + Wup * rand(rng)
+        φ = 2π * rand(rng)
+        ct = _sigw_cth(u, v)
+        st = sqrt(1 - ct^2)
+        ctp = _sigw_cth(up, vp)
+        stp = sqrt(1 - ctp^2)
+        w2 = 1 + u^2 + up^2 + 2u * up * (st * stp * cos(φ) + ct * ctp) - 2u * ct - 2up * ctp
+        w = sqrt(max(w2, 0.0))
+        cos(2φ) * II(u, v, up, vp) * (u * up / (v * vp * w^3)) * Pζ(w * k) * Wu * Wup * P * P′
     end
-    Nt = sum(cn)
-    Nt == 0 && return (0.0, 0.0)
-    m = sum(S) / Nt
-    var = max(sum(S2) / Nt - m^2, 0.0)
-    pref = (4 / 3) * F^2 * A^2
-    (pref * m, pref * sqrt(var / Nt))
+    pref = (4 / 3) * F^2
+    (pref * m, _value(pref) * err)
 end
 
 """
@@ -431,48 +435,27 @@ function sigw_C_connected(Pζ, k; f_NL, ksupp, N=32_000_000, seed=4242, II=_sigw
     ulo = (es[1] / k) * 0.3
     uhi = (es[2] / k) * 3.0
     Wu = uhi - ulo
-    nt = max(Threads.nthreads(), 1)
-    S = zeros(nt)
-    S2 = zeros(nt)
-    tot = zeros(Int, nt)
-    Threads.@threads for t in 1:nt
-        rng = MersenneTwister(seed + t)
-        s = 0.0
-        s2 = 0.0
-        tt = 0
-        for _ in 1:(N ÷ nt)
-            tt += 1
-            up = _sigw_draw(lnk, cdf, rand(rng)) / k
-            vp = _sigw_draw(lnk, cdf, rand(rng)) / k
-            w = _sigw_draw(lnk, cdf, rand(rng)) / k
-            u = ulo + Wu * rand(rng)
-            Wv = (1 + u) - abs(1 - u)
-            v = abs(1 - u) + Wv * rand(rng)
-            ct = _sigw_cth(u, v)
-            st = sqrt(1 - ct^2)
-            ctp = _sigw_cth(up, vp)
-            stp = sqrt(1 - ctp^2)
-            (st == 0 || stp == 0) && continue
-            cφ = (u^2 + up^2 - w^2 - 2u * up * ct * ctp) / (2u * up * st * stp)
-            abs(cφ) > 1 && continue
-            sφ = sqrt(1 - cφ^2)
-            sφ == 0 && continue
-            val = cos(2 * acos(cφ)) * II(u, v, up, vp) * v * Wu * Wv /
-                  (up^2 * vp * w * st * stp * sφ)
-            isfinite(val) || continue
-            s += val
-            s2 += val^2
-        end
-        S[t] = s
-        S2[t] = s2
-        tot[t] = tt
+    m, err = _sigw_mean(N, seed) do rng
+        q1, P1 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
+        q2, P2 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
+        q3, P3 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
+        up, vp, w = q1 / k, q2 / k, q3 / k
+        u = ulo + Wu * rand(rng)
+        Wv = (1 + u) - abs(1 - u)
+        v = abs(1 - u) + Wv * rand(rng)
+        ct = _sigw_cth(u, v)
+        st = sqrt(1 - ct^2)
+        ctp = _sigw_cth(up, vp)
+        stp = sqrt(1 - ctp^2)
+        cφ = (u^2 + up^2 - w^2 - 2u * up * ct * ctp) / (2u * up * st * stp)
+        # outside, no azimuth connects the three wavenumbers
+        inside = abs(cφ) < 1
+        sφ = sqrt(max(1 - cφ^2, 0.0))
+        val = II(u, v, up, vp) * v * Wu * Wv * P1 * P2 * P3 / (up^2 * vp * w * st * stp)
+        inside ? (2cφ^2 - 1) / sφ * val : zero(val)
     end
-    Nt = sum(tot)
-    Nt == 0 && return (0.0, 0.0)
-    m = sum(S) / Nt
-    var = max(sum(S2) / Nt - m^2, 0.0)
-    pref = (4 / (3π)) * F^2 * A^3
-    (pref * m, pref * sqrt(var / Nt))
+    pref = (4 / (3π)) * F^2
+    (pref * m, _value(pref) * err)
 end
 
 """

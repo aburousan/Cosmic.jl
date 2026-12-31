@@ -38,11 +38,14 @@ where everything shares one temperature, dρ = T ds gives ρ, w = Ts/ρ − 1 an
 c_s² = d ln T/d ln s. Below, where the neutrinos have their own temperature, w and c_s²
 follow from energy conservation along the expansion.
 """
-struct PlasmaHistory{L,Q,F}
+struct PlasmaHistory{L,Q,F,T<:Real}
     lnη::Tuple{Float64,Float64}
     lna::L
     state::Q                  # (ℋη, w, c_s²) in one table
     kD⁻²::F
+    # ln T₀/T_ref. The tables are for T_ref; with another temperature today a ∝ T₀, η ∝ 1/T₀
+    # and k_D⁻² ∝ T₀⁻² at the same temperature of the plasma, and nothing else changes.
+    shift::T
 end
 
 const _T_ONE_FLUID = 5.0          # MeV
@@ -54,7 +57,7 @@ function PlasmaHistory(c::Cosmology; n=20_000)
     spline(y) = cubic_spline_interpolation(x, y; extrapolation_bc=Interpolations.Line())
     slope(f) = [Interpolations.gradient(f, t)[1] for t in x]
     lngs = _GSTAR.s.(x)
-    lna = log(_T_γ0_MeV(c)) .- x .+ (log(_g_s_today) .- lngs) ./ 3
+    lna = log(Constants.K_to_eV * 1e-6 * _TCMB_REF) .- x .+ (log(_g_s_today) .- lngs) ./ 3
     # energy density in units of (π²/30) MeV⁴
     ρ = @. exp(_GSTAR.ρ(x) + 4x)
     i0 = findfirst(>=(_T_ONE_FLUID), T)
@@ -76,8 +79,10 @@ function PlasmaHistory(c::Cosmology; n=20_000)
     cs2[hot] .= 1 ./ (3 .+ slope(_GSTAR.s)[hot])
 
     # conformal time: dη = dln a/ℋ, ℋ ∝ a √ρ
-    ρc = _Ω_radiation_at(c, 1e-3 * 2.0) * exp(-4 * spline(lna)(x[1]))  # ρ/ρ_c0 at the cold end
-    lnH0 = log(_H0_Mpc(c))
+    # H²a⁴ of the radiation present at the cold end; h drops out
+    today = Constants.Ω_γ(_TCMB_REF, 1.0) * g_star_ρ(2e-3) / 2 * (_g_s_today / g_star_s(2e-3))^(4 / 3)
+    ρc = today * exp(-4 * lna[1])
+    lnH0 = log(Constants.H0_in_invMpc(1.0))
     lnℋ = @. lnH0 + lna + (log(ρc) + log(ρ / ρ[1])) / 2
     lna_of, lnℋ_of = spline(lna), spline(lnℋ)
     η = zeros(length(x))
@@ -115,26 +120,30 @@ function PlasmaHistory(c::Cosmology; n=20_000)
     on(y) = cubic_spline_interpolation(grid, y; extrapolation_bc=Interpolations.Flat())
     wf, cf = spline(w), spline(cs2)
     Hη = exp.(lnℋ_of.(xs) .+ grid)
-    PlasmaHistory((lnη[1], lnη[end]),
+    shift = log(c.Tcmb / _TCMB_REF)
+    PlasmaHistory((first(grid), last(grid)) .- _value(shift),
         cubic_spline_interpolation(grid, lna_of.(xs); extrapolation_bc=Interpolations.Line()),
-        on(SVector.(Hη, wf.(xs), cf.(xs))), on(spline(kD⁻²).(xs)))
+        on(SVector.(Hη, wf.(xs), cf.(xs))), on(spline(kD⁻²).(xs)), shift)
 end
 
 "exp(−p²/k_D²) at conformal time η"
-_damping(H::PlasmaHistory, p, η) = exp(-p^2 * H.kD⁻²(log(η)))
+_damping(H::PlasmaHistory, p, η) = exp(-(p / exp(H.shift))^2 * H.kD⁻²(log(η) + H.shift))
 _damping(::Any, p, η) = 1.0
 
 "Pure radiation with the same interface, for testing against the analytic kernel."
-struct RadiationHistory
-    a′::Float64
+struct RadiationHistory{T<:Real}
+    a′::T
 end
+# number type of the background
+_number(H::PlasmaHistory) = typeof(H.shift)
+_number(::RadiationHistory{T}) where {T} = T
 
 @inline function _plasma(H::PlasmaHistory, η)
-    Hη, w, cs2 = H.state(log(η))
+    Hη, w, cs2 = H.state(log(η) + H.shift)
     (; ℋ=Hη / η, w, cs2)
 end
 @inline _plasma(::RadiationHistory, η) = (; ℋ=1 / η, w=1 / 3, cs2=1 / 3)
-_scale_factor(H::PlasmaHistory, η) = exp(H.lna(log(η)))
+_scale_factor(H::PlasmaHistory, η) = exp(H.lna(log(η) + H.shift) + H.shift)
 _scale_factor(H::RadiationHistory, η) = H.a′ * η
 
 # Gauss-Legendre panels: geometric from η0, then of fixed width Δ
@@ -158,7 +167,7 @@ end
 function _potential(H, p, η, ηc; reltol)
     start = _plasma(H, η[1])
     f0 = (3 + 3start.w) / (5 + 3start.w)
-    sol = solve(ODEProblem(_potential_rhs, SVector(f0, 0.0), (η[1], ηc), (H, p)), Vern9();
+    sol = solve(ODEProblem(_potential_rhs, SVector(f0, zero(f0)), (η[1], ηc), (H, p)), Vern9();
         reltol, abstol=1e-16, saveat=vcat(η, ηc), maxiters=10^7)
     n = length(η)
     fade = [_damping(H, p, t) for t in η]
@@ -241,24 +250,24 @@ smooth and are interpolated with six points; κ is a polynomial, and L is evalua
 The resonance needs both wavenumbers above 0.366k. When one is below 0.15k the split would
 only add large terms that cancel, so there C itself is interpolated.
 """
-struct PlasmaKernel
+struct PlasmaKernel{T<:Real}
     k::Float64
     x0::Float64                      # grid p = k ln(1 + eˣ): logarithmic below k, linear above
     dx::Float64
-    R1::Matrix{Float64}
-    R2::Matrix{Float64}
-    C1::Matrix{Float64}
-    C2::Matrix{Float64}
-    B::Vector{ComplexF64}
-    b::NTuple{2,ComplexF64}
-    m::NTuple{3,Float64}             # averages of g₁², g₁g₂, g₂² times k²
+    R1::Matrix{T}
+    R2::Matrix{T}
+    C1::Matrix{T}
+    C2::Matrix{T}
+    B::Vector{Complex{T}}
+    b::NTuple{2,Complex{T}}
+    m::NTuple{3,T}             # averages of g₁², g₁g₂, g₂² times k²
 end
 
 "A fine table for p + q < 10k and a coarse one above, from [`sigw_kernel`](@ref)."
-struct SplitKernel
+struct SplitKernel{T<:Real}
     k::Float64
-    near::PlasmaKernel
-    far::PlasmaKernel
+    near::PlasmaKernel{T}
+    far::PlasmaKernel{T}
 end
 const _InducedKernel = Union{PlasmaKernel,SplitKernel}
 @inline _table(K::PlasmaKernel, p, q) = K
@@ -283,14 +292,14 @@ end
     K.m[1] * C2 * D2 - K.m[2] * (C1 * D2 + C2 * D1) + K.m[3] * C1 * D1
 (K::PlasmaKernel)(p, q) = (C = _time_integrals(K, p, q); _average(K, C, C))
 
-function _time_integrals(K::PlasmaKernel, p, q)
+function _time_integrals(K::PlasmaKernel{T}, p, q) where {T}
     i, a = _stencil(K, p)
     j, b = _stencil(K, q)
     split = min(p, q) > 0.15 * K.k
     T1, T2 = split ? (K.R1, K.R2) : (K.C1, K.C2)
-    C1 = C2 = 0.0
+    C1 = C2 = zero(T)
     @inbounds for n in 1:6
-        r1 = r2 = 0.0
+        r1 = r2 = zero(T)
         for m in 1:6
             r1 += a[m] * T1[i+m-2, j+n-2]
             r2 += a[m] * T2[i+m-2, j+n-2]
@@ -299,7 +308,7 @@ function _time_integrals(K::PlasmaKernel, p, q)
         C2 += b[n] * r2
     end
     if split
-        Bp = Bq = 0.0im
+        Bp = Bq = zero(Complex{T})
         @inbounds for m in 1:6
             Bp += a[m] * K.B[i+m-2]
             Bq += b[m] * K.B[j+m-2]
@@ -342,15 +351,16 @@ function _plasma_kernel(H, k, prange; dx, x_c, reltol=1e-8, backend=nothing)
         throw(ArgumentError("k = $k 1/Mpc is still sourced below 2 keV; too small for this kernel"))
     η, wη = _time_nodes(η0, ηc, 4π / (k + 2 * p[end] / sqrt(3)))
     n = length(η)
+    T = _number(H)
 
     # two homogeneous solutions with Wronskian −k
     s0, c0 = sincos(k * η0)
-    modes = map((SVector(s0, k * c0), SVector(c0, -k * s0))) do u0
+    modes = map((SVector{2,T}(s0, k * c0), SVector{2,T}(c0, -k * s0))) do u0
         solve(ODEProblem(_tensor_rhs, u0, (η0, ηc), (H, k)), Vern9(); reltol, abstol=1e-14,
             saveat=vcat(η, ηc), maxiters=10^7)
     end
-    Φ, y = zeros(n, m), zeros(n, m)
-    D = zeros(ComplexF64, m)
+    Φ, y = zeros(T, n, m), zeros(T, n, m)
+    D = zeros(Complex{T}, m)
     Threads.@threads :greedy for j in 1:m
         Φj, yj, D[j] = _potential(H, p[j], η, ηc; reltol)
         Φ[:, j] .= Φj
@@ -364,7 +374,7 @@ function _plasma_kernel(H, k, prange; dx, x_c, reltol=1e-8, backend=nothing)
     Dc = conj.(D)
     parts = map(modes, wave) do sol, G
         f = [wη[i] * sol.u[i][1] * a[i] for i in 1:n]
-        S = zeros(m, m)
+        S = zeros(T, m, m)
         J = _bilinear(backend, Φ, 2 .* f, y, f .* 4 ./ (3 .* (1 .+ w)))
         bG = a′ / 4 * G * cis(-k * X)
         Threads.@threads :greedy for j in 1:m
@@ -422,7 +432,7 @@ function _sigw_quadrature(K, weight, k, lo, hi; rtol)
     I = previous = 0.0
     for order in (12, 24, 48, 96, 192)
         I = _sigw_integral(K, weight, k, lo, hi, e, order)
-        abs(I - previous) <= rtol * abs(I) && break
+        _magnitude(I - previous) <= rtol * _magnitude(I) && break
         order == 192 && @warn "induced waves: integral not converged to rtol" k change = I / previous - 1
         previous = I
     end
@@ -431,14 +441,15 @@ end
 
 function _sigw_integral(K::F, weight::W, k, lo, hi, e, order) where {F,W}
     z, w = gauss(order)
-    part = zeros(length(e) - 1, order)
+    R = typeof(float(K(k, k) * weight(k, k)))
+    part = zeros(R, length(e) - 1, order)
     Threads.@threads for n in 1:order
         for m in 1:length(e)-1
             t = (e[m] + e[m+1]) / 2 + (e[m+1] - e[m]) / 2 * z[n]
             # |s| ≤ 1 with both wavenumbers inside (lo, hi); the integrand is even in s
             top = min(1.0, t + 1 - 2lo / k, 2hi / k - t - 1)
             top <= 0 && continue
-            acc = 0.0
+            acc = zero(R)
             for half in (0.0, 0.5), j in 1:order
                 s = top * (half + (1 + z[j]) / 4)
                 p, q = k * (t + s + 1) / 2, k * (t - s + 1) / 2

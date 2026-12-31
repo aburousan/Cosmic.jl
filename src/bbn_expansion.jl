@@ -17,10 +17,7 @@ Cook & Meyers, Phys. Rev. D 113, 043519 (2026).
 const BBN_OBSERVED = (DH=(2.547e-5, 0.029e-5), Y_p=(0.245, 0.003), Li7H=(1.6e-10, 0.3e-10))
 
 "Standard-Model energy density γ + e± + ν at photon temperature `T_γ` (MeV), in MeV⁴."
-function _ρ_standard(T_γ)
-    Tνe, Tνμ = nu_temperatures(T_γ)
-    _ρ_plasma(T_γ) + (7 / 8) * (π^2 / 15) * (Tνe^4 + 2 * Tνμ^4)
-end
+_ρ_standard(T_γ) = _ρ_plasma(T_γ) + _ρ_nu(nu_temperatures(T_γ))
 
 "Hat function `i` on the sorted nodes `x`; the end hats continue as constants."
 function _hat(x, i, y)

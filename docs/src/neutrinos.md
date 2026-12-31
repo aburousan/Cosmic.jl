@@ -6,16 +6,46 @@ CurrentModule = Cosmic
 
 ## The effective number of neutrino species
 
-``N_{\rm eff} = 3.044`` is usually quoted; here it can also be computed.
-`neff()` solves the neutrino decoupling era directly — the coupled evolution of
-the neutrino and electromagnetic temperatures through ``e^+e^-`` annihilation,
-including the finite-temperature QED corrections to the photon–electron
-equation of state (`qed_pressure`, `qed_energy_density`) and the
-energy-transfer integrals `F_ann` and `F_scat`. The no-oscillation value this
-yields, ``N_{\rm eff} = 3.0428``, is the honest output of the physics
-implemented; the remaining ``+0.001`` from flavour oscillations requires the
-full quantum-kinetic treatment. Passing `N_eff = :derived` to `cosmology()`
-uses the computed value instead of the standard 3.044.
+``N_{\rm eff} = 3.044`` is usually quoted; here it is calculated. [`neutrino_decoupling`](@ref) follows the
+density matrix ``\varrho_{\alpha\beta}(p)`` of the three flavours from 20 MeV through ``e^+e^-`` annihilation,
+
+```math
+\frac{\partial\varrho}{\partial t} - Hp\frac{\partial\varrho}{\partial p} = -i[\mathcal H, \varrho] + \mathcal I[\varrho],
+```
+
+with neutrino oscillations in vacuum and in the plasma, and the complete two-body collision term: scattering on
+electrons and positrons, annihilation, and scattering among neutrinos, with the full flavour structure and
+Pauli blocking. The plasma has its QED pressure to ``O(e^3)`` (`qed_pressure`). The oscillations are far faster
+than expansion and collisions and are averaged, which Froustey, Pitrou & Volpe
+([arXiv:2008.01074](https://arxiv.org/abs/2008.01074)) found to change ``N_{\rm eff}`` by ``10^{-6}``.
+
+| | ``N_{\rm eff}``, no oscillations | with oscillations |
+|---|---|---|
+| Cosmic.jl, parameters of Froustey et al. | 3.0433 | 3.0439 |
+| Froustey et al. (2020), table 1 | 3.0434 | 3.0440 |
+| Cosmic.jl, default parameters | | 3.04393 |
+| Bennett et al. ([arXiv:2012.02726](https://arxiv.org/abs/2012.02726)) | 3.04341 | 3.04398 |
+
+The effective temperatures of the three flavours agree with Froustey et al. to all five digits they print. The
+result changes by ``10^{-6}`` with the number of momenta, the quadrature, the tolerance and the initial temperature.
+QED corrections to the weak rates themselves are not included. Froustey et al. quote an estimate of
+``-0.001`` for them.
+
+The solution for the default parameters is shipped (`standard_qke_history`). Nucleosynthesis takes its expansion rate,
+its clock and the spectrum of ``\nu_e`` from it, and so does ``g_*(T)`` below 10 MeV. Versions up to 0.4.1 used
+three thermal spectra without oscillations here, which gave 3.0428 and a helium abundance that was
+``1.6\times10^{-4}`` lower. Passing `N_eff = :derived` to `cosmology()` uses the calculated value
+instead of the standard 3.044.
+
+Other mixing parameters or an inverted mass ordering need a new solution, which takes about a minute on many cores:
+
+```julia
+h = neutrino_decoupling(Δm²31 = -2.45e-3)
+qke_neff(h)
+bbn(ω_b = 0.02242, qke_history = h)
+```
+
+`load_flavor_density_history` reads the output of FortEPiaNO into the same form, for example for sterile neutrinos.
 
 ## Distribution functions
 
@@ -64,6 +94,6 @@ are consistent by construction. The warm-dark-matter species of
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["neff.jl"]
+Pages   = ["neff.jl", "neutrino_decoupling.jl", "neutrino_qke.jl"]
 Private = false
 ```

@@ -61,7 +61,7 @@ r_drag(r)                            # 147.2 Mpc — the BAO standard ruler
 | `species.jl` | γ, massless ν, **massive ν** (full Fermi-Dirac phase-space integral), CDM, baryons, curvature, dark energy with arbitrary w(a) |
 | `background.jl` | E(a), conformal time, all distances with correct curvature, ages |
 | `bbn.jl` | Big Bang nucleosynthesis: 63-reaction / 12-nuclide network, n↔p weak rates derived from the Born integral with Coulomb + radiative + finite-mass + thermal-QED corrections, Monte-Carlo error propagation (`bbn_mc`). Y_p and D/H are **solved for**, not read from a table |
-| `neutrino_qke.jl` | Momentum-dependent complex flavour-density matrices: checked FortEPiaNO ingestion, arbitrary flavour count/grid, exact Gauss–Laguerre energy reconstruction, mass-basis distributions for structure, and electron-flavour spectral corrections in BBN |
+| `neutrino_decoupling.jl`, `neutrino_qke.jl` | Neutrino decoupling momentum by momentum with flavour oscillations and the complete two-body collision term; N_eff, the ν spectra for BBN and structure formation. Also reads FortEPiaNO output |
 | `hyrec.jl` | Hydrogen recombination at HyRec-2020 accuracy: effective four-level atom from tabulated multilevel rates, SWIFT radiative-transfer correction |
 | `thermodynamics.jl` | Recombination (RECFAST 1.5 default, `hydrogen = :hyrec` for HyRec-2020), exotic energy injection (DM annihilation/decay), dark matter–baryon scattering, x_e, τ, visibility, sound horizon |
 | `nuclear_deposition.jl` | Post-BBN ³H beta-decay and ⁷Be recombination/electron-capture histories sourced by the solved nuclear abundances; electromagnetic energy only, with neutrino energy excluded |
@@ -334,7 +334,7 @@ Y_He is not an input. `cosmology(Yp = :bbn)` solves the nuclear network for it:
 
 ```julia
 b = bbn(ω_b = 0.02242, N_eff = 3.044)
-b.Y_p     # 0.24554   helium mass fraction
+b.Y_p     # 0.24569   helium mass fraction
 b.DH      # 2.44e-5   deuterium (PRIMAT chain; rates = :parthenope gives 2.50e-5)
 ```
 
@@ -363,13 +363,13 @@ Against both sBBN tables CLASS ships (τ_n = 878.4 s in all three codes):
 
 | ω_b | ΔN_eff | Cosmic | PRIMAT | diff | PArthENoPE | diff |
 |---|---|---|---|---|---|---|
-| 0.0224 | −1 | 0.23097 | 0.23127 | −0.13% | 0.23087 | +0.04% |
-| 0.0200 | 0 | 0.24443 | 0.24457 | −0.06% | 0.24422 | +0.09% |
-| 0.0224 | 0 | 0.24553 | 0.24567 | −0.06% | 0.24531 | +0.09% |
-| 0.0240 | 0 | 0.24618 | 0.24633 | −0.06% | 0.24597 | +0.09% |
-| 0.0224 | +1 | 0.25812 | 0.25816 | −0.01% | 0.25782 | +0.12% |
+| 0.0224 | −1 | 0.23112 | 0.23127 | −0.06% | 0.23087 | +0.11% |
+| 0.0200 | 0 | 0.24459 | 0.24457 | +0.01% | 0.24422 | +0.15% |
+| 0.0224 | 0 | 0.24568 | 0.24567 | +0.01% | 0.24531 | +0.15% |
+| 0.0240 | 0 | 0.24634 | 0.24633 | +0.00% | 0.24597 | +0.15% |
+| 0.0224 | +1 | 0.25828 | 0.25816 | +0.05% | 0.25782 | +0.18% |
 
-Within 0.13% of the PRIMAT table at every point (0.06% for ΔN_eff = 0) — the correct
+Within 0.06% of the PRIMAT table at every point (0.01% for ΔN_eff = 0) — the correct
 comparison, since the default chain *is* PRIMAT's — while the two reference codes
 disagree with each other by 0.15% at identical inputs.
 
@@ -378,12 +378,12 @@ compilation, which isolates the network solver itself from every data choice:
 
 | | Cosmic (`rates=:primat`) | PRyMordial | diff |
 |---|---|---|---|
-| Y_p | 0.245535 | 0.245612 | −0.03% |
-| D/H | 2.4375e-5 | 2.4365e-5 | +0.04% |
-| ³He/H | 1.0309e-5 | 1.0384e-5 | −0.7% |
-| ⁷Li/H | 5.488e-10 | 5.493e-10 | −0.10% |
+| Y_p | 0.245692 | 0.245612 | +0.03% |
+| D/H | 2.4387e-5 | 2.4365e-5 | +0.09% |
+| ³He/H | 1.0310e-5 | 1.0384e-5 | −0.7% |
+| ⁷Li/H | 5.489e-10 | 5.493e-10 | −0.07% |
 
-With `rates = :parthenope` the same network gives D/H = 2.5017e-5 against PArthENoPE's
+With `rates = :parthenope` the same network gives D/H = 2.5029e-5 against PArthENoPE's
 own published 2.51e-5 at these inputs (Pisanti et al 2021, eq. 16): −0.3%. The 2.6% D/H
 and 13% ⁷Li/H moves between the two configurations are the genuine spread between the
 compilations — mostly d(p,γ)³He and the d+d channels for deuterium, ³He(α,γ)⁷Be and the
@@ -396,8 +396,8 @@ propagated by `bbn_mc` (500 draws):
 
 | | value | 68% range of the draws |
 |---|---|---|
-| Y_p | 0.24554 | 0.24543 – 0.24564 |
-| D/H | 2.438e-5 | 2.411e-5 – 2.463e-5 |
+| Y_p | 0.24569 | 0.24559 – 0.24579 |
+| D/H | 2.439e-5 | 2.412e-5 – 2.464e-5 |
 | ³He/H | 1.031e-5 | 1.019e-5 – 1.044e-5 |
 | ⁷Li/H | 5.49e-10 | 5.18e-10 – 5.63e-10 |
 
@@ -420,7 +420,8 @@ the PRIMAT table that CLASS ships:
 | + solved decoupling history everywhere: T_νe in the weak rates, a(T_γ) as the clock, n_b/m̄ | −0.08% |
 | + one consistent rate compilation (PRIMAT chain) | −0.035% |
 | + QED interaction energy in the expansion rate of the network | −0.066% |
-| + spline instead of straight-line reading of the tabulated rates and clock | **−0.060%** |
+| + spline instead of straight-line reading of the tabulated rates and clock | −0.060% |
+| + ν decoupling solved momentum by momentum with oscillations, distorted ν_e spectrum in the weak rates | **+0.006%** |
 
 The finite-temperature correction is computed, not read: `bbn_thermal.jl` does the four
 integrals (thermal-photon exchange, differenced bremsstrahlung, thermal mass shift,
@@ -429,8 +430,7 @@ precomputed tables and use adaptive/Monte-Carlo integration — but a table is a
 not a new physical input. Cosmic's cache (`data/bbn/thermal_qed.dat`) is generated by
 `generate_thermal_cache()` from the same Brown–Sawyer integrands. The photon and
 bremsstrahlung pieces have an infrared cancellation and kinematic thresholds, so the
-production result is the Richardson limit `2L(256)-L(128)`. Regeneration is intentionally
-an offline, multi-core job (about an hour on a many-core machine), not a package-startup task.
+production result is the Richardson limit `2L(256)-L(128)`.
 
 Three things about this calculation fail *silently*, and all three did:
 
@@ -463,55 +463,31 @@ not decouple *quite* instantaneously, so when e± annihilate a little of their e
 leaks into the neutrinos instead of all of it going to the photons; and the e±γ plasma is
 not an ideal gas, so the amount of entropy that has to be dumped is not the free-field one.
 
-Neither reference code computes this. PRIMAT reads the neutrino history from precomputed
-NEVO tables; PRyMordial ships NUDEC_BSM's `nue_ann.txt`/`nue_scatt.txt` and interpolates.
-Here every ingredient is derived, and each is separately checkable:
+PRIMAT reads the neutrino history from precomputed NEVO tables, and PRyMordial ships the
+collision rates of NUDEC_BSM. Here the quantum kinetic equation is solved: every momentum of the
+three-flavour density matrix, with oscillations in vacuum and matter, and all two-body collisions
+with electrons, positrons and other neutrinos.
+
+| | without oscillations | with oscillations |
+|---|---|---|
+| Cosmic, parameters of Froustey et al. | 3.0433 | 3.0439 |
+| Froustey, Pitrou & Volpe 2020 | 3.0434 | 3.0440 |
+| Cosmic, default parameters | | **3.04393** |
+| Bennett et al. 2020 | 3.04341 | 3.04398 |
 
 | ingredient | how | check |
 |---|---|---|
 | QED plasma pressure | closed form: Frenkel–Galitskii–Migdal at O(e²), Blaizot ring at O(e³) | **0.03%** vs PRIMAT's table, 0.005–40 MeV |
-| \|M\|² for e⁺e⁻ → νν̄ | FeynCalc | — |
-| \|M\|² for νe → νe | FeynCalc | mₑ² term flips sign vs annihilation (crossing) |
-| 2-body massless phase space | analytic tensor reduction | reproduces its own trace |
-| F_ann(T) | phase-space integral of the matrix element | **<1%** vs NUDEC_BSM for T ≥ 1 MeV |
-| F_scat(T) | full 2→2 collision integral with CM boost | detailed balance = 3.8e-17; **0.1–0.4%** vs NUDEC_BSM |
-
-The O(e³) term deserves a note: it is *half-integer* order in α, not O(e⁴), because the
-soft-photon loop is infrared divergent order by order and has to be Debye-resummed. A
-straight perturbative expansion in α never produces it.
-
-The check worth trusting is the flavour split. g_L has opposite sign for ν_e and ν_μ, so
-the g_L g_R mₑ² term enters with opposite sign, and the finite-mass corrections come out
-genuinely *different* (F_ann = 0.988 vs 0.953 at 1 MeV). Nothing tells the code to do that
-— it falls out of the matrix element. A sign error there would still give plausible
-numbers, just identical ones.
-
-Every load-bearing formula was re-derived independently (Mathematica, FORM, or
-symbolic algebra in Julia) rather than trusted from a single source.
-
-## Neutrino flavour-density matrices
-
-The native three-temperature `neff()` solve remains a transparent
-no-oscillation calculation and gives \(N_{\rm eff}\simeq3.0428\).  For the full
-momentum-dependent oscillation problem, Cosmic consumes the public FortEPiaNO
-serialization rather than replacing the collision operator by a fitted
-relaxation rate:
+| collision kernels | exact integrals over the exchanged momentum | 1e-7 vs the D functions in appendix A of Bennett et al. |
+| collision term | full matrix structure and Pauli blocking | equilibrium is stationary to 1e-14; energy conserved to 1e-6 |
 
 ```julia
-qke = standard_qke_history()
-qke_neff(qke)                              # 3.043523644
-ρey = flavor_density_matrix(qke, qke.x[end], qke.y[10])
+qke = standard_qke_history()               # the shipped solution, used by bbn() and g_star_ρ()
+qke_neff(qke)                              # 3.04393
 ν1 = qke_distribution(qke, 1; basis=:mass)
-bqke = bbn(ω_b=0.02242, qke_history=qke)
+h = neutrino_decoupling(Δm²31 = -2.45e-3)  # inverted ordering; about a minute on many cores
+bbn(ω_b = 0.02242, qke_history = h)
 ```
-
-Loading verifies every component grid, reconstructs the Hermitian lower
-triangle, and checks positivity and the fermionic occupation bound.  The
-independent \(\int dy\,y^3\operatorname{Tr}\rho\) reconstruction agrees with
-FortEPiaNO's stored \(N_{\rm eff}\) to \(5\times10^{-10}\) relative.  The
-bundled standard history is only a convenience: the same API reads other
-FortEPiaNO flavour counts, mixing configurations, time grids, and momentum
-grids.  Cosmic does not vendor FortEPiaNO source code.
 
 ## Not done yet
 
@@ -522,10 +498,9 @@ Being precise about this, because "does what CLASS and CAMB do combined" is not 
 - **GPU**: the projection of flat spectra (scalar and tensor) and the kernel of induced gravitational waves.
   The Boltzmann hierarchies are solved on CPU threads.
 - The dominant late-time (reionization + structure formation) contribution to the y-distortion.
-- **Asymmetric QKE histories** — the public FortEPiaNO reference assumes zero
-  primordial lepton asymmetry. Unequal neutrino/antineutrino flavour matrices
-  require a backend evolving separate \(\rho\) and \(\bar\rho\) collision
-  operators; Cosmic refuses to infer them from unequal mass-slot chemical potentials.
+- **Neutrino decoupling with a lepton asymmetry.** The solution assumes none. BBN with ξ_ν ≠ 0 applies its
+  spectral distortions to the degenerate spectra.
+- **QED corrections to the weak rates of neutrino decoupling**, estimated in the literature at about −0.001 in N_eff.
 
 ## Contributing
 

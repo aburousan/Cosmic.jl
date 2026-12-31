@@ -22,24 +22,28 @@ others.
 using StaticArrays: SMatrix, SVector
 
 "Momentum nodes of all massive species. `weight` is 3H₀² Ω_rel w q²/∫q³f₀, so that 8πGa²ρ = Σ weight·ε·f/a²."
-struct NeutrinoNodes
+struct NeutrinoNodes{T}
     q::Vector{Float64}
-    y::Vector{Float64}              # mass in units of the present temperature
+    y::Vector{T}                    # mass in units of the present temperature
     f0::Vector{Float64}
     d::Vector{Float64}
     e::Vector{Float64}
-    weight::Vector{Float64}
+    weight::Vector{T}
 end
 
 function NeutrinoNodes(c::Cosmology, nq::Int)
-    out = NeutrinoNodes((Float64[] for _ in 1:6)...)
+    H0² = Constants.H0_in_invMpc(c.h)^2
     # species with the same mass and spectrum behave alike
-    species = Dict{Any,Float64}()
+    species = []
+    same(a, b) = iszero(_magnitude(a.y1 - b.y1)) && a.dist == b.dist && a.F_norm == b.F_norm
     for s in get_all_species(c, MassiveNeutrinos)
-        key = (Float64(s.y1), s.dist, Float64(s.F_norm))
-        species[key] = get(species, key, 0.0) + s.Ω_rel
+        i = findfirst(e -> same(e[1], s), species)
+        i === nothing ? push!(species, (s, s.Ω_rel)) : (species[i] = (species[i][1], species[i][2] + s.Ω_rel))
     end
-    for ((y, dist, norm), Ω) in sort!(collect(species); by=p -> p[1][1])
+    T = mapreduce(e -> typeof(e[1].y1 * H0² * e[2]), promote_type, species; init=typeof(float(H0²)))
+    out = NeutrinoNodes{T}(Float64[], T[], (Float64[] for _ in 1:3)..., T[])
+    for (s, Ω) in sort!(species; by=e -> _value(e[1].y1))
+        y, dist, norm = s.y1, s.dist, s.F_norm
         grid = MassiveNuGrid(nq; dist)
         for (q, w, f0, slope) in zip(grid.q, grid.w, grid.f0, grid.dlnf0)
             push!(out.q, q)
@@ -47,7 +51,7 @@ function NeutrinoNodes(c::Cosmology, nq::Int)
             push!(out.f0, f0)
             push!(out.d, f0 * slope)
             push!(out.e, f0 * (slope^2 + q * ForwardDiff.derivative(x -> nu_dlnf0(dist, x), q)))
-            push!(out.weight, 3 * Constants.H0_in_invMpc(c.h)^2 * Ω * w * q^2 / norm)
+            push!(out.weight, 3H0² * Ω * w * q^2 / norm)
         end
     end
     out
@@ -57,12 +61,12 @@ Base.length(ν::NeutrinoNodes) = length(ν.q)
 Base.isempty(ν::NeutrinoNodes) = isempty(ν.q)
 
 "Velocity, weight of the energy, and v/χ with its slope at the collocation points, `[node, stage, step]`."
-struct NeutrinoTimes
-    nodes::NeutrinoNodes
-    v::Array{Float64,3}
-    ρ::Array{Float64,3}
-    cot::Array{Float64,3}
-    dcot::Array{Float64,3}
+struct NeutrinoTimes{T,M}
+    nodes::NeutrinoNodes{M}
+    v::Array{T,3}
+    ρ::Array{T,3}
+    cot::Array{T,3}
+    dcot::Array{T,3}
 end
 
 _speed(ν, i, a) = 1 / sqrt(1 + (a * ν.y[i] / ν.q[i])^2)
@@ -73,7 +77,8 @@ that closes the hierarchy. The start is relativistic.
 """
 function NeutrinoTimes(ν::NeutrinoNodes, x0, η0, xs, h, ℋ)
     n = length(ν)
-    v, ρ, cot, dcot = (zeros(n, size(xs)...) for _ in 1:4)
+    T = promote_type(eltype(ν.y), eltype(ν.weight), typeof(η0), eltype(ℋ))
+    v, ρ, cot, dcot = (zeros(T, n, size(xs)...) for _ in 1:4)
     a = exp.(xs)
     for i in 1:n
         s = (exp(x0) * ν.y[i] / ν.q[i])^2
@@ -117,26 +122,26 @@ The unknowns of a node, ordered by multipole, form a block tridiagonal system of
 each collocation point. `response[i][n][r, q]` is what the unknowns `n` = ℓ - m + 1 of node `i` gain from
 a unit of metric quantity `r` at point `q`, and `K` the same for the moments (energy, momentum, stress).
 """
-struct NodeStep
+struct NodeStep{T}
     m::Int
     top::Int
-    inverse::Matrix{SMatrix{3,3,Float64,9}}     # [n, node]
-    lower::Matrix{SMatrix{3,3,Float64,9}}
-    upper::Matrix{SMatrix{3,3,Float64,9}}
-    response::Array{SMatrix{3,3,Float64,9},3}   # [n, node, r]
-    K::Array{SMatrix{3,3,Float64,9},2}          # [moment, r]
+    inverse::Matrix{SMatrix{3,3,T,9}}     # [n, node]
+    lower::Matrix{SMatrix{3,3,T,9}}
+    upper::Matrix{SMatrix{3,3,T,9}}
+    response::Array{SMatrix{3,3,T,9},3}   # [n, node, r]
+    K::Array{SMatrix{3,3,T,9},2}          # [moment, r]
 end
 
-function NodeStep(m, top, nodes)
-    B = SMatrix{3,3,Float64,9}
-    NodeStep(m, top, (zeros(B, top - m + 1, nodes) for _ in 1:3)..., zeros(B, top - m + 1, nodes, 2),
+function NodeStep(T, m, top, nodes)
+    B = SMatrix{3,3,T,9}
+    NodeStep{T}(m, top, (zeros(B, top - m + 1, nodes) for _ in 1:3)..., zeros(B, top - m + 1, nodes, 2),
         zeros(B, 3, 2))
 end
 
 "[a_pq h c_q]: the weights with which the values `c` at the collocation points enter the stages."
-@inline _stage_weights(h, c) = SMatrix{3,3,Float64,9}(ntuple(n -> h * _RADAU_A[mod1(n, 3), (n+2)÷3] * c[(n+2)÷3], Val(9)))
+@inline _stage_weights(h, c) = SMatrix{3,3,typeof(h * c[1]),9}(ntuple(n -> h * _RADAU_A[mod1(n, 3), (n+2)÷3] * c[(n+2)÷3], Val(9)))
 @inline _at_stages(f) = SVector(f(1), f(2), f(3))
-@inline _diagonal(x::SVector{3}) = SMatrix{3,3,Float64,9}(x[1], 0, 0, 0, x[2], 0, 0, 0, x[3])
+@inline _diagonal(x::SVector{3,T}) where {T} = SMatrix{3,3,T,9}(x[1], 0, 0, 0, x[2], 0, 0, 0, x[3])
 
 function _factorize_nodes!(N::NodeStep, k, t, j)
     ν, h, m, top = t.ν, t.h[j], N.m, N.top
@@ -251,7 +256,7 @@ function _node_sources!(S, s, N::NodeStep, g1, g2, ν::NeutrinoTimes, ℋ, i, j,
     fill!(S, 0.0)
     m, k, L1 = s.m, s.k, s.lmax + 1
     nt = length(s.k1)
-    zero_leg = zeros(nt)
+    zero_leg = zeros(eltype(S), nt)
     φ1, φ2, ψ1, ψ2, φ̇1, φ̇2 = (view(g, :, v) for v in (_FO_φ, _FO_ψ, _FO_φ̇) for g in (g1, g2))
     for node in 1:length(ν.nodes)
         v, d = ν.v[node, i, j], ν.nodes.d[node]

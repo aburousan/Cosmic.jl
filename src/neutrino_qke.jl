@@ -8,10 +8,8 @@ neutrino-decoupling calculations is
 
 where `x = mₑ a`, `y = p a`, `z = Tγ a`, and `ϱ` is Hermitian in flavour
 space.  `H_eff` contains the vacuum, charged-lepton, and neutrino mean-field
-terms; `C` is the full weak collision operator.  This file deliberately does
-not replace `C` by a hand-tuned relaxation rate.  It reads the public
-FortEPiaNO serialization of a solved QKE and exposes it through a checked,
-backend-independent Cosmic API.
+terms; `C` is the full weak collision operator.  neutrino_decoupling.jl solves it.
+This file holds the result, and reads the output of FortEPiaNO into the same form.
 
 References:
 
@@ -35,11 +33,11 @@ A momentum-dependent, Hermitian neutrino density-matrix history.
 
 Array dimensions are `rho[time, momentum, flavour, flavour]`.  `x = mₑa`,
 `y = pa`, `z = Tγa`, and `w` is FortEPiaNO's effective comoving neutrino
-temperature.  `mass_occupation`, when present, contains the instantaneous
+temperature (1 in Cosmic's own solution).  `mass_occupation`, when present, contains the instantaneous
 matter/mass-basis diagonal occupations with dimensions
 `[time, momentum, state]`.  `momentum_weights`, when present, are the
 generalized Gauss--Laguerre weights for directly integrating `y³ ϱ` on the
-stored grid.
+stored grid. `decoupling` holds the clock and the effective temperatures as splines.
 """
 struct FlavorDensityHistory{T<:AbstractFloat}
     x::Vector{T}
@@ -51,25 +49,37 @@ struct FlavorDensityHistory{T<:AbstractFloat}
     neff::Union{Nothing,Vector{T}}
     momentum_weights::Union{Nothing,Vector{T}}
     source::String
+    decoupling::DecouplingHistory
+end
+
+function FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source)
+    # ∫y³ϱ dy = (7π⁴/120) (T_ν a)⁴
+    zν = [(120 / (7π^4) * _qke_energy(y, real.(@view rho[j, :, i, i]), momentum_weights))^(1 / 4)
+          for j in eachindex(x), i in axes(rho, 3)]
+    FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source,
+        DecouplingHistory(x, _ME_MEV .* z ./ x, _ME_MEV .* zν ./ x))
+end
+
+"∫y³f dy of one spectrum."
+function _qke_energy(y, f, weights)
+    weights === nothing || return sum(weights .* f)
+    # Interpolating f itself between sparse Gauss-Laguerre nodes overestimates the integral at the
+    # percent level; its slowly varying ratio to the Fermi-Dirac function does not.
+    distortions = f ./ _qke_fd0.(y) .- 1
+    quadgk(q -> q^3 * first(_qke_distortion_profile(y, distortions, q)), 0.0, last(y) + 20; rtol=2e-8)[1]
 end
 
 Base.length(h::FlavorDensityHistory) = length(h.x)
 flavor_count(h::FlavorDensityHistory) = size(h.rho, 3)
 
-const _STANDARD_QKE_DIR = joinpath(
-    @__DIR__, "..", "data", "neutrino_qke", "standard_fortepiano")
-
 """
-    standard_qke_history(; validate=true)
+    standard_qke_history()
 
-Load Cosmic's bundled Standard-Model three-flavour FortEPiaNO reference
-history.  This is a solved, momentum-dependent zero-asymmetry QKE history,
-not a fitted relaxation model.  Pass a different output directory to
-[`load_flavor_density_history`](@ref) for other flavour counts, mixing
-parameters, grids, or collision configurations.
+Neutrino decoupling in the Standard Model with three flavours and no lepton asymmetry, solved by
+[`neutrino_decoupling`](@ref) with its default parameters and shipped with the package. Everything that
+depends on the decoupling uses it: nucleosynthesis, the weak rates, g_*(T) and [`N_eff_sm`](@ref).
 """
-standard_qke_history(; validate=true) =
-    load_flavor_density_history(_STANDARD_QKE_DIR; validate)
+standard_qke_history() = _STANDARD_QKE
 
 function _qke_table(file)
     isfile(file) || throw(ArgumentError("missing QKE table: $file"))
@@ -287,45 +297,20 @@ function flavor_density_matrix(h::FlavorDensityHistory, x, y)
 end
 
 "Physical photon temperature in MeV at QKE time `x`."
-function qke_photon_temperature(h::FlavorDensityHistory, x)
-    i0, i1, t = _qke_bracket(h.x, x, "x")
-    z = (1 - t) * h.z[i0] + t * h.z[i1]
-    _ME_MEV * z / x
-end
+qke_photon_temperature(h::FlavorDensityHistory, x) = _ME_MEV * _qke_linear(h.x, h.z, x) / x
 
+"QKE time `x` at photon temperature `Tγ` (MeV)."
 function qke_scale_variable(h::FlavorDensityHistory, Tγ)
     Tγ > 0 || throw(DomainError(Tγ, "photon temperature must be positive"))
-    temperatures = _ME_MEV .* h.z ./ h.x
-    all(diff(temperatures) .< 0) ||
-        throw(ArgumentError("QKE photon-temperature history must decrease monotonically"))
-    if Tγ >= temperatures[1]
-        return h.x[1] * temperatures[1] / Tγ
-    elseif Tγ <= temperatures[end]
-        return h.x[end] * temperatures[end] / Tγ
-    end
-    ascending_T = reverse(temperatures)
-    ascending_x = reverse(h.x)
-    exp(_qke_linear(log.(ascending_T), log.(ascending_x), log(Tγ)))
+    exp(_lnx(h.decoupling, log(Tγ)))
 end
 
 "Scale factor normalized to `a=1` at the supplied present CMB temperature."
-function qke_scale_factor(h::FlavorDensityHistory, Tγ; Tcmb=2.7255)
-    T0 = Tcmb * Constants.K_to_eV * 1e-6
-    qke_scale_variable(h, Tγ) / qke_scale_variable(h, T0)
-end
+qke_scale_factor(h::FlavorDensityHistory, Tγ; Tcmb=2.7255) = _scale_factor_at(h.decoupling, Tγ, Tcmb)
 
-"Effective neutrino temperature `mₑ w/x` in MeV at photon temperature `Tγ`."
-function qke_neutrino_temperature(h::FlavorDensityHistory, Tγ)
-    x = qke_scale_variable(h, Tγ)
-    w = if x <= h.x[1]
-        h.w[1]
-    elseif x >= h.x[end]
-        h.w[end]
-    else
-        _qke_linear(h.x, h.w, x)
-    end
-    _ME_MEV * w / x
-end
+"Temperature in MeV of the thermal spectrum with the energy density of `flavor`, at photon temperature `Tγ`."
+qke_neutrino_temperature(h::FlavorDensityHistory, Tγ; flavor=1) =
+    _nu_temperatures(h.decoupling, log(Tγ))[flavor]
 
 """
     qke_occupation(history, state, energy, Tγ; basis=:flavour)
@@ -366,33 +351,11 @@ function qke_occupation(h::FlavorDensityHistory, state::Integer, energy, Tγ;
 end
 
 function _qke_neff_integral(h::FlavorDensityHistory, x)
-    integral = if h.momentum_weights === nothing
-        # Interpolate the diagonal occupations onto the node grid at time x, then
-        # integrate y³ Trϱ by reconstructing the spectrum from its slowly varying
-        # distortion δ = Trϱ/(n_f f_FD) − 1. Integrating flavor_density_matrix
-        # directly interpolates the raw occupation between the sparse Gauss--
-        # Laguerre nodes, which overestimates ∫y³f at the percent level (the same
-        # reason _qke_profile exists). The distortion profile is regular at y=0
-        # and holds δ fixed in the exponentially suppressed tail, so a single
-        # quadrature over [0, y_tail] needs no separate origin or tail term.
-        ix0, ix1, tx = _qke_bracket(h.x, x, "x")
-        nf = size(h.rho, 3)
-        tr_nodes = zeros(length(h.y))
-        for i in 1:nf
-            tr_nodes .+= (1 - tx) .* real.(@view h.rho[ix0, :, i, i]) .+
-                         tx .* real.(@view h.rho[ix1, :, i, i])
-        end
-        trace_distortion = tr_nodes ./ (nf .* _qke_fd0.(h.y)) .- 1
-        g(y) = y^3 * nf * first(_qke_distortion_profile(h.y, trace_distortion, y))
-        quadgk(g, 0.0, last(h.y) + 20; rtol=2e-8)[1]
-    else
-        sum(eachindex(h.y)) do iy
-            h.momentum_weights[iy] *
-                real(sum(diag(flavor_density_matrix(h, x, h.y[iy]))))
-        end
-    end
+    integral(j) = sum(_qke_energy(h.y, real.(@view h.rho[j, :, i, i]), h.momentum_weights)
+                      for i in axes(h.rho, 3))
+    i0, i1, t = _qke_bracket(h.x, x, "x")
     z = _qke_linear(h.x, h.z, x)
-    (11 / 4)^(4 / 3) / z^4 * (120 / (7π^4)) * integral
+    (11 / 4)^(4 / 3) / z^4 * (120 / (7π^4)) * ((1 - t) * integral(i0) + t * integral(i1))
 end
 
 function _qke_linear(grid, values, q)
@@ -518,78 +481,32 @@ function qke_distribution(h::FlavorDensityHistory, state::Integer;
     TabulatedNu(f0, dlnf0)
 end
 
+"Ratio of a spectrum to 1/(e^y + 1), less one, at photon temperature `Tγ`; and `x` there."
 function _qke_flavor_spectrum(h::FlavorDensityHistory, flavor, Tγ)
-    1 <= flavor <= flavor_count(h) ||
-        throw(BoundsError(1:flavor_count(h), flavor))
     x = qke_scale_variable(h, Tγ)
-    i0, i1, tx = if x <= h.x[1]
-        (1, 1, 0.0)
-    elseif x >= h.x[end]
-        (length(h.x), length(h.x), 0.0)
-    else
-        _qke_bracket(h.x, x, "x")
-    end
-    values = (1 - tx) .* collect(real.(@view h.rho[i0, :, flavor, flavor])) .+
-             tx .* collect(real.(@view h.rho[i1, :, flavor, flavor]))
-    w = (1 - tx) * h.w[i0] + tx * h.w[i1]
-    distortions = values ./ _qke_fd0.(h.y) .- 1
-    x, w, distortions
+    i0, i1, tx = _qke_bracket(h.x, clamp(x, first(h.x), last(h.x)), "x")
+    x, [((1 - tx) * real(h.rho[i0, i, flavor, flavor]) + tx * real(h.rho[i1, i, flavor, flavor])) /
+        _qke_fd0(h.y[i]) - 1 for i in eachindex(h.y)]
 end
 
 """
     weak_rate(Tγ, history::FlavorDensityHistory, τn;
               direction=1, thermal=true, flavor=1)
 
-Evaluate an `n ↔ p` rate with the solved electron-flavour occupation.  The
-spectral contribution follows the NEVO/PRIMAT table prescription: replace the
-equilibrium neutrino occupation in the Born kernel by `δf`, with the exact
-initial-state/Pauli-blocking sign, and multiply it by the same Coulomb and
-zero-temperature radiative factors as the base rate.  PRIMAT's table mode
-does not add spectral-distortion cross terms to the finite-nucleon-mass or
-finite-temperature QED corrections, so neither does this method.
+`n ↔ p` rate with the solved electron-flavour spectrum. The difference between the spectrum and the
+thermal one of the same energy density enters the Born rate, in the initial state or in the Pauli
+blocking, and carries the Coulomb and radiative factors. The finite-nucleon-mass and thermal
+QED corrections use the thermal spectrum (Froustey & Pitrou 2020, arXiv:1912.09378).
 """
-function weak_rate(Tγ, h::FlavorDensityHistory, τn;
-    direction=1, thermal=true, flavor=1, ξ_ν=0.0)
-
-    iszero(ξ_ν) || throw(ArgumentError(
-        "a zero-asymmetry QKE history cannot be combined with ξ_ν ≠ 0"))
+function weak_rate(Tγ, h::FlavorDensityHistory, τn; direction=1, thermal=true, flavor=1, ξ_ν=0.0)
     direction in (-1, 1) ||
         throw(ArgumentError("direction must be +1 (n→p) or -1 (p→n)"))
-    xqke, w, distortions = _qke_flavor_spectrum(h, flavor, Tγ)
-    Tν = _ME_MEV * w / xqke
-
-    x = _ME_MEV / Tγ
-    xν = xqke / w
-    s = direction
-    pmax = 50 * (1 + max(Tγ, Tν) / _ME_MEV)
-    nodes, weights = _gauss_rule(200)
-    half = pmax / 2
-    acc = 0.0
-
-    χ(en) = begin
-        enν = en - s * _q_np
-        enν^2 * _fd(enν, xν) * _fd(-en, x)
-    end
-
-    function delta_chi(en)
-        enν = en - s * _q_np
-        y = abs(enν) * xqke
-        actual = first(_qke_distortion_profile(h.y, distortions, y))
-        equilibrium = _fd(abs(enν), xν)
-        signed_delta = enν < 0 ? equilibrium - actual : actual - equilibrium
-        enν^2 * signed_delta * _fd(-en, x)
-    end
-
-    @inbounds for i in eachindex(nodes)
-        p = half * (nodes[i] + 1)
-        en = sqrt(p^2 + 1)
-        b = p / en
-        cp = _weak_correction(b, en, abs(s * _q_np - en), s, 1)
-        cm = _weak_correction(b, en, abs(s * _q_np + en), s, -1)
-        acc += half * weights[i] * p^2 * (
-            (χ(en) + _chi_fm(en, p, x, xν, s, 0.0) + delta_chi(en)) * cp +
-            (χ(-en) + _chi_fm(-en, p, x, xν, s, 0.0) + delta_chi(-en)) * cm)
-    end
-    thermal && (acc += _thermal_lookup(Tγ, s, 0.0))
-    acc / (τn * _FN)
+    1 <= flavor <= flavor_count(h) ||
+        throw(BoundsError(1:flavor_count(h), flavor))
+    x, distortions = _qke_flavor_spectrum(h, flavor, Tγ)
+    Tν = qke_neutrino_temperature(h, Tγ; flavor)
+    thermal_spectrum(E) = 1 / (exp(E * _ME_MEV / Tν) + 1)
+    distortion(E) = E * x > last(h.y) ? 0.0 :
+        first(_qke_distortion_profile(h.y, distortions, E * x)) / thermal_spectrum(E) - 1
+    weak_rate(Tγ, Tν, τn; direction, thermal, ξ_ν, distortion)
 end

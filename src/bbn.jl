@@ -79,6 +79,16 @@ the last cell of a table in ln a is today.
 """
 _smooth_table(xs::AbstractRange, ys) = cubic_spline_interpolation(xs, _uniform(ys); bc=Free(OnGrid()), extrapolation_bc=Line())
 
+"Lagrange weights that read samples at `xs` off at `x`, through the nearest `N` nodes."
+function _lagrange(xs, x, ::Val{N}) where {N}
+    i0 = clamp(searchsortedlast(xs, x) - N ÷ 2 + 1, 1, length(xs) - N + 1)
+    idx = ntuple(m -> i0 + m - 1, Val(N))
+    w = ntuple(Val(N)) do m
+        prod(q == m ? 1.0 : (x - xs[idx[q]]) / (xs[idx[m]] - xs[idx[q]]) for q in 1:N)
+    end
+    idx, w
+end
+
 "Cubic spline of a smooth function known at the increasing, uneven nodes `xs`."
 function _smooth_table(xs, ys)
     grid = range(first(xs), last(xs); length=length(xs))
@@ -574,16 +584,23 @@ n→p (`direction = +1`) or p→n (`direction = -1`) conversion rate in 1/s.
     χ(E) = E_ν² · g_ν(E_ν, x_ν) · g(-E, x),   E_ν = E - s·q
 
 Temperatures in MeV. See the module docstring for why the χ(E) + χ(-E) form is the
-right way to write this.
+right way to write this. `distortion(E_ν)` is the relative departure of the
+ν_e spectrum from the thermal one, for the Born rate.
 """
-function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0)
+function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, distortion=nothing)
     x = _ME_MEV / T_γ
     xν = _ME_MEV / T_ν
     s = direction
 
     χ(E) = begin
         Eν = E - s * _q_np
-        Eν^2 * _fd(Eν, xν, s * ξ_ν) * _fd(-E, x)
+        # for E_ν < 0 the neutrino is in the final state and 1 - f(|E_ν|) counts
+        fν = _fd(Eν, xν, s * ξ_ν)
+        if distortion !== nothing
+            δ = distortion(abs(Eν))
+            fν += Eν < 0 ? -(1 - fν) * δ : fν * δ
+        end
+        Eν^2 * fν * _fd(-E, x)
     end
 
     # Gauss-Legendre on p ∈ [0, pmax]. The integrand is cut off by the Fermi factors
@@ -684,7 +701,7 @@ end
 
 """
     bbn(; ω_b = 0.02242, ω_m = 0, N_eff = nothing, τ_n = 878.4, ξ_ν = 0,
-        qke_history = nothing, qke_electron_flavor = 1,
+        qke_history = standard_qke_history(), qke_electron_flavor = 1,
         T9_weak = 100, T9_start = 10, T9_end = 0.005)
 
 Integrate the nuclear network and return the primordial abundances.
@@ -703,14 +720,12 @@ computes that value from the cosmology automatically.
 finite-temperature Brown-Sawyer QED term. It defaults to `true`; the Born,
 zero-temperature radiative, Coulomb, and finite-nucleon-mass terms remain active.
 
-`qke_history` supplies a checked [`FlavorDensityHistory`](@ref).  Its exact
-energy density, scale-factor history, and electron-flavour occupation then
-replace the effective-temperature decoupling backend consistently.  Since the
-public FortEPiaNO history has zero lepton asymmetry, this mode rejects
-`ξ_ν != 0`.  If `N_eff` is omitted it is taken from the final QKE history;
-an explicit different value represents additional or missing free radiation.
-`qke_electron_flavor` identifies the weak-interaction electron flavour in a
-backend with arbitrary flavour ordering.
+`qke_history` replaces the solved decoupling of the neutrinos, [`standard_qke_history`](@ref), by
+another [`FlavorDensityHistory`](@ref): from [`neutrino_decoupling`](@ref) with other parameters, or from
+FortEPiaNO. Its energy density, scale factor and ν_e spectrum are used. `N_eff` defaults to the value of
+the history, and the difference to an explicit value is additional or missing free radiation. These
+histories have no lepton asymmetry; with `ξ_ν ≠ 0` their relative distortions multiply the
+degenerate spectrum. `qke_electron_flavor` is the index of the electron flavour.
 
 The integration variable is ln T9 rather than time. Time never appears explicitly:
 a·T_ν is constant, so H = -dln T_ν/dt gives dt/dln T_γ = -(dln T_ν/dln T_γ)/H, and the
@@ -726,7 +741,7 @@ the network responds to, is ω_b/Tcmb³ up to constants.
 """
 function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     Tcmb=_TCMB_REF,
-    qke_history=nothing, qke_electron_flavor=1,
+    qke_history=standard_qke_history(), qke_electron_flavor=1,
     ρ_extra=_zero_ρ, friedmann=_gr_friedmann,
     thermal_weak=true,
     network=:full,          # :full (63 reactions, 12 nuclides) or :small (12, 8)
@@ -735,13 +750,11 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     reltol=1e-10, abstol=1e-25, return_sol=false, alg=KenCarp4(autodiff=AutoFiniteDiff()),
     _net=nothing)           # a pre-sampled network, for bbn_mc
 
-    qke_history !== nothing && !iszero(ξ_ν) &&
-        throw(ArgumentError("qke_history assumes zero lepton asymmetry; ξ_ν must be zero"))
-    qke_history !== nothing &&
-        !(1 <= qke_electron_flavor <= flavor_count(qke_history)) &&
+    1 <= qke_electron_flavor <= flavor_count(qke_history) ||
         throw(BoundsError(1:flavor_count(qke_history), qke_electron_flavor))
-    qke_reference_neff = qke_history === nothing ? 3.044 : qke_neff(qke_history)
-    N_eff = N_eff === nothing ? qke_reference_neff : float(N_eff)
+    decoupling = qke_history.decoupling
+    history_neff = qke_neff(qke_history)
+    N_eff = N_eff === nothing ? history_neff : float(N_eff)
 
     net = _net === nothing ? _network(network; rates) : _net
     sym = [_symmetry(r.reactants) for r in net]
@@ -764,8 +777,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     n_b0 = ω_b * ρ_c0_over_h2 / m_per_nucleon   # cm⁻³, nucleon count
 
     # a(T_γ), normalised to the photon temperature this cosmology has today.
-    a_of(T_γ) = qke_history === nothing ?
-        scale_factor_at(T_γ; Tcmb) : qke_scale_factor(qke_history, T_γ; Tcmb)
+    a_of(T_γ) = _scale_factor_at(decoupling, T_γ, Tcmb)
 
     # ρ_b(T) from n_b ∝ a⁻³, with a taken from the decoupling solve.
     #
@@ -800,41 +812,21 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # very small during BBN, but carrying it makes the background bookkeeping exact and
     # avoids silently switching cosmologies at the nuclear-network boundary. Vacuum energy
     # or a modified expansion law belongs in `ρ_extra`/`friedmann`.
-    # The neutrino sector comes from the *solved* decoupling history, not from a model of
-    # it. `nu_temperatures(T_γ)` returns T_νe and T_νμ as computed by `neff()`: the actual
-    # non-instantaneous decoupling, with the e± annihilation energy leaking into the
-    # neutrinos exactly as fast as the collision integrals say it does.
-    #
-    # This replaces two approximations at once. There used to be an instantaneous-decoupling
-    # T_ν/T_γ from entropy conservation, and on top of it a hand-built ramp taking N_eff
-    # from 3.000 to 3.044 across the annihilation. The ramp reproduced the endpoints by
-    # construction and the path between them by assumption -- and since freeze-out happens
-    # *during* that path, the path is the part that matters. Now there is no ramp: the
-    # temperatures are read off the trajectory.
+    # The neutrinos come from the solved decoupling, in which part of the energy of the e±
+    # leaks into them while the weak interactions freeze out.
     #
     # Anything beyond the three Standard-Model neutrinos (dark radiation, a light relic) is
     # a genuine extra species, present throughout and not part of this history.
-    ΔN_extra = N_eff - qke_reference_neff
+    ΔN_extra = N_eff - history_neff
 
     function hubble(T_γ)                          # 1/s
-        ρν, reference_flavours = if qke_history === nothing
-            Tνe, Tνμ = nu_temperatures(T_γ)
-            # ρ_ν from the actual per-flavour temperatures. ν_e runs hotter than ν_μ.
-            ((7 / 8) * (π^2 / 15) * (Tνe^4 + 2 * Tνμ^4), 3)
-        else
-            xqke = clamp(qke_scale_variable(qke_history, T_γ),
-                first(qke_history.x), last(qke_history.x))
-            Neff_at_T = qke_neff(qke_history, xqke)
-            ρ = Neff_at_T * (7 / 8) * (π^2 / 15) *
-                (4 / 11)^(4 / 3) * T_γ^4
-            (ρ, flavor_count(qke_history))
-        end
+        ρν = _ρ_nu(_nu_temperatures(decoupling, log(T_γ)))
         # Extra relativistic species, in the convention of the sBBN tables: ΔN = 1 is
         # one full species mimicking a decoupled neutrino, so it carries the *average*
         # per-flavour ν energy density -- not a third of one
         # flavour. Getting this factor wrong leaves ΔN = 0 untouched and quietly
         # triples out of the Y_p response to dark radiation.
-        ρν *= 1 + ΔN_extra / reference_flavours
+        ρν *= 1 + ΔN_extra / flavor_count(qke_history)
         # The plasma density includes the QED interaction energy, as it does in the
         # decoupling solve that supplies T_ν(T_γ) and a(T_γ). Dropping it here only
         # would run the network on a different expansion rate from its own clock.
@@ -870,24 +862,12 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         _thermal_lookup(T_of_T9(T9_start), 1, ξ_ν)
     Threads.@threads for i in eachindex(lnT9s)
         Tγ = T_of_T9(exp(lnT9s[i]))
-        # The n <-> p rates are charged-current: they see ν_e specifically, which runs
-        # hotter than the flavour average, and hotter still than the instantaneous
-        # entropy-conservation ratio. Feeding them anything colder than the solved T_νe
-        # undercounts the n -> p conversions and leaves Y_p high.
         _ρb[i] = baryon_density(Tγ)
         _dtdlnT[i] = dlna_dlnTγ(Tγ) / hubble(Tγ)
-        if qke_history === nothing
-            Tνe, _ = nu_temperatures(Tγ)
-            _Γnp[i] = weak_rate(Tγ, Tνe, τ_n;
-                direction=1, thermal=thermal_weak, ξ_ν)
-            _Γpn[i] = weak_rate(Tγ, Tνe, τ_n;
-                direction=-1, thermal=thermal_weak, ξ_ν)
-        else
-            _Γnp[i] = weak_rate(Tγ, qke_history, τ_n;
-                direction=1, thermal=thermal_weak, flavor=qke_electron_flavor)
-            _Γpn[i] = weak_rate(Tγ, qke_history, τ_n;
-                direction=-1, thermal=thermal_weak, flavor=qke_electron_flavor)
-        end
+        # the charged-current rates see the electron neutrinos, which are the hottest
+        rate(direction) = weak_rate(Tγ, qke_history, τ_n;
+            direction, thermal=thermal_weak, flavor=qke_electron_flavor, ξ_ν)
+        _Γnp[i], _Γpn[i] = rate(1), rate(-1)
     end
     ρb_of = _smooth_table(lnT9s, log.(_ρb))
     dt_of = _smooth_table(lnT9s, _dtdlnT)
@@ -980,8 +960,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     ξ_term = if iszero(ξ_ν)
         0.0
     else
-        Tν_weak, _ = nu_temperatures(Tγ_weak)
-        ξ_ν * Tν_weak / Tγ_weak
+        ξ_ν * first(nu_temperatures(Tγ_weak)) / Tγ_weak
     end
     rnp0 = exp(-_Q_NP_MEV / Tγ_weak - ξ_term)
     w0 = R[rnp0 / (1 + rnp0), 1 / (1 + rnp0)]
@@ -1073,6 +1052,7 @@ const _STANDARD_BBN_CACHE_LOCK = ReentrantLock()
 # solutions of THIS network at exactly those parameters — no interpolation:
 # any parameter combination not in the store is solved from scratch.
 const _BBN_STORE_FILE = joinpath(@__DIR__, "..", "data", "bbn", "standard_solutions.dat")
+include_dependency(_BBN_STORE_FILE)       # precompilation may already read it
 
 function _load_bbn_store()
     isfile(_BBN_STORE_FILE) || return Vector{Tuple{NTuple{9,Float64},BBNSolution{Float64}}}()
@@ -1222,9 +1202,7 @@ function bbn(c::Cosmology; τ_n=878.4, ξ_νe=nothing, kwargs...)
     MeV4_to_gcm3 = erg_per_MeV / ħc_MeVcm^3 / c_cgs^2
     ρc0_gcm3 = c.h^2 * 1.87834e-29
     function composition_extra(Tγ)
-        qke = get(kwargs, :qke_history, nothing)
-        a = qke === nothing ? scale_factor_at(Tγ; Tcmb=c.Tcmb) :
-            qke_scale_factor(qke, Tγ; Tcmb=c.Tcmb)
+        a = qke_scale_factor(get(kwargs, :qke_history, standard_qke_history()), Tγ; Tcmb=c.Tcmb)
         rel = sum((ρ_over_ρc0(s, a) for s in c.species
             if s isa Curvature || s isa AbstractDarkEnergy ||
                s isa DecayingCDM || s isa DecayRadiation); init=0.0)

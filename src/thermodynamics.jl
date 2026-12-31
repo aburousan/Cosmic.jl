@@ -40,6 +40,7 @@ use HyRec.
 using OrdinaryDiffEq: ODEProblem, solve, Rodas5P
 using QuadGK: quadgk
 using SpecialFunctions: erfc, gamma
+import Interpolations
 
 const _C = Constants
 
@@ -222,6 +223,13 @@ and 5, `k_bias` in h/Mpc). On large scales b = 1/δ_c, because a dense region is
 growth, whatever the sources are; the size of the bubbles sets `k_bias`. `bias = 0` ionizes every
 region at the same age. The part of the bubble pattern that is independent of the density does not
 contribute to the CMB bispectrum at this order.
+
+The new electrons exchange heat with the CMB. The ultraviolet light also heats the gas: every
+photon that ionizes an atom leaves it `heat` eV on average. The default `heat = 0` is what CLASS does, and it
+leaves the gas far too cold after reionization, because the energy of the photons depends on the
+sources. About 5 eV heats the gas to 2×10⁴ K when it is ionized, as in the radiative-transfer
+simulations of D'Aloisio et al. (arXiv:1807.09282), and holds it near 10⁴ K. Only the pressure
+of the baryons feels this, on scales below a megaparsec.
 """
 Base.@kwdef struct Reionization{T<:Real}
     enabled::Bool = true
@@ -233,6 +241,7 @@ Base.@kwdef struct Reionization{T<:Real}
     bias::T = 0.593        # patchiness, see above
     k_bias::T = 0.185      # h/Mpc
     slope_bias::T = 0.564
+    heat::T = 0.0          # eV per ionizing photon
 end
 Reionization(enabled, z, Δz, helium2, zs::Real...) =
     ((a, b, c...) = float.(promote(z, Δz, zs...)); Reionization{typeof(a)}(enabled, a, b, helium2, c...))
@@ -394,6 +403,45 @@ function reionization_x_e(reio::Reionization, c::Cosmology, z, x_rec)
     xe
 end
 
+# Case-B recombination of hydrogen and the energy it removes from the gas, m³/s and J m³/s
+# (Hui & Gnedin 1997, astro-ph/9612232, appendix).
+function _case_B(T)
+    λ = 2 * 157807 / T
+    2.753e-20 * λ^1.5 / (1 + (λ / 2.74)^0.407)^2.242,
+    3.435e-43 * T * λ^1.97 / (1 + (λ / 2.25)^0.376)^3.72
+end
+
+# Free-free cooling per electron and per proton, J m³/s, with the thermally averaged Gaunt factor
+function _free_free_cooling(T)
+    γ2 = 157807 / T
+    e2 = _C.α_em * _C.ħ_SI * _C.c_SI                         # e²/4πε₀
+    x, w = _gauss_rule(24)
+    # ∫₀^∞ g(γ², u) e^{-u} du with u = -ln y
+    ḡ = sum(w[i] / 2 * gaunt_ff(γ2, -log((1 + x[i]) / 2)) for i in eachindex(x))
+    32π / 3 * sqrt(2π * _C.k_B_SI * T / (3 * _C.m_e_SI)) * e2^3 / (2π * _C.ħ_SI * _C.m_e_SI * _C.c_SI^3) * ḡ
+end
+
+"""
+Heating of the gas by ultraviolet light [K/s]: `first` when an atom is ionized for the first time, `again` when
+it has recombined and is ionized again, minus what recombinations and free-free emission take away,
+with `d_again` = dln(again)/dlnT. `spread` [1/s] is the rate at which the energy is shared by more
+particles. The ionized share of the volume is fully ionized.
+"""
+function _ultraviolet_heating(reio, c, z, T, x_rec, x, nH, H)
+    fHe = f_He(c)
+    iszero(reio.heat) && return zero(T * x), zero(T * x), zero(T * x), zero(T * x)
+    rise = -(1 + z) * H * ForwardDiff.derivative(z -> reionization_x_e(reio, c, z, x_rec), z)
+    K = 2 / (3 * _C.k_B_SI * (1 + fHe + x))
+    E = reio.heat * _C.eV_SI
+    pairs = nH * max(x - x_rec, 0.0) * max(x, 1 + fHe)
+    function balance(T)
+        α, cooling = _case_B(T)
+        K * pairs * (E * α - cooling - _free_free_cooling(T))
+    end
+    again = balance(T)
+    K * E * rise, again, iszero(again) ? again : ForwardDiff.derivative(balance, T) * T / again, rise / (1 + fHe + x)
+end
+
 # --- The RECFAST system -----------------------------------------------------
 
 "Running integral of samples `f` with spacing `h`; each cell uses the cubic through four nodes."
@@ -414,7 +462,7 @@ end
 Interpolated thermal history. Call the accessors rather than touching fields:
 [`x_e`](@ref), [`T_matter`](@ref), [`n_e`](@ref).
 """
-struct RecombinationSolution{C,I1,I2,I3,I4,I5,I6,S,J<:Injection,F<:Real,Q<:Reionization}
+struct RecombinationSolution{C,I1,I2,I3,I4,I5,I6,I7,S,J<:Injection,F<:Real,Q<:Reionization,L}
     cosmo::C
     x_e_interp::I1     # log(1+z) -> x_e, including reionization
     T_m_interp::I2     # log(1+z) -> T_matter [K]
@@ -427,7 +475,9 @@ struct RecombinationSolution{C,I1,I2,I3,I4,I5,I6,S,J<:Injection,F<:Real,Q<:Reion
     injection::J
     atom::@NamedTuple{hydrogen::Symbol, fudge_H::F, gaussian_H::Bool}   # hydrogen model
     x_rec_interp::I6   # log(1+z) -> the x_e that recombination alone would leave
+    T_rec_interp::I7   # log(1+z) -> and the temperature
     reionization::Q
+    late::L            # (; z, slope): below z, log(1+z) -> dlnT/dlnρ of the reionized gas; or nothing
 end
 
 "RECFAST 1.5 double-Gaussian correction to the Lyman-α escape rate."
@@ -550,10 +600,13 @@ function recombination(c::Cosmology;
     # The stiff solver differentiates the right-hand side in z and at reltol = 1e-10
     # it resolves those jumps: 270 000 steps and 30 s instead of 2 600 and 0.3 s.
     # The spline reproduces the integral to better than 1e-11.
+    H0 = 100 * c.h * 1e3 / _C.Mpc_SI
     lnH_nodes = range(0.0, log(1 + z_start) + 0.01; length=2000)
     lnH_of = _smooth_table(lnH_nodes, [log(H_SI(c, expm1(y))) for y in lnH_nodes])
 
-    function rhs!(du, u, p, z)
+    # `reio` ionizes the gas as far as its temperature is concerned. The atoms that it has not reached
+    # yet stay at the temperature `cold(z)`, and it is they that go on recombining.
+    function rhs!(du, u, (reio, cold), z)
         x_H = clamp(u[1], 0.0, 1.0)
         x_HeII = clamp(u[2], 0.0, 1.0)
         T_m = exp(u[3])
@@ -563,15 +616,17 @@ function recombination(c::Cosmology;
         n_He_tot = fHe * nH
         Hz = exp(lnH_of(log(1 + z)))
         x_e = x_H + fHe * x_HeII
-        Adb = _debroglie(T_m)
+        x_gas = reionization_x_e(reio, c, z, x_e)
+        T_a = cold === nothing ? T_m : cold(z)
+        Adb = _debroglie(T_a)
 
         n_1s = (1 - x_H) * nH             # neutral hydrogen
         n_He1 = (1 - x_HeII) * n_He_tot    # neutral helium
 
         # ---- Hydrogen ------------------------------------------------------
-        aH = α_H(T_m, fudge_H)
-        βH = aH * Adb * exp(-K_2s_H / T_m)          # photoionization from n=2
-        β_ground_H = aH * Adb * exp(-K_ion_H / T_m)   # detailed balance vs 1s
+        aH = α_H(T_a, fudge_H)
+        βH = aH * Adb * exp(-K_2s_H / T_a)          # photoionization from n=2
+        β_ground_H = aH * Adb * exp(-K_ion_H / T_a)   # detailed balance vs 1s
 
         # K is the inverse rate at which Lyman-α photons redshift out of the
         # line. The Gaussian correction stands in for the multi-level-atom and
@@ -584,7 +639,7 @@ function recombination(c::Cosmology;
         TR_eV = _HY_kB * T_r
         if hydrogen === :hyrec && swift_lo < TR_eV < swift_hi
             dxlna, w_lya = hyrec_dxHII_dlna(x_e, x_H, nH * 1e-6, Hz,
-                _HY_kB * T_m, TR_eV, dω_cb, dω_bH, dNeff)
+                _HY_kB * T_a, TR_eV, dω_cb, dω_bH, dNeff)
             dxH = -dxlna / (1 + z)
         else
             C_H = (1 + K_H * _C.Λ_2s1s_H * n_1s) /
@@ -599,14 +654,14 @@ function recombination(c::Cosmology;
         # structure as CLASS's wrap_recfast.c / wrap_hyrec.c, so the codes are
         # comparable term by term.
         if inj_on
-            x = clamp(x_e, 0.0, 1.0)
+            x = clamp(x_gas, 0.0, 1.0)
             dE = injection_rate(injection, c, z, t_of_z(z))     # J/m³/s
             χ_ion = (1 - x) / 3
             χ_lya = (1 - x) / 3
             χ_heat = min((1 + 2x) / 3, 1.0)
             dxH -= (χ_ion * dE / E_H_ion_J + χ_lya * dE * w_lya / E_H_lya_J) /
                    (nH * Hz * (1 + z))
-            du_inj = χ_heat * dE / (1.5 * _C.k_B_SI * nH * (1 + fHe + x_e)) /
+            du_inj = χ_heat * dE / (1.5 * _C.k_B_SI * nH * (1 + fHe + x_gas)) /
                      (Hz * (1 + z))
         else
             du_inj = 0.0
@@ -615,13 +670,13 @@ function recombination(c::Cosmology;
         # ---- Helium: singlet channel (2¹P₁ -> 1¹S₀) -------------------------
         # The factor 4 = 2·g_HeII/g_HeI is the Saha degeneracy ratio detailed
         # balance ties β to. Hydrogen's happens to be 1; helium's is not.
-        aHe = α_He(T_m)
-        βHe = 4 * aHe * Adb * exp(-K_2s_He1 / T_m)
-        β_ground_He = βHe * exp(-K_2s1s_He1 / T_m)
+        aHe = α_He(T_a)
+        βHe = 4 * aHe * Adb * exp(-K_2s_He1 / T_a)
+        β_ground_He = βHe * exp(-K_2s1s_He1 / T_a)
 
         # 2s and 2p are split in helium (unlike hydrogen, where they are
         # degenerate), so the escape term must be reweighted between them.
-        He_Boltz = exp(-K_2p2s_He1 / T_m)
+        He_Boltz = exp(-K_2p2s_He1 / T_a)
 
         if !sobolev_He || x_HeII < 5e-9 || x_HeII > 0.98
             K_He = CK_He / Hz
@@ -638,7 +693,7 @@ function recombination(c::Cosmology;
                 # re-ionize helium, opening an escape route the pure-helium
                 # calculation does not have. This is the dominant He correction.
                 doppler = _C.c_SI * _C.L_He_2p *
-                          sqrt(2 * _C.k_B_SI * T_m / (m_He * _C.c_SI^2))
+                          sqrt(2 * _C.k_B_SI * T_a / (m_He * _C.c_SI^2))
                 γ_2Ps = 3 * _C.A2P_s * fHe * (1 - x_HeII) * _C.c_SI^2 /
                         (sqrt(π) * _C.σ_He_2Ps * 8π * doppler * (1 - x_H)) /
                         (_C.c_SI * _C.L_He_2p)^2
@@ -655,11 +710,11 @@ function recombination(c::Cosmology;
 
         # ---- Helium: triplet channel (2³P₁ -> 1¹S₀) -------------------------
         if triplets && 5e-9 < x_HeII < 0.98
-            sq0 = sqrt(T_m / 10.0^0.477121)
-            sq1 = sqrt(T_m / 10.0^5.114)
+            sq0 = sqrt(T_a / 10.0^0.477121)
+            sq1 = sqrt(T_a / 10.0^5.114)
             α_trip = _C.a_trip / (sq0 * (1 + sq0)^(1 - _C.b_trip) *
                                   (1 + sq1)^(1 + _C.b_trip))
-            β_trip = α_trip * Adb * exp(-K_2St_ion / T_m) * (4 / 3)
+            β_trip = α_trip * Adb * exp(-K_2St_ion / T_a) * (4 / 3)
 
             τ_He_t = _C.A2P_t * n_He1 * 3 / (8π * Hz * _C.L_He_2Pt^3)
             p_He_t = (1 - exp(-τ_He_t)) / τ_He_t
@@ -667,17 +722,17 @@ function recombination(c::Cosmology;
 
             if x_H < 0.99999
                 doppler_t = _C.c_SI * _C.L_He_2Pt *
-                            sqrt(2 * _C.k_B_SI * T_m / (m_He * _C.c_SI^2))
+                            sqrt(2 * _C.k_B_SI * T_a / (m_He * _C.c_SI^2))
                 γ_2Pt = 3 * _C.A2P_t * fHe * (1 - x_HeII) * _C.c_SI^2 /
                         (sqrt(π) * _C.σ_He_2Pt * 8π * doppler_t * (1 - x_H)) /
                         (_C.c_SI * _C.L_He_2Pt)^2
                 A_esc_t += _C.A2P_t / (1 + 0.66 * γ_2Pt^0.9) / 3   # KIV 2007
             end
 
-            Cf_t = A_esc_t * exp(-K_2Pt2St / T_m)
+            Cf_t = A_esc_t * exp(-K_2Pt2St / T_a)
             Cf_t = Cf_t / (β_trip + Cf_t)
             dxHe += (x_e * x_HeII * nH * α_trip -
-                     (1 - x_HeII) * 3 * β_trip * exp(-K_2St1s / T_m)) *
+                     (1 - x_HeII) * 3 * β_trip * exp(-K_2St1s / T_a)) *
                     Cf_t / (Hz * (1 + z))
         end
 
@@ -688,16 +743,28 @@ function recombination(c::Cosmology;
         # positive -- by z = 0 it has fallen four orders of magnitude and a bare
         # T_m would step straight through zero and poison the rate fits.
         Γ_C = 8 * _C.σ_T_SI * _C.a_rad_SI * T_r^4 /
-              (3 * _C.m_e_SI * _C.c_SI) * x_e / (1 + fHe + x_e)
+              (3 * _C.m_e_SI * _C.c_SI) * x_gas / (1 + fHe + x_gas)
         dTm = Γ_C * (T_m - T_r) / (Hz * (1 + z)) + 2 * T_m / (1 + z) - du_inj
 
         if scattering !== nothing
             T_χ = u[4] * T_r                       # zero without scattering
             Γχ = _heat_exchange(scattering, c, z, T_m, T_χ)
-            μ_b = _C.m_H_SI * (1 + 3.9715 * fHe) / (1 + fHe + x_e) * _C.c_SI^2 / _GeV_SI
+            μ_b = _C.m_H_SI * (1 + 3.9715 * fHe) / (1 + fHe + x_gas) * _C.c_SI^2 / _GeV_SI
             share = μ_b * Ω_c(c) / (scattering.m * Ω_b(c))       # n_χ/n_gas
             dTm += share * Γχ * (T_m - T_χ) / (1 + z)
             du[4] = (u[4] - Γχ * (T_m / T_r - u[4])) / (1 + z)
+        end
+
+        if reio.enabled
+            first_, again, d_again, spread = _ultraviolet_heating(reio, c, z, T_m, x_e, x_gas, nH, Hz)
+            dTm -= (first_ + again - spread * T_m) / (Hz * (1 + z))
+            # δT/T = β δρ/ρ, for matter that grows at the rate f = dln δ/dln a
+            β, f = u[end-1], u[end]
+            du[end-1] = -((2 / 3 - β) * f + (again * (1 + (d_again - 1) * β) -
+                                             β * (first_ + Γ_C * T_r)) / (T_m * Hz)) / (1 + z)
+            dlnH = Interpolations.gradient(lnH_of, log(1 + z))[1]
+            Ω_m = (Ω_b(c) + Ω_c(c)) * (1 + z)^3 * (H0 / Hz)^2
+            du[end] = (f^2 + (2 - dlnH) * f - 1.5 * Ω_m) / (1 + z)
         end
 
         du[1] = dxH
@@ -717,7 +784,7 @@ function recombination(c::Cosmology;
         push!(u0, r_early[end])
     end
 
-    prob = ODEProblem(rhs!, u0, (z_start, z_end))
+    prob = ODEProblem(rhs!, u0, (z_start, z_end), (no_reionization, nothing))
     sol = _finished(solve(prob, Rodas5P(); reltol, abstol, internalnorm=_value_norm),
         "recombination")
 
@@ -738,6 +805,23 @@ function recombination(c::Cosmology;
         xes_rec[i] = x_rec
         xes[i] = reionization_x_e(reionization, c, z, x_rec)
         tms[i] = exp(uu[3])
+    end
+
+    # Once reionization starts, the temperature follows from the same equations with its electrons.
+    tms_rec, late = tms, nothing
+    first_on = findlast(i -> _value(xes[i] - xes_rec[i]) > 1e-8, eachindex(zs))
+    if first_on !== nothing && first_on < length(zs)
+        z_on = zs[first_on+1]
+        u = sol(z_on)
+        dlnT = -sol(z_on, Val{1})[3] * (1 + z_on)           # dlnT/dln a
+        after = _finished(solve(ODEProblem(rhs!, [u; -dlnT / 3; one(dlnT)], (z_on, z_end), (reionization, z -> exp(sol(z)[3]))),
+                Rodas5P(); reltol, abstol, internalnorm=_value_norm), "reionization")
+        tms = [z < z_on ? exp(after(z)[3]) : T for (z, T) in zip(zs, tms)]
+        late = (; z=z_on, slope=_smooth_table(range(log(1 + z_end), log(1 + z_on); length=first_on + 1),
+            [after(z)[end-1] for z in zs[1:first_on+1]]))
+        if scattering !== nothing
+            χ_late = [after(z)[4] for z in zs[1:first_on]]
+        end
     end
 
     # Accumulate the two optical depths once, on the same grid, by a fourth-order
@@ -768,11 +852,12 @@ function recombination(c::Cosmology;
         keep = findall(>(last(lz) + 1e-9), l_early)
         l = vcat(collect(lz), l_early[keep])
         dm = (; model=scattering,
-            ratio=_smooth_table(l, vcat([sol(z)[4] for z in zs], reverse(r_early)[keep])))
+            ratio=_smooth_table(l, vcat([late !== nothing && z < late.z ? χ_late[i] : sol(z)[4]
+                                         for (i, z) in enumerate(zs)], reverse(r_early)[keep])))
     end
     RecombinationSolution(c, table(xes), table(tms), table(τs), table(τds), table(τrs),
         float(z_end), float(z_start), dm, injection,
-        (; hydrogen, fudge_H=float(fudge_H), gaussian_H=Bool(gaussian_H)), table(xes_rec), reionization)
+        (; hydrogen, fudge_H=float(fudge_H), gaussian_H=Bool(gaussian_H)), table(xes_rec), table(tms_rec), reionization, late)
 end
 
 """

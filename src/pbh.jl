@@ -92,7 +92,7 @@ function pbh_β(Pζ, r_m; δc=0.55, K=4.0, γ=0.36, rtol=1e-6)
         δm ≤ δc && return 0.0
         (K / (3π)) * (δm - δc)^γ * peakcube * ν^3 * exp(-ν^2 / 2)
     end
-    quadgk(integrand, νc, νmax; rtol)[1]
+    _integral(integrand, νc, νmax; rtol)
 end
 
 # --- local non-Gaussianity: threshold statistics on the compaction function --
@@ -196,13 +196,13 @@ function pbh_β_ng(Pζ, r_m; f_NL=0.0, g_NL=0.0, dFdζ=nothing, δc=0.55, K=4.0,
     inner(ζG) = begin
         d = dF(ζG)
         d == 0 && return 0.0
-        quadgk(C1 -> begin
+        _integral(C1 -> begin
                 C = C1 - Φ4 * C1^2
                 C ≤ δc && return 0.0
                 K * (C - δc)^γ / abs(d) * _pbh_pg(C1 / d, ζG, σc, σr, γcr)
-            end, C1lo, C1hi; rtol)[1]
+            end, C1lo, C1hi; rtol)
     end
-    quadgk(inner, -ζmax * σr, ζmax * σr; rtol)[1]
+    _integral(inner, -ζmax * σr, ζmax * σr; rtol)
 end
 
 const _M_sun_g = 1.98841e33
@@ -216,14 +216,19 @@ horizon masses `M_H` and black-hole masses `M` (solar masses), the formation
 fraction `β(M_H)`, the mass function `f(M) = dΩ_PBH/dln M / Ω_cdm`, and the
 total `f_pbh = Ω_PBH/Ω_cdm` (counting only non-evaporated masses).
 """
-struct PBHAbundance
+struct PBHAbundance{T<:Real}
     k::Vector{Float64}
-    M_H::Vector{Float64}
-    β::Vector{Float64}
-    M::Vector{Float64}
-    f::Vector{Float64}
-    f_pbh::Float64
-    f_evaporated::Float64   # formation-weighted fraction below the evaporation floor
+    M_H::Vector{T}
+    β::Vector{T}
+    M::Vector{T}
+    f::Vector{T}
+    f_pbh::T
+    f_evaporated::T   # formation-weighted fraction below the evaporation floor
+end
+function PBHAbundance(k, columns::AbstractVector...; f_pbh, f_evaporated)
+    T = mapreduce(v -> mapreduce(typeof, promote_type, v), promote_type, columns;
+        init=promote_type(typeof(f_pbh), typeof(f_evaporated)))
+    PBHAbundance{T}(k, columns..., f_pbh, f_evaporated)
 end
 
 """
@@ -274,11 +279,10 @@ function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
 
     # representative black-hole mass per horizon scale: critical collapse at the
     # typical forming amplitude (δ_m one σ above threshold, capped at type-I max)
-    Ms = similar(MH)
-    for (i, k) in enumerate(ks)
+    Ms = map(enumerate(ks)) do (i, k)
         σ = sqrt(pbh_moments(Pζ, 1 / k; rtol)[1])
         δtyp = min(δcs[i] + σ, 2 / 3)
-        Ms[i] = Kc[i] * MH[i] * (δtyp - δcs[i])^γs[i]
+        Kc[i] * MH[i] * (δtyp - δcs[i])^γs[i]
     end
 
     # Ω_PBH today (eq. 31), splitting evaporated from surviving masses
@@ -297,5 +301,5 @@ function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
     end
     Ωcdm = Ω_c(c)
     f = dilution .* βs ./ Ωcdm
-    PBHAbundance(ks, MH, βs, Ms, f, Ω / Ωcdm, Ωev / Ωcdm)
+    PBHAbundance(ks, MH, βs, Ms, f; f_pbh=Ω / Ωcdm, f_evaporated=Ωev / Ωcdm)
 end

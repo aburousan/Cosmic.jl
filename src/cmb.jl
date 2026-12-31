@@ -276,16 +276,6 @@ struct ProjectionSources{R<:Real}
     weight::Matrix{Float64}
 end
 
-"Lagrange weights that read samples at `xs` off at `x`, through the nearest `N` nodes."
-function _lagrange(xs, x, ::Val{N}) where {N}
-    i0 = clamp(searchsortedlast(xs, x) - N ÷ 2 + 1, 1, length(xs) - N + 1)
-    idx = ntuple(m -> i0 + m - 1, Val(N))
-    w = ntuple(Val(N)) do m
-        prod(q == m ? 1.0 : (x - xs[idx[q]]) / (xs[idx[m]] - xs[idx[q]]) for q in 1:N)
-    end
-    idx, w
-end
-
 # With 12 to 20 modes per period of the source, cubic reading is off by 1e-4 to 1e-3 and
 # reading through eight nodes by 1e-7 to 1e-5, for the same modes.
 const _READ_NODES = 8

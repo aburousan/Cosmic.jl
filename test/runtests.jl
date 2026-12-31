@@ -4,7 +4,7 @@ using Test
 using QuadGK: quadgk
 using ForwardDiff
 using DelimitedFiles: writedlm
-using LinearAlgebra: Diagonal
+using LinearAlgebra: Diagonal, tr
 
 # Reference values are Planck 2018 (TT,TE,EE+lowE+lensing+BAO, Table 2 of
 # arXiv:1807.06209) unless stated otherwise. Tolerances reflect what the physics
@@ -720,6 +720,42 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test r_drag(r) ≈ r_drag(rn) rtol = 1e-3
     end
 
+    @testset "gas temperature during reionization" begin
+        # CLASS 3.3.4 with RECFAST and the same parameters
+        c = cosmology(h=0.6777, Ω_b=0.0483, Ω_c=0.2589, m_ν=[0.0, 0.0, 0.0], Yp=0.2477)
+        r = recombination(c)
+        for (z, T) in ((12.0, 3.63914), (9.0, 2.18028), (8.0, 2.45255), (7.0, 5.37616),
+            (6.0, 6.89155), (4.0, 5.71470), (2.0, 2.72840), (0.0, 0.35933))
+            @test T_matter(r, z) ≈ T rtol = 3e-4
+        end
+
+        # with ultraviolet heating the temperature obeys its energy equation
+        reio = Reionization(heat=5.0)
+        hot = recombination(c; reionization=reio)
+        for z in (9.0, 8.0, 7.0, 5.0, 3.2)
+            T, x, H = T_matter(hot, z), x_e(hot, z), Cosmic.H_SI(c, z)
+            first_, again, _, spread = Cosmic._ultraviolet_heating(reio, c, z, T,
+                hot.x_rec_interp(log(1 + z)), x, n_H_of_z(c, z), H)
+            K = Cosmic.Constants
+            a_rad = 4 * 5.670374419e-8 / K.c_SI
+            Γ = 8 * 6.6524587321e-29 * a_rad * (c.Tcmb * (1 + z))^4 / (3 * K.m_e_SI * K.c_SI) *
+                x / (1 + f_He(c) + x)
+            slope = (T_matter(hot, z - 0.01) - T_matter(hot, z + 0.01)) / 0.02
+            @test slope ≈ (first_ + again - spread * T - Γ * (T - c.Tcmb * (1 + z))) / (H * (1 + z)) -
+                          2T / (1 + z) rtol = 5e-3
+        end
+        @test 1.3e4 < T_matter(hot, 7.0) < 1.6e4
+        # heated gas in balance with recombinations: T ∝ ρ^0.6
+        @test 0.5 < hot.late.slope(0.0) < 0.65
+        # the squared sound speed never turns negative while the temperature rises
+        for rec in (r, hot)
+            bg = BackgroundCache(c, rec)
+            @test all(bg.c_s2(-log(1 + z)) > 0 for z in 0.0:0.1:20.0)
+        end
+        T3(h) = T_matter(recombination(c; reionization=Reionization(heat=h)), 3.0)
+        @test ForwardDiff.derivative(T3, 5.0) ≈ (T3(5.01) - T3(4.99)) / 0.02 rtol = 1e-4
+    end
+
     FULL_TESTS && @testset "CMB spectra" begin
         # Validated against CAMB 1.6.0 run with this same cosmology. These are
         # not round numbers from a table -- they are what CAMB produces.
@@ -945,8 +981,7 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         end
         # g_s follows from the expansion; it must also be the entropy of what is there
         for T in (0.05, 0.3, 1.0, 5.0)
-            Te, Tμ = Cosmic.nu_temperatures(T)
-            s = (Cosmic._ρ_plasma(T) + Cosmic._P_plasma(T)) / T + 7π^2 / 90 * (Te^3 + 2Tμ^3)
+            s = (Cosmic._ρ_plasma(T) + Cosmic._P_plasma(T)) / T + 7π^2 / 90 * sum(T -> T^3, nu_temperatures(T))
             @test g_star_s(T) ≈ 45 / (2π^2) * s / T^3 rtol = 5e-5
         end
         @test g_star_ρ(1e-6) ≈ 2 * (1 + 7 / 8 * (4 / 11)^(4 / 3) * N_eff_sm()) rtol = 1e-5
@@ -1966,7 +2001,9 @@ end
             (masses[1, 3, 1] + masses[2, 3, 1]) / 2
         Tγ2 = Cosmic._ME_MEV * z[2] / x[2]
         @test qke_scale_variable(h, Tγ2) ≈ x[2]
-        @test qke_neutrino_temperature(h, Tγ2) ≈ Cosmic._ME_MEV * w[2] / x[2]
+        # state 1 and 2 are thermal with 1.02 and 1.01 at x[2]; five nodes integrate that to 1e-3
+        T4 = cos(θ)^2 * 1.02^4 + sin(θ)^2 * 1.01^4
+        @test qke_neutrino_temperature(h, Tγ2) ≈ Cosmic._ME_MEV * T4^(1 / 4) / x[2] rtol = 2e-3
         @test qke_occupation(h, 1, y[3] * Cosmic._ME_MEV / x[2], Tγ2) ≈
             real(mats[2, 3, 1, 1])
         dcosmic = qke_distribution(h, 1; basis=:mass)
@@ -1987,8 +2024,8 @@ end
             rate_fd = weak_rate(Tγeq, Tγeq, 878.4;
                 direction=1, thermal=false)
             @test rate_qke ≈ rate_fd rtol=2e-13
-            @test_throws ArgumentError weak_rate(
-                Tγeq, heq, 878.4; ξ_ν=0.01, thermal=false)
+            @test weak_rate(Tγeq, heq, 878.4; ξ_ν=0.01, thermal=false) ≈
+                weak_rate(Tγeq, Tγeq, 878.4; ξ_ν=0.01, thermal=false) rtol = 2e-6
         end
 
         mktempdir() do incomplete
@@ -2005,30 +2042,92 @@ end
 
     standard = standard_qke_history()
     @test flavor_count(standard) == 3
-    @test size(standard.rho) == (500, 30, 3, 3)
-    @test qke_neff(standard) ≈ 3.043523644 rtol=2e-10
-    @test qke_neff(standard; method=:integral) ≈ qke_neff(standard) rtol=1e-9
-    # The stored Gauss--Laguerre weights and the generic quadgk+origin fallback
-    # are two independent integrations of the same Tr ϱ; on a real spectrum they
-    # must land on the same N_eff. Drop the weights to force the fallback path.
+    validate_flavor_density_history(standard)
+    # Froustey, Pitrou & Volpe (2008.01074) 3.0440, Bennett et al. (2012.02726) 3.04398
+    @test qke_neff(standard) ≈ 3.0440 atol = 1e-4
+    @test qke_neff(standard; method=:integral) ≈ qke_neff(standard) rtol = 1e-9
+    # without the stored weights the spectrum between the nodes is interpolated instead
     no_weights = FlavorDensityHistory(standard.x, standard.y, standard.z,
         standard.w, standard.rho, standard.mass_occupation, standard.neff,
         nothing, standard.source)
-    @test qke_neff(no_weights; method=:integral) ≈
-        qke_neff(standard; method=:integral) rtol=1e-4
+    @test qke_neff(no_weights; method=:integral) ≈ qke_neff(standard) rtol = 1e-5
     mass_Neff = sum(1:3) do state
         nu_ρ_integral(0.0, qke_distribution(standard, state; basis=:mass)) /
             Cosmic.F_massless
     end
-    @test mass_Neff ≈ qke_neff(standard) atol=6e-5
+    @test mass_Neff ≈ qke_neff(standard) atol = 6e-5
+
+    @testset "neutrino decoupling" begin
+        # the kernels against the D functions of Dolgov, Hansen & Semikoz (1997), in the form of
+        # Bennett et al. (2020), eqs. A.4 and A.5: ν(1) + e(2) → ν(3) + e(4)
+        g_(λ, a) = λ * a < 1e-2 ? -(λ * a)^3 / 3 : λ * a * cos(λ * a) - sin(λ * a)
+        nodes, weights = Cosmic._gauss_rule(12)
+        D(f) = 16 / π * sum(w / 4 * f(a + (n + 1) / 4) for a in 0:0.5:3000, (n, w) in zip(nodes, weights))
+        D1(a, b, c, d) = D(l -> sin(l * a) * sin(l * b) * sin(l * c) * sin(l * d) / l^2)
+        D2(a, b, c, d) = -D(l -> g_(l, a) * g_(l, b) * sin(l * c) * sin(l * d) / l^4)
+        D3(a, b, c, d) = D(l -> g_(l, a) * g_(l, b) * g_(l, c) * g_(l, d) / l^6)
+        x, y1, y2, y3 = 1.3, 1.0, 2.0, 1.4
+        ε2 = sqrt(y2^2 + x^2)
+        ε4 = y1 + ε2 - y3
+        y4 = sqrt(ε4^2 - x^2)
+        Π1 = y1 * y3 * D1(y1, y2, y3, y4) + D2(y1, y3, y2, y4)
+        Π2a = 2 * (y1 * ε2 * y3 * ε4 * D1(y1, y2, y3, y4) + D3(y1, y2, y3, y4) -
+                   y1 * ε2 * D2(y3, y4, y1, y2) - y3 * ε4 * D2(y1, y2, y3, y4))
+        s, t = (y1 + ε2)^2 - x^2, (y1 - y3)^2
+        @test 4 * Cosmic._exchange(s, s, y1, y2, y3, y4)[1] ≈ Π2a rtol = 1e-6
+        @test -2 * Cosmic._exchange(t, t, y1, y3, y2, y4)[2] ≈ Π1 rtol = 1e-6
+
+        # equilibrium does not change, and collisions among neutrinos conserve their energy
+        grid, rule = Cosmic._DecouplingGrid(30), Cosmic._gauss_rule(16)
+        flat = [one(Cosmic._Mat3{Float64}) for _ in grid.y]
+        bent = [Cosmic._Mat3{Float64}([1+0.02exp(-y / 9) 0.004 0.001; 0.004 1+0.005sin(y) -0.002; 0.001 -0.002 1-0.0006y])
+                for y in grid.y]
+        G = Cosmic.SDiagonal(0.7, -0.3, -0.3), Cosmic.SDiagonal(0.2, 0.2, 0.2)
+        ΔE = total = 0.0
+        for i in eachindex(grid.y)
+            self, scattering, annihilation = (Cosmic._Collision[] for _ in 1:3)
+            Cosmic._self_points!(self, grid, i, rule, grid.y[end])
+            Cosmic._scattering_points!(scattering, grid, i, 0.5, rule, 30.0)
+            Cosmic._annihilation_points!(annihilation, grid, i, 0.5, rule, 30.0)
+            f = grid.f0[i]
+            @test maximum(abs, Cosmic._self_collisions(self, flat, flat[i] * f)) < 1e-12
+            @test maximum(abs, Cosmic._electron_collisions(scattering, annihilation, flat, flat[i] * f, 1.0, G...)) < 1e-12
+            C = tr(Cosmic._self_collisions(self, bent, bent[i] * f)) * grid.w3[i] / (grid.y[i]^2 * f)
+            ΔE += C
+            total += abs(C)
+        end
+        @test abs(ΔE) < 2e-5 * total
+
+        # the solver at low resolution against table 1 of Froustey et al., with their parameters
+        froustey = (; sin²θ12=0.307, sin²θ23=0.545, sin²θ13=0.0218, Δm²21=7.53e-5, Δm²31=2.53e-3,
+            couplings=(0.7312, -0.2688, 0.2312))
+        for (oscillations, N, z, zν) in ((false, 3.04340, 1.39800, (1.00234, 1.00098, 1.00098)),
+            (true, 3.04397, 1.39797, (1.00175, 1.00132, 1.00130)))
+            FULL_TESTS || oscillations || continue
+            h = neutrino_decoupling(; froustey..., oscillations, n=30, points=10, reltol=1e-6, abstol=1e-8)
+            @test qke_neff(h) ≈ N atol = 2e-4
+            @test h.z[end] ≈ z atol = 2e-5
+            T = Cosmic._ME_MEV * h.z[end] / h.x[end]
+            for α in 1:3
+                @test qke_neutrino_temperature(h, T; flavor=α) * h.z[end] / T ≈ zν[α] atol = 2e-5
+            end
+        end
+    end
 end
 
 @testset "BBN" begin
-    # First-use initialization is shared safely by threaded rate/cache builders.
-    ntasks = min(Threads.nthreads(), 8)
-    dec_tasks = [Threads.@spawn nu_temperatures(0.5) for _ in 1:ntasks]
-    dec_temps = fetch.(dec_tasks)
-    @test all(t -> t == first(dec_temps), dec_temps)
+    # The spectral distortion of ν_e raises Y_p by 1.0e-4 without oscillations (Froustey & Pitrou
+    # 2020, table II), less with them.
+    history = standard_qke_history()
+    thermal = 1 ./ (exp.(history.y' ./ (qke_neutrino_temperature.(Ref(history), qke_photon_temperature.(Ref(history), history.x)) .*
+                                        history.x ./ Cosmic._ME_MEV)) .+ 1)
+    ρ = copy(history.rho)
+    ρ[:, :, 1, 1] .= thermal
+    undistorted = FlavorDensityHistory(history.x, history.y, history.z, history.w, ρ, nothing,
+        history.neff, history.momentum_weights, "thermal ν_e")
+    @test 0.5e-4 < bbn(ω_b=0.02242).Y_p - bbn(ω_b=0.02242, qke_history=undistorted).Y_p < 1.1e-4
+    # a small asymmetry changes little
+    @test bbn(ω_b=0.02242, ξ_ν=1e-6).Y_p ≈ bbn(ω_b=0.02242).Y_p atol = 3e-6
 
     # The neutrino temperature is not put in by hand: it comes from entropy
     # conservation in the γ-e± plasma, and must reproduce (4/11)^(1/3) once the
@@ -2075,7 +2174,7 @@ end
         # The shipped table is uniform in ln(T). Its cubic interpolation must
         # preserve the strongly curved real/virtual cancellation near 1 MeV.
         Ttab = 0.9482413484124507
-        Tνtab, _ = nu_temperatures(Ttab)
+        Tνtab = first(nu_temperatures(Ttab))
         direct_np = Cosmic._thermal_weak_converged(
             Ttab, Tνtab; direction=1, n=256)
         direct_pn = Cosmic._thermal_weak_converged(
@@ -2237,9 +2336,40 @@ end
     @test ForwardDiff.derivative(Y_p, 0.0222) ≈
           (8 * (Y_p(0.0223) - Y_p(0.0221)) - (Y_p(0.0224) - Y_p(0.022))) / 0.0012 rtol = 1e-5
 
+    # Induced gravitational waves and primordial black holes. Ω_GW ∝ A² exactly.
+    c = build(p0)
+    peak(A, σ=0.5) = k -> A / (sqrt(2π) * σ) * exp(-log(k / 1e6)^2 / (2σ^2))
+    Ωh²(A) = sigw_spectrum(peak(A), c; kmin=1e5, kmax=1e7, ks=[1e6]).Ωh²[1]
+    @test ForwardDiff.derivative(Ωh², 0.01) ≈ 200 * Ωh²(0.01) rtol = 1e-10
+    width(σ) = Cosmic.Ω_gw_rd(peak(0.01, σ), 1e6)
+    @test ForwardDiff.derivative(width, 0.5) ≈ (width(0.501) - width(0.499)) / 0.002 rtol = 1e-4
+    # the same sample, so A³ holds draw by draw
+    Z(A) = sigw_Z_connected(peak(A), 1e6; f_NL=1.0, ksupp=(1e4, 1e8), N=100_000)[1]
+    @test ForwardDiff.derivative(Z, 0.01) ≈ 300 * Z(0.01) rtol = 1e-8
+    today(T) = sigw_spectrum(peak(0.01), cosmology(; Tcmb=T); kmin=1e5, kmax=1e7, ks=[1e6]).Ωh²[1]
+    @test ForwardDiff.derivative(today, 2.7255) ≈ (today(2.7355) - today(2.7155)) / 0.02 rtol = 3e-4
+    β(δc) = pbh_β(peak(0.02), 1e-6; δc)
+    @test ForwardDiff.derivative(β, 0.55) ≈
+          (8 * (β(0.5502) - β(0.5498)) - (β(0.5504) - β(0.5496))) / 0.0024 rtol = 1e-5
+    f_pbh(h) = pbh_abundance(peak(0.01), build([h; p0[2:5]]); kmin=1e5, kmax=1e7, nk=8).f_pbh
+    @test ForwardDiff.derivative(f_pbh, 0.67) ≈ (f_pbh(0.671) - f_pbh(0.669)) / 0.002 rtol = 1e-4
+
+    # second order: one triangle today, massive neutrinos included
+    for m in 0:2
+        function triangle(p)
+            cp = build(p; m_ν=[0.0, 0.0, 0.06])
+            e = second_order_evolution(cp, recombination(cp), 0.03, 0.05, 0.06; m, lmax=8, lmax_ν=11, lmax_src=6, nq=6)
+            m == 0 ? [e.Φ[end], e.b0[end], e.M[1, end]] : [m == 1 ? e.ω[end] : e.γ[end]]
+        end
+        J = ForwardDiff.jacobian(triangle, p0)
+        for i in 1:3
+            @test J[:, i] ≈ central(triangle, p0, i, 2e-3 * p0[i]) rtol = 1e-5
+        end
+        @test iszero(J[:, 4:5])             # per unit ℛ(k₁)ℛ(k₂)
+    end
+
     if FULL_TESTS
         # C_ℓ at fixed wavenumbers
-        c = build(p0)
         bg = Cosmic.BackgroundCache(c, recombination(c))
         ks = Cosmic._projection_k_grid(bg.η(0.0), 0.03, nothing)
         solved = Cosmic._solve_k_grid(bg, bg.rec, 0.03)
@@ -2255,5 +2385,19 @@ end
         s = ForwardDiff.derivative(A -> cmb_spectra(build([p0[1:3]; A; p0[5]]),
                 recombination(c); lmax=30, ℓs=[10]).TT[1], 1.0)
         @test s ≈ cmb_spectra(c, recombination(c); lmax=30, ℓs=[10]).TT[1] rtol = 1e-6
+
+        # the bispectrum and f_NL; finite differences move the sampling of the coarse grid as well
+        function second(p)
+            cp = build(p)
+            b = intrinsic_bispectrum(cp, recombination(cp); ℓmax=24, polarization=true, helicities=0:1, lmax=8,
+                lmax_ν=11, lmax_src=6, dτ=6.0, kmax=0.01, dq=1.1e-4, dr=20.0)
+            r, F = reduced_bispectrum(b, 10, 20, 24), fisher_fNL(b; lensing=true)
+            [1e20r.intrinsic, 1e20r.delay, 1e20r.lensing, 1e20r.loc, F.f_NL, F.σ]
+        end
+        v, J = second(p0), ForwardDiff.jacobian(second, p0)
+        @test J[1:4, 4] ≈ 2 .* v[1:4] rtol = 1e-8         # ∝ A_s²
+        @test J[6, 4] ≈ -v[6] / 2 rtol = 1e-8
+        @test abs(J[5, 4]) < 1e-8
+        @test J[2:6, 2] ≈ central(second, p0, 2, 4e-3 * p0[2])[2:6] rtol = 1e-3
     end
 end

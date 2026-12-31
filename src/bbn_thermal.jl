@@ -284,6 +284,7 @@ end
 # taken on faith from another code.
 
 const _THERMAL_CACHE = joinpath(_BBN_DIR, "thermal_qed.dat")
+include_dependency(_THERMAL_CACHE)
 
 "Compute the thermal correction on a temperature grid and write the cache."
 function generate_thermal_cache(; n_T=120, T_lo=4e-4, T_hi=9.0, n=256)
@@ -292,7 +293,7 @@ function generate_thermal_cache(; n_T=120, T_lo=4e-4, T_hi=9.0, n=256)
     pn = zeros(n_T)
     Threads.@threads for i in eachindex(Ts)
         Tγ = Ts[i]
-        Tν, _ = nu_temperatures(Tγ)
+        Tν = first(nu_temperatures(Tγ))
         np[i] = _thermal_weak_converged(Tγ, Tν; direction=1, n)
         pn[i] = _thermal_weak_converged(Tγ, Tν; direction=-1, n)
     end
@@ -314,7 +315,7 @@ function _thermal_interpolants_for_xi(ξ_ν; n_T=120, T_lo=4e-4, T_hi=9.0, n=256
     pn = zeros(n_T)
     Threads.@threads for i in eachindex(Ts)
         Tγ = Ts[i]
-        Tν, _ = nu_temperatures(Tγ)
+        Tν = first(nu_temperatures(Tγ))
         np[i] = _thermal_weak_converged(Tγ, Tν; direction=1, n, ξ_ν)
         pn[i] = _thermal_weak_converged(Tγ, Tν; direction=-1, n, ξ_ν)
     end

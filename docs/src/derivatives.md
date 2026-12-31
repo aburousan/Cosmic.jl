@@ -28,12 +28,19 @@ A Fisher matrix follows from the Jacobian ``J`` of the observables and their cov
 
 The background with massive neutrinos, curvature, decaying dark matter and scalar fields; BBN;
 recombination and reionization; the linear perturbations; the matter power spectrum with halofit and
-HMcode; the scalar, lensed and tensor ``C_\ell``; the Planck likelihoods; and the spectral distortions,
-both the Green's-function amplitudes and the solved photon spectrum. With `backend` set, the derivatives are projected on the
-GPU together with the spectra.
+HMcode; the scalar, lensed and tensor ``C_\ell``; the Planck likelihoods; the spectral distortions,
+both the Green's-function amplitudes and the solved photon spectrum; the induced gravitational waves,
+Gaussian or not, and the primordial black holes; and the second-order perturbations with their
+bispectrum and ``f_{NL}``. With `backend` set, the derivatives are projected on the GPU together with the spectra.
 
-Not covered: the second-order solver, which refuses such input, and the induced gravitational waves with
-their primordial black holes.
+A parameter may also sit in the primordial spectrum that is handed to `sigw_spectrum` or `pbh_abundance`:
+
+```julia
+peak(σ) = k -> 0.01 / (sqrt(2π) * σ) * exp(-log(k / 1e6)^2 / 2σ^2)
+ForwardDiff.derivative(σ -> sigw_spectrum(peak(σ), c; kmin=1e5, kmax=1e7, ks=[1e6]).Ωh²[1], 0.5)
+```
+
+For one second-order triangle, five derivatives together cost less than three evaluations.
 
 ## How the exceptions are handled
 

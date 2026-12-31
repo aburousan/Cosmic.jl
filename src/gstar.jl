@@ -1,7 +1,7 @@
 # Effective degrees of freedom of the Standard Model plasma, and the horizon they imply.
 #
-# Below 10 MeV they are calculated: photons and e± with their QED interaction, neutrinos with
-# the temperatures of the decoupling solve that BBN also runs on (neff.jl), and the last muons
+# Below 10 MeV they are calculated: photons and e± with their QED interaction, neutrinos from
+# the decoupling solve that BBN also runs on (neutrino_decoupling.jl), and the last muons
 # and pions as free gases.
 #
 # Above, they are the table of Saikawa & Shirai, JCAP 05 (2018) 035 (arXiv:1803.01038,
@@ -14,11 +14,10 @@
 # either: they depart from the table by up to 4% near 0.2 GeV.
 
 using DelimitedFiles: readdlm
-using Interpolations: cubic_spline_interpolation, Flat, Line
+using Interpolations: cubic_spline_interpolation, Flat
 using QuadGK: quadgk
-using Roots: find_zero, Bisection
 
-const _T_CALCULATED = 10.0        # MeV, where the decoupling solve starts
+const _T_CALCULATED = 10.0        # MeV
 const _T_TABLE = 20.0             # MeV, from here on the table is used as it stands
 
 "(ρ, s) of a free gas of `g` states of mass `m`, in units of (π²/30) T⁴ and (2π²/45) T³."
@@ -40,30 +39,15 @@ _light_hadrons_and_muons(T) = reduce((a, b) -> a .+ b,
 # g_s (aT)³ = const, and equals the entropy density at 10 MeV. The two definitions part by
 # the entropy that is produced while the neutrinos decouple.
 function _calculated_gstar(lnT)
-    isfile(_DECOUP_CACHE) || decoupling_history()
-    include_dependency(_DECOUP_CACHE)
-    d = readdlm(_DECOUP_CACHE; comments=true, comment_char='#')
-    # the solve ends at a temperature, so its last step is uneven
-    n = findlast(i -> isapprox(d[i, 1], (i - 1) * _DECOUP_STEP; atol=1e-9), axes(d, 1))
-    lna = range(d[1, 1], d[n, 1]; length=n)
-    lnTγ, lnTe, lnTμ = (cubic_spline_interpolation(lna, log.(Float64.(d[1:n, j]));
-        extrapolation_bc=Line()) for j in 2:4)
-    ρν(Te, Tμ) = 7 / 8 * π^2 / 15 * (Te^4 + 2Tμ^4)
     T1 = _T_CALCULATED
-    s1 = (_ρ_plasma(T1) + _P_plasma(T1) + 4 / 3 * ρν(T1, T1)) / T1
+    s1 = (_ρ_plasma(T1) + _P_plasma(T1) + 4 / 3 * _ρ_nu(nu_temperatures(T1))) / T1
     gs1 = 45 / (2π^2) * s1 / T1^3
-    y1 = first(lna) + lnTγ(first(lna))
+    lnaT(t) = _lnx(_STANDARD_QKE.decoupling, t) + t
     rows = map(lnT) do t
-        # after e± annihilation all temperatures fall as 1/a
-        u = t <= lnTγ(last(lna)) ? last(lna) + lnTγ(last(lna)) - t :
-            t >= lnTγ(first(lna)) ? first(lna) :
-            find_zero(u -> lnTγ(u) - t, (first(lna), last(lna)), Bisection())
-        shift = u > last(lna) ? last(lna) - u : 0.0
-        v = min(u, last(lna))
         T = exp(t)
         g = _light_hadrons_and_muons(T)
-        ρ = _ρ_plasma(T) + ρν(exp(lnTe(v) + shift), exp(lnTμ(v) + shift))
-        30 / π^2 * ρ / T^4 + g[1], gs1 * exp(3(y1 - u - t)) + g[2]
+        30 / π^2 * (_ρ_plasma(T) + _ρ_nu(nu_temperatures(T))) / T^4 + g[1],
+        gs1 * exp(3(lnaT(log(T1)) - lnaT(t))) + g[2]
     end
     first.(rows), last.(rows)
 end

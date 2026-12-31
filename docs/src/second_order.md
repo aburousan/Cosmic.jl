@@ -65,6 +65,13 @@ of a single source plane: every source, early ISW included, is displaced by the 
 front of it. `delay` is on in [`fisher_fNL`](@ref) by default, `lensing` is off, because it is
 usually treated as a separate signal.
 
+At second order the temperature needs a definition, because scattering distorts the spectrum. Here it is
+the bolometric one: ``\Delta T/T`` is the change of the fourth root of the total brightness, and E belongs to the
+matrix ``\Theta_{ab}`` whose fourth power ``(1+\Theta)^4`` is the polarized brightness
+([Fidler et al.](https://arxiv.org/abs/1401.3296), section 3.2). A region that looks hotter by ``\Delta T/T`` then has
+its T and E patterns enhanced by the same factor. Versions 0.4.0 and 0.4.1 used brightness units for E and
+temperature units for T; their bispectra and ``f_{\rm NL}`` with E must be recomputed.
+
 Time delay is often neglected. Here it matters for consistency: the response of ``C_\ell`` to a very
 long mode, for which the answer is known exactly, comes out right only when the delay is included
 (see the checks below). For a cosmology close to the one above and ``\ell_{\max}=500`` it moves the bias on local
@@ -87,6 +94,14 @@ limit is used.
   ``\delta C_\ell/C_\ell`` for ``50\le\ell\le490``. The straight paths and the delay are up to 2.8 in size
   separately and largely cancel, for example ``1.734-1.892=-0.158`` at ``\ell=100``, where the exact
   answer is ``-0.158``.
+* **Squeezed triangles.** For ``\ell_1\ll\ell_2,\ell_3`` the long mode rescales angles and temperatures, and the bispectrum is
+  known from the power spectrum ([Lewis](https://arxiv.org/abs/1204.5018)). A fit of
+  ``a\,C_{\ell_1}^{TT}\,2C_\ell + b\,C^{T\zeta}_{\ell_1}\,\mathrm d(\ell^2C_\ell)/(\ell\,\mathrm d\ell)`` to
+  ``b_{\ell_1\ell\ell}`` for ``100\le\ell\le1900`` gives ``a=1.05, 1.07, 1.09`` and ``b=0.99, 0.99, 1.00`` for ``\ell_1=4,6,10``,
+  where the formula has ``a=b=1`` up to corrections that grow with ``\ell_1``. This includes the displacement of the sources by the time
+  delay. Without it ``a`` is 2.0, so the straight-path bispectrum alone does not have the right limit, as
+  [Huang & Vernizzi](https://arxiv.org/abs/1311.6105) also found. TEE follows the same formula to about 0.01 of
+  the local shape with ``f_{\rm NL}=5`` for ``\ell\le200``, and to 0.03 up to 280.
 * **Momentum constraint.** It is not used by the solver and holds to
   ``2\times10^{-5}`` for the triangle of the tests.
 * **Massive neutrinos.** Three neutrinos of ``10^{-6}`` eV give the massless solution to ``10^{-7}`` for scalars,
@@ -102,24 +117,36 @@ limit is used.
   ``10^4`` when the lens is much larger than the lensed structure. CAMB puts the lensed
   ``C_\ell`` into this formula, which is a higher-order effect; here they are the unlensed ones. The two
   differ by 6 % at ``\ell=1900`` for this reason. At ``\ell<20`` the result is up to 10 % below the formula.
-* **Published bispectra.** For ``\ell_{\max}=2000``, without time delay and lensing, each with the cosmological
-  parameters of the paper it is compared to. The runs here have no reionization, whose uniform damping of
-  the high multipoles drops out of both numbers.
+* **Published bispectra.** For ``\ell_{\max}=2000``, temperature only, without lensing. The runs here have no reionization,
+  whose uniform damping of the high multipoles drops out of both numbers.
 
   | | bias on local ``f_{\rm NL}`` | signal to noise |
   |---|---|---|
-  | Cosmic.jl, scalar second-order modes | 0.53 | 0.46 |
-  | Pettinari's thesis ([arXiv:1405.2280](https://arxiv.org/abs/1405.2280), eq. 6.85), scalars | 0.51 | 0.47 |
-  | Cosmic.jl, with vectors and tensors | 0.53 | 0.46 |
-  | Pettinari's thesis, with vectors and tensors | 0.44 | 0.50 |
-  | Cosmic.jl, scalars, parameters of Huang & Vernizzi | 0.53 | 0.46 |
-  | Huang & Vernizzi ([arXiv:1212.3573](https://arxiv.org/abs/1212.3573)), recombination | 0.82 | 0.47 |
+  | *Straight paths, scalar second-order modes* | | |
+  | Cosmic.jl | 0.53 | 0.46 |
+  | Pettinari's thesis ([arXiv:1405.2280](https://arxiv.org/abs/1405.2280), eq. 6.85) | 0.51 | 0.47 |
+  | *Straight paths, with vectors and tensors* | | |
+  | Cosmic.jl | 0.53 | 0.46 |
+  | Pettinari's thesis | 0.44 | 0.50 |
+  | *Time delay and lensing of the sources, without the products with the observed sky* | | |
+  | Cosmic.jl | 0.74 | 0.47 |
+  | Cosmic.jl, time delay only | 0.71 | 0.47 |
+  | Huang & Vernizzi ([arXiv:1311.6105](https://arxiv.org/abs/1311.6105)) | 0.73 | |
+  | *Complete time delay* | | |
+  | Cosmic.jl | 0.64 | 0.44 |
 
-  With time delay the bias is 0.64 here. Two differences are not explained. Vectors and tensors change the
-  bias by less than 0.001 here and by 0.07 in the thesis, which gives its non-scalar part an accuracy of 10 %.
-  The separation into helicities is not the same, because products of two first-order fields are taken on the
-  sky here and then contain all of them, but this does not affect the total. Huang & Vernizzi divide the
-  effects along the path in another way.
+  Huang & Vernizzi integrate the displacement of the photon path by parts. One part displaces the sources. The other
+  is a potential times the derivative of the observed temperature, which they treat as lensing or
+  neglect as a small time delay. The third block is this split, applied to the bispectrum computed here with
+  parameters close to theirs. Neglecting the product changes the bias by 0.07. An earlier paper by the same authors
+  ([arXiv:1212.3573](https://arxiv.org/abs/1212.3573)) gave 0.82, without any displacement and without the
+  late second-order effects; they later attributed a difference of 10 % mainly to its binning.
+
+  Vectors and tensors change the bias by less than 0.001 here and by 0.07 in the thesis, which gives its
+  non-scalar part an accuracy of 10 %. The separation into helicities is not the same, because products of two
+  first-order fields are taken on the sky here and then contain all of them, but this does not affect the total.
+  The later paper of the same group ([arXiv:1406.2981](https://arxiv.org/abs/1406.2981)) gives 3 % of the signal
+  for the non-scalar modes.
 * **Convergence.** For ``\ell_{\max}=300``, refining the default grid of wavenumbers by 1.5 changes the bias on
   local ``f_{\rm NL}`` by less than ``4\times10^{-4}`` in T, E and TE. Halving the time step or the spacing of the
   first-order grid, or raising the number of source multipoles or the angular resolution, changes it by ``3\times10^{-4}`` or less.
@@ -136,9 +163,8 @@ function of time in the background, and its perturbation follows [`Reionization`
 in age, and dense regions are ionized earlier by a scale-dependent bias. Its default was measured in published
 simulations; the galaxies themselves are not modelled.
 
-The gas temperature ignores reionization, as in CAMB. CLASS lets the new electrons exchange heat with the
-CMB (6.9 K against 1.1 K at ``z = 6``), and by default neither has the heating by ultraviolet light, which is far
-larger. It matters only for the pressure of the baryons at ``z < 10`` and very small scales.
+The gas exchanges heat with the CMB during reionization, and [`Reionization`](@ref) takes the heating by
+ultraviolet light as a parameter. Both matter only for the pressure of the baryons at ``z < 10`` and very small scales.
 
 ## API
 

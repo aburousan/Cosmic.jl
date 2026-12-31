@@ -17,6 +17,7 @@ const c_SI      = 2.99792458e8        # m/s, exact by definition
 const G_SI      = 6.67430e-11         # m^3 kg^-1 s^-2
 const ħ_SI      = 1.054571817e-34     # J s, exact (from exact h)
 const k_B_SI    = 1.380649e-23        # J/K, exact by definition
+const α_em      = 7.2973525693e-3     # fine-structure constant (CODATA 2018)
 const eV_SI     = 1.602176634e-19     # J, exact by definition
 const σ_T_SI    = 6.6524587321e-29    # m^2, Thomson cross section
 const m_e_SI    = 9.1093837015e-31    # kg

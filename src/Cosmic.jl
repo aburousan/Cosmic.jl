@@ -34,6 +34,7 @@ include("bbn_thermal.jl")
 include("neff.jl")
 include("bbn_expansion.jl")
 include("neutrino_qke.jl")
+include("neutrino_decoupling.jl")
 include("hyrec.jl")
 include("thermodynamics.jl")
 include("nuclear_deposition.jl")
@@ -96,8 +97,8 @@ export R_baryon, sound_speed, sound_horizon, r_drag, r_star, θ_star
 export bbn_density_response, bbn_expansion_modes, bbn_χ², BBN_OBSERVED
 export bbn, bbn_mc, BBNSolution, Y_He_bbn, primordial_bbn, weak_rate, T_nu_over_T_gamma, NUCLIDES, detailed_balance
 export thermal_weak_correction, generate_thermal_cache
-export qed_pressure, qed_energy_density, F_ann, F_scat, neff, N_eff_sm, nu_temperatures, decoupling_history, scale_factor_at
-export FlavorDensityHistory, load_flavor_density_history, standard_qke_history,
+export qed_pressure, qed_energy_density, neff, N_eff_sm, nu_temperatures, scale_factor_at
+export FlavorDensityHistory, load_flavor_density_history, standard_qke_history, neutrino_decoupling,
     validate_flavor_density_history, flavor_density_matrix, flavor_count,
     qke_photon_temperature, qke_scale_variable, qke_scale_factor,
     qke_neutrino_temperature,

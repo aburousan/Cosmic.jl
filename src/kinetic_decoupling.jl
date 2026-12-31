@@ -76,7 +76,8 @@ function _decoupling_history(d::KineticDecoupling, k; nstep, a_end, T_of=_temper
     pace(η) = 1 / (1 + k * η / 2π / (1 + (k * η / θ_end)^4))
     ℋ_late(lna) = exp(lna) * H_Mpc(c, exp(lna))
     f(η, lna) = (r = η * pace(η); (r, r * (η < η_join ? _plasma(H, η).ℋ : ℋ_late(lna))))
-    η, lna = 1e-3 / k, H.lna(log(1e-3 / k))
+    η = 1e-3 / k
+    lna = log(_scale_factor(H, η))
     ηs, xs = [η], [lna]
     while lna < log(a_end)
         k1 = f(η, lna); k2 = f(η + h / 2 * k1[1], lna + h / 2 * k1[2])
