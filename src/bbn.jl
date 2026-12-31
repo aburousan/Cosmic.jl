@@ -176,14 +176,27 @@ end
 Forward-rate interpolant for `name`, displaced by `ξ` standard deviations of its
 tabulated error envelope: λ(T9) = median(T9)·σ(T9)^ξ. ξ = 0 is the median rate;
 drawing ξ ~ N(0,1) per reaction is the PArthENoPE/PRIMAT Monte-Carlo convention.
+
+A reaction that absorbs energy (γ > 0) becomes faster with temperature as long as
+T9 < γ. Where a table does the opposite it holds a placeholder for a rate too small to
+write down, and the factor exp(γ/T9) would turn that into an enormous reverse rate. Such a
+reaction is absent below the last placeholder.
 """
-function _load_rate(name; ξ=0.0, subdir="")
+function _load_rate(name; ξ=0.0, subdir="", γ=0.0)
     lnT9, lnR, lnσ = _rate_table(name, subdir)
+    placeholder = something(findlast(
+        i -> lnT9[i+1] < log(max(γ, 0.0)) && lnR[i+1] <= lnR[i], 1:length(lnR)-1), 0)
+    if placeholder > 0
+        rows = placeholder+1:length(lnT9)
+        lnT9, lnR, lnσ = lnT9[rows], lnR[rows], lnσ[rows]
+    end
+    absent_below = placeholder > 0 ? exp(lnT9[1]) : 0.0
     # Cubic in log-log: the rates span ~20 decades and are smooth powers of T9. A local rule,
     # because some compilations join two fits and have a kink there.
     vals = ξ == 0.0 ? lnR : lnR .+ ξ .* lnσ
     lo, hi = exp(lnT9[1]), exp(lnT9[end])
     function rate(T)
+        T < absent_below && return zero(float(T))
         idx, w = _lagrange(lnT9, log(clamp(T, lo, hi)), Val(4))
         exp(w[1] * vals[idx[1]] + w[2] * vals[idx[2]] + w[3] * vals[idx[3]] + w[4] * vals[idx[4]])
     end
@@ -285,7 +298,7 @@ function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
          α, β, γ = coef[nm]
          sub = (rates === :primat && j <= ncore) ? "primat_core" : ""
          Reaction(nm, [IDX[s] for s in rs], [IDX[s] for s in ps],
-             _load_rate(nm; ξ=ξ === nothing ? 0.0 : ξ[j], subdir=sub), α, β, γ, rad)
+             _load_rate(nm; ξ=ξ === nothing ? 0.0 : ξ[j], subdir=sub, γ), α, β, γ, rad)
      end for (j, (nm, rs, ps, rad)) in enumerate(chosen)]
 end
 
@@ -910,6 +923,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
             # in the products list) is free: a radiative capture's reverse is a
             # one-body photodisintegration with no density factor at all.
             λf = r.rate(T9)
+            iszero(λf) && continue
             fwd = λf / sym[j]
             for _ in 2:length(r.reactants)
                 fwd *= ρ_b
@@ -983,6 +997,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         exp.(ρb_of.(ends[2:3]))...)
     wsol = solve(ODEProblem(ODEFunction(weak_rhs!; jac=weak_jac!), w0, ends[1:2]), alg;
         reltol, abstol=1e-14, internalnorm)
+    _finished(wsol, "weak freeze-out")
 
     Y0 = zeros(R, length(NUCLIDES))
     Y0[IDX.n], Y0[IDX.p] = wsol.u[end]
@@ -1012,6 +1027,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         J[IDX.p, IDX.n] += Γnp; J[IDX.p, IDX.p] -= Γpn
         @inbounds for (j, r) in enumerate(net)
             λf = r.rate(T9)
+            iszero(λf) && continue
             cf = λf / sym[j] * ρ_b^(length(r.reactants) - 1)
             cr = λf * r.α * T9^r.β * exp(r.γ / T9) / symp[j] *
                  ρ_b^(length(r.products) - 1)
@@ -1036,8 +1052,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         (log(T9_start), log(T9_end)))
     sol = solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm)
     return_sol && return sol
-    sol.retcode == ReturnCode.Success ||
-        @warn "BBN integration did not converge" sol.retcode
+    _finished(sol, "BBN network")
     Y = max.(sol.u[end], 0.0)
 
     yHe4 = Y[IDX.He4]

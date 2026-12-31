@@ -2128,6 +2128,15 @@ end
         @test β == r.β
         @test isapprox(γ, r.γ; atol=0.15)
     end
+    # Li7 + d → Li8 + p absorbs energy, and its table holds 1e-70 where the rate is too small
+    # to write down. Times exp(γ/T9) that would be a reverse rate of 1e38 at T9 = 0.009.
+    reverse(r, T9) = r.rate(T9) * r.α * T9^r.β * exp(r.γ / T9)
+    for r in Cosmic._network(:full), T9 in (0.005, 0.009, 0.02, 0.1)
+        @test 0 <= reverse(r, T9) <= 1e10
+    end
+    absorbing = only(r for r in Cosmic._network(:full) if r.γ > 0)
+    @test absorbing.rate(0.009) == 0
+    @test absorbing.rate(1.0) ≈ 7.59e5 rtol = 0.01
     # Charge and baryon number balance in every reaction (γ carries neither).
     for r in Cosmic._network(:full)
         @test sum(Cosmic.NUC_A[i] for i in r.reactants) ==
@@ -2141,10 +2150,9 @@ end
     # reruns the live networks, so the stored result cannot mask solver drift.
     c = cosmology(Yp=:bbn)
     b = primordial_bbn(c)
-    # baryon number: conserved by construction, so this measures stiff-solver
-    # drift, which is hardware dependent (2.7e-8 observed on GitHub runners
-    # where 1e-10 is typical locally)
-    @test sum(Cosmic.NUC_A .* b.Y) ≈ 1.0 rtol = 1e-7
+    # Baryon number is conserved by the equations, so this measures the solver.
+    @test sum(Cosmic.NUC_A .* b.Y) ≈ 1.0 rtol = 1e-10
+    @test sum(Cosmic.NUC_A .* bbn(ω_b=0.02242, N_eff=3.044).Y) ≈ 1.0 rtol = 1e-10
     # References must match the rate compilation they test. The default chain is
     # PRIMAT throughout, so the references are PRIMAT's: CLASS's sBBN_2025_primat.dat
     # for Y_p (0.245683 at ω_b = 0.02242, τ_n = 878.4) and PRyMordial run on these

@@ -24,6 +24,15 @@ injects energy (extra radiation from decaying dark matter, a gravitational-wave
 background contributing to ``N_{\rm eff}``, lepton asymmetries) feeds through
 to abundances that can be checked against observation within the same package.
 
+Reverse rates follow from the forward tables by detailed balance. One reaction of the
+network, ``{}^7{\rm Li} + d \to {}^8{\rm Li} + p``, absorbs energy, and below
+``T_9 \approx 0.01`` its rate is too small to write as a floating-point number. The published
+table holds ``10^{-70}`` there; the network leaves the reaction out at those temperatures.
+Versions up to 0.4.0 used the placeholder, which gave an enormous reverse rate. On some
+processors the solver then stopped early or returned wrong D/H and lithium-7 without a
+warning, so abundances computed with them should be recomputed. An integration that does not
+finish is now an error.
+
 Two caveats worth knowing. Rate compilations differ: PRIMAT and PArthENoPE
 disagree at the 2.6% level on D/H and more on lithium-7, so comparisons should
 name the compilation. And the quoted abundances inherit the network's
