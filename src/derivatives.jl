@@ -8,7 +8,7 @@ on which something is sampled are kept free of derivatives.
 
 using ForwardDiff: ForwardDiff, Dual
 using QuadGK: quadgk
-using Roots: find_zero, Bisection
+using Roots: find_zero, A42, Bisection
 using LinearAlgebra: lu!, ldiv!, mul!, rmul!
 
 "`x` without its derivatives."
@@ -113,9 +113,12 @@ function _relative_slope(::Type{D}, xs) where {T,V,N,D<:Dual{T,V,N}}
     D(_relative_slope(V, map(ForwardDiff.value, ds)), ForwardDiff.Partials(slopes))
 end
 
-"Root of `f` in `bracket` by bisection, with its derivatives."
-_root(f, bracket; kws...) = _implicit(f,
-    find_zero(x -> _value(f(x)), _value.(float.(bracket)), Bisection(); kws...))
+"""
+Root of `f` in `bracket`, with its derivatives. `A42()` in place of bisection takes about a fifth of
+the evaluations where `f` is smooth and costly.
+"""
+_root(f, bracket; method=Bisection(), kws...) = _implicit(f,
+    find_zero(x -> _value(f(x)), _value.(float.(bracket)), method; kws...))
 
 "∫ f from `a` to `b`. Limits that carry derivatives are moved into the integrand."
 _integral(f, a, b; kws...) = quadgk(f, a, b; kws...)[1]

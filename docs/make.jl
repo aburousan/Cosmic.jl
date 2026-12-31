@@ -35,6 +35,7 @@ makedocs(;
         "Induced gravitational waves" => "sigw.md",
         "Spectral distortions" => "spectral_distortions.md",
         "Automatic derivatives" => "derivatives.md",
+        "Published results" => "reproductions.md",
         "API index" => "api.md",
     ],
 )

@@ -84,15 +84,13 @@ function _halofit_background(c::Cosmology, z)
     a = scale_factor(z)
     E2 = E(c, a)^2
     Ω_m_z = ρ_matter(c, a) / E2
-    Ω_r_z = ρ_radiation(c, a) / E2
-    Ω_v_z = 1 - Ω_m_z - Ω_r_z                       # CLASS convention (flat: = Ω_Λ(z))
     Ω_ν0 = sum(ρ_over_ρc0(s, 1.0) - 3P_over_ρc0(s, 1.0)
         for s in c.species if s isa MassiveNeutrinos && !_is_warm(s); init=0.0)
     Ω_m0 = Ω_m(c)
     fν = Ω_m0 > 0 ? Ω_ν0 / Ω_m0 : 0.0
-    w_de = -1.0
+    w_de, Ω_v_z = -1.0, zero(Ω_m_z)
     for s in c.species
-        s isa AbstractDarkEnergy && (w_de = w(s, a))
+        s isa AbstractDarkEnergy && ((w_de, Ω_v_z) = (w(s, a), Ω_v_z + ρ_over_ρc0(s, a) / E2))
     end
     (Ω_m=Ω_m_z, Ω_v=Ω_v_z, w=w_de, fν=fν)
 end
@@ -180,3 +178,45 @@ end
 
 "Dimensionless non-linear power Δ²(k) = k³P(k)/2π²."
 dimensionless_power(hf::HalofitSpectrum, k) = power(hf, k) * k^3 / (2π^2)
+
+# --- non-linear lensing --------------------------------------------------------
+
+const _NL_LENS_ZMAX, _NL_LENS_KMAX = 15.0, 20.0
+
+"""
+√(P_nl/P_lin) of the total matter at the ln a in `xs` and the wavenumbers `ks`, `[x, k]`, by `model`
+`:halofit` or `:hmcode`: the factor on the potential in the lensing source, as in CAMB and CLASS. It is 1
+before z = $(_NL_LENS_ZMAX), and where the model finds nothing non-linear.
+"""
+function _nonlinear_boost(c::Cosmology, rec, model::Symbol, xs, ks; logT_AGN=nothing, kws...)
+    model in (:halofit, :hmcode) || throw(ArgumentError("nonlinear must be :none, :halofit or :hmcode"))
+    logT_AGN === nothing || model === :hmcode || throw(ArgumentError("logT_AGN belongs to nonlinear = :hmcode"))
+    x0 = -log(1 + _NL_LENS_ZMAX)
+    nodes = range(x0, 0.0; length=ceil(Int, -x0 / 0.08) + 1)
+    zs = [-expm1(x) / exp(x) for x in nodes]
+    P = _matter_spectra(c, rec, zs, (δ_matter_comoving, δ_matter_total_comoving);
+        kmin=max(1e-4, sqrt(8 * max(_value(spatial_curvature_K(c)), 0.0))), kmax=max(_NL_LENS_KMAX, last(ks)), kws...)
+    # the ratio also depends on what the transfer functions do not, such as A_s, n_s and logT_AGN
+    T = typeof(sum(primordial_power(c, k) for k in extrema(ks)) * P[1].δm[1] * something(logT_AGN, 1.0))
+    ratio = ones(T, length(nodes), length(ks))
+    Threads.@threads :greedy for i in reverse(eachindex(nodes))
+        cold, total = P[i, 1], P[i, 2]
+        if model === :hmcode
+            _sigma(cold, _HM_RMIN) > 1.7 || continue       # nothing has collapsed
+            nl = hmcode_power(cold; P_total=total, logT_AGN)
+        else
+            _gauss_moments(total, exp(-last(total.logk)))[1] >= 1 || continue
+            nl = halofit_power(total)
+        end
+        for (j, k) in enumerate(ks)
+            ratio[i, j] = sqrt(power(nl, k) / power(total, k))
+        end
+    end
+    boost = ones(T, length(xs), length(ks))
+    for (n, x) in enumerate(xs)
+        x > x0 || continue
+        idx, w = _lagrange(nodes, x, Val(4))
+        boost[n, :] .= sum(w[m] .* view(ratio, idx[m], :) for m in eachindex(idx))
+    end
+    boost
+end

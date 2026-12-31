@@ -9,10 +9,11 @@ CurrentModule = Cosmic
 The ionization history is solved with a port of HyRec's effective multi-level
 atom: hydrogen recombination through the exact effective rates (with the
 two-photon 2s→1s channel and Lyman-α escape), helium recombination with the
-Sobolev treatment, and the matter temperature evolved through Compton coupling
-to the radiation. There is no RECFAST-style fudge-function calibration; where
-effective rates are tabulated they are the published HyRec tables, shipped
-with provenance in `data/hyrec/`.
+Sobolev treatment of RECFAST 1.5, and the matter temperature evolved through Compton coupling
+to the radiation. The effective rates and the radiative-transfer correction of hydrogen are the published
+HyRec-2020 tables, shipped with provenance in `data/hyrec/`. The absorption of helium lines by neutral hydrogen
+is a fit with an exponent calibrated on detailed codes. `hydrogen = :recfast` selects the fudged three-level
+atom that CAMB uses by default.
 
 `recombination(c)` returns a `RecombinationSolution` from which the standard
 derived quantities follow: `x_e`, `T_matter`, the Thomson `optical_depth` and

@@ -273,7 +273,7 @@ g_distortion(c::Cosmology, rec::RecombinationSolution; kws...) =
 # --- Distortion spectrum ----------------------------------------------------
 
 """
-    distortion_spectrum(c, rec, ν_GHz; kws...)
+    distortion_spectrum(c, rec, ν_GHz; y_late = 0, kws...)
 
 The spectral distortion ΔI(ν) in 10⁻²⁶ W/(m² Hz sr), summing every component:
 
@@ -282,12 +282,14 @@ The spectral distortion ΔI(ν) in 10⁻²⁶ W/(m² Hz sr), summing every compo
 The residual sum Σ μ_k S_k is the r-type distortion -- the part of the signal that
 is neither a pure μ, y, nor temperature shift, and which distinguishes energy-
 release *histories* rather than just totals. `ν_GHz` may be a scalar or array.
+`y_late` adds the distortion by hot gas in the late universe, from [`late_y_distortion`](@ref),
+for non-relativistic electrons.
 """
-function distortion_spectrum(c::Cosmology, rec::RecombinationSolution, ν_GHz; kws...)
+function distortion_spectrum(c::Cosmology, rec::RecombinationSolution, ν_GHz; y_late=0.0, kws...)
     amp = distortion_amplitudes(c, rec; kws...)
     sh = _shapes()
     # Shapes are in 1e-18 W/m²/Hz/sr; convert to the 1e-26 units of ΔI (×1e8).
-    _one(ν) = 1e8 * (amp.g * sh.G_T(ν) + amp.y * sh.Y_SZ(ν) + amp.μ * sh.M_mu(ν) +
+    _one(ν) = 1e8 * (amp.g * sh.G_T(ν) + (amp.y + y_late) * sh.Y_SZ(ν) + amp.μ * sh.M_mu(ν) +
                      sum(amp.residual[k] * sh.S[k](ν) for k in 1:sh.nS))
     ν_GHz isa Number ? _one(ν_GHz) : _one.(ν_GHz)
 end

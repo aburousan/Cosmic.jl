@@ -28,8 +28,10 @@ than expansion and collisions and are averaged, which Froustey, Pitrou & Volpe
 
 The effective temperatures of the three flavours agree with Froustey et al. to all five digits they print. The
 result changes by ``10^{-6}`` with the number of momenta, the quadrature, the tolerance and the initial temperature.
-QED corrections to the weak rates themselves are not included. Froustey et al. quote an estimate of
-``-0.001`` for them.
+QED corrections to the weak rates themselves are not included. They were once estimated at ``-0.001``. Two later calculations
+find much less: ``+8\times10^{-5}`` with all diagrams and massless electrons
+([arXiv:2412.03958](https://arxiv.org/abs/2412.03958)), and ``-3\times10^{-5}`` or smaller for the largest class of diagrams with the electron mass
+([arXiv:2402.18481](https://arxiv.org/abs/2402.18481)).
 
 The solution for the default parameters is shipped (`standard_qke_history`). Nucleosynthesis takes its expansion rate,
 its clock and the spectrum of ``\nu_e`` from it, and so does ``g_*(T)`` below 10 MeV. Versions up to 0.4.1 used

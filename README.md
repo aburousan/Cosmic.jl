@@ -63,14 +63,16 @@ r_drag(r)                            # 147.2 Mpc — the BAO standard ruler
 | `bbn.jl` | Big Bang nucleosynthesis: 63-reaction / 12-nuclide network, n↔p weak rates derived from the Born integral with Coulomb + radiative + finite-mass + thermal-QED corrections, Monte-Carlo error propagation (`bbn_mc`). Y_p and D/H are **solved for**, not read from a table |
 | `neutrino_decoupling.jl`, `neutrino_qke.jl` | Neutrino decoupling momentum by momentum with flavour oscillations and the complete two-body collision term; N_eff, the ν spectra for BBN and structure formation. Also reads FortEPiaNO output |
 | `hyrec.jl` | Hydrogen recombination at HyRec-2020 accuracy: effective four-level atom from tabulated multilevel rates, SWIFT radiative-transfer correction |
-| `thermodynamics.jl` | Recombination (RECFAST 1.5 default, `hydrogen = :hyrec` for HyRec-2020), exotic energy injection (DM annihilation/decay), dark matter–baryon scattering, x_e, τ, visibility, sound horizon |
+| `thermodynamics.jl` | Recombination (HyRec-2020 hydrogen and RECFAST 1.5 helium; `hydrogen = :recfast` for RECFAST throughout), exotic energy injection (DM annihilation/decay), dark matter–baryon scattering, x_e, τ, visibility, sound horizon |
 | `nuclear_deposition.jl` | Post-BBN ³H beta-decay and ⁷Be recombination/electron-capture histories sourced by the solved nuclear abundances; electromagnetic energy only, with neutrino energy excluded |
 | `perturbations.jl` | Einstein-Boltzmann hierarchy in conformal Newtonian gauge: photon polarization, free-streaming massless neutrinos, and the momentum-resolved massive-ν hierarchy |
 | `gauges.jl` | Transformations to synchronous / comoving / uniform-density / spatially-flat gauges; gauge invariants ℛ, ζ, Bardeen potentials |
 | `observables.jl` | Transfer functions, P(k), σ₈, growth D(z) and f(z) |
-| `halos.jl` | Press–Schechter and Sheth–Tormen mass functions, free-streaming and acoustic scales, minimal halo mass |
+| `halos.jl` | Press–Schechter, Sheth–Tormen and Tinker mass functions, late-time y-distortion of the hot gas, free-streaming and acoustic scales, minimal halo mass |
 | `kinetic_decoupling.jl` | Cutoff of cold dark matter from the Fokker–Planck equation in the Standard Model plasma, joined to P(k) |
 | `freeze_out.jl` | Thermal relic density with g_*(T) |
+| `distance_data.jl` | BAO and supernova likelihoods for the DESI and Pantheon+ files (data not shipped) |
+| `vectors.jl` | Primordial vector modes: TT, EE, BB, TE in flat space, with massive neutrinos |
 | `cmb.jl`, `lensing.jl`, `tensors.jl` | C_ℓ by line-of-sight integration (Seljak & Zaldarriaga), lensed spectra, primordial tensors; projection on a GPU through a package extension |
 | `second_order.jl`, `second_order_neutrinos.jl`, `second_order_solver.jl` | Second-order Einstein–Boltzmann system without tight-coupling or fluid approximations, with massive neutrinos at every momentum; intrinsic CMB bispectrum of T and E from scalars, vectors and tensors with time delay and lensing, and its bias on local f_NL |
 | `planck.jl` | Planck 2018 likelihoods: `plik_lite` TT/TE/EE and low-ℓ TT, EE (data not shipped) |
@@ -96,15 +98,16 @@ interpolated between a⁻⁴ and a⁻³ power laws. As a check, the code reprodu
 standard Ω_ν h² = Σm_ν / 93.14 eV relation to 0.1% without that number appearing
 anywhere in it.
 
-Recombination follows RECFAST 1.5, including the corrections calibrated against the
+Helium recombination follows RECFAST 1.5, and `recombination(c; hydrogen = :recfast)`, the default of
+CAMB, does so for hydrogen too, including the corrections calibrated against the
 multi-level-atom codes: a retuned hydrogen fudge factor and a double-Gaussian
 correction to the Lyman-α escape rate (matched to HyRec and CosmoRec), and for
 helium a Sobolev escape probability, H I continuum opacity (Switzer & Hirata 2008),
-and the 2³P₁ → 1¹S₀ intercombination channel. Passing
+and the 2³P₁ → 1¹S₀ intercombination channel. Adding
 `fudge_H = 1.14, gaussian_H = false, sobolev_He = false, triplets = false`
 recovers the 1999 RECFAST, which makes the size of each correction easy to see.
 
-`recombination(c; hydrogen = :hyrec)` replaces the fudged three-level hydrogen atom
+The default `hydrogen = :hyrec` replaces the fudged three-level hydrogen atom
 with HyRec-2020's model: an effective four-level atom whose recombination
 coefficients α_2s(T_M, T_R), α_2p(T_M, T_R) come from the full l-resolved multilevel
 calculation (tabulated in `data/hyrec/`), photoionization by detailed balance, and
@@ -121,7 +124,7 @@ everything downstream.
 ## Validation
 
 **Against CAMB 1.6.5 and CLASS 3.3.4**, both run at high accuracy with the same cosmology
-(flat, massless neutrinos, Y_p = 0.2454, z_reio = 7.67). Not a table of round numbers, these are
+(flat, massless neutrinos, Y_p = 0.2454, z_reio = 7.67) and the same recombination model. Not a table of round numbers, these are
 live code outputs:
 
 | Quantity | Cosmic | reference | diff |
@@ -135,7 +138,9 @@ live code outputs:
 | σ₈ | 0.822079 | 0.822089 (CAMB) | 0.001% |
 | P(k), 1e-3 < k < 5 /Mpc, z = 0 and 2, massless or massive ν | | CAMB | **≤ 0.003%** |
 | P(k), HMcode-2020 | | CAMB | ≤ 0.07% |
-| Planck 2018 `plik_lite` χ², 613 band powers | 586.81 | 586.81 (CLASS) | 0.00 |
+| suppression by baryons, `logT_AGN` = 7.6 to 8.0, z ≤ 2, k ≤ 10 /Mpc | | CAMB | ≤ 0.1% |
+| φφ lensed by HMcode, 20 ≤ ℓ ≤ 3000 | | CAMB | ≤ 0.2% |
+| Planck 2018 `plik_lite` χ², 613 band powers, with RECFAST and Σm_ν = 0.06 eV | 587.32 | 587.02 (CLASS), 587.72 (CAMB) | 0.3, 0.4 |
 
 Largest difference of the scalar spectra:
 
@@ -185,10 +190,14 @@ Largest differences, for Ω_k = ±0.02:
 | closed TT, EE (ℓ ≤ 2500) | CLASS | 0.07% | 0.09% |
 | flat tensor TT, EE, BB (ℓ ≤ 500) | CAMB | 0.6% | 0.12% |
 | flat tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.26% | 0.17% |
-| open tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.34% | 0.18% |
-| closed tensor TT, EE, BB (ℓ ≤ 500) | CLASS | 0.24% | 0.16% |
+| open tensor TT, EE, BB (ℓ ≤ 500) | CAMB | 0.2% | 0.2% |
+| closed tensor TT, EE, BB (ℓ ≤ 500) | CAMB | 0.45% | 0.35% |
 
-CLASS keeps only five photon multipoles for tensors by default. The numbers above are with
+In curved space CLASS 3.3.4 differs from CAMB and from Cosmic by 1% in the tensor E and B modes at ℓ < 8 for
+Ω_k = 0.02. It evolves one polarization hierarchy for tensors, which is exact in flat space only
+([Pitrou, Pereira & Lesgourgues](https://arxiv.org/abs/2005.12119)); Cosmic did the same up to version 0.5 and then
+agreed with it. The full hierarchies of Θ, E and B are used now, and the error of the short one grows to 5% for Ω_k = 0.1.
+CLASS also keeps only five photon multipoles for tensors by default. The flat numbers above are with
 `l_max_g_ten = 40`; with its default the difference reaches 2% in EE.
 
 ### CMB lensing
@@ -204,7 +213,7 @@ B-modes and the smoothed damping tail come out right.
 
 Two things need their own resolution and are easy to get wrong. C_ℓ^φφ at high ℓ draws on much
 larger k than the temperature transfer does, because the kernel reaches small distances. And lensing
-couples multipoles that are far apart, so the unlensed spectra are carried `dl_buffer` = 2000 beyond
+couples multipoles that are far apart, so the unlensed spectra are carried `dl_buffer` = 3000 beyond
 `lmax`; without it BB is several percent low near the end. Both are set automatically.
 
 Two comparison traps are worth recording, because each cost real time and each
@@ -491,16 +500,18 @@ bbn(ω_b = 0.02242, qke_history = h)
 
 ## Not done yet
 
-Being precise about this, because "does what CLASS and CAMB do combined" is not yet true:
+The known limits:
 
-- **Vector modes** at first order — absent. The vectors that second-order physics generates are included.
+- **Vector modes** at first order are for flat space.
 - **Second order** is for flat space, adiabatic initial conditions and a cosmological constant.
 - **GPU**: the projection of flat spectra (scalar and tensor) and the kernel of induced gravitational waves.
   The Boltzmann hierarchies are solved on CPU threads.
-- The dominant late-time (reionization + structure formation) contribution to the y-distortion.
+- **Late y-distortion**: gas that shocks between halos (about 5% of the total) and relativistic corrections.
 - **Neutrino decoupling with a lepton asymmetry.** The solution assumes none. BBN with ξ_ν ≠ 0 applies its
   spectral distortions to the degenerate spectra.
-- **QED corrections to the weak rates of neutrino decoupling**, estimated in the literature at about −0.001 in N_eff.
+- **QED corrections to the weak rates of neutrino decoupling.** Two calculations put them at +0.0001
+  ([Jackson & Laine](https://arxiv.org/abs/2412.03958), massless electrons) and −0.00003 or less
+  ([Drewes et al.](https://arxiv.org/abs/2402.18481)) in N_eff.
 
 ## Contributing
 

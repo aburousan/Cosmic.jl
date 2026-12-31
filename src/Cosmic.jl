@@ -56,10 +56,12 @@ include("second_order_neutrinos.jl")
 include("second_order_solver.jl")
 include("lensing.jl")
 include("planck.jl")
+include("distance_data.jl")
 include("nonlinear.jl")
 include("hmcode.jl")
 include("eft.jl")
 include("tensors.jl")
+include("vectors.jl")
 include("distortions.jl")
 include("compton_kernel.jl")
 include("thermalization.jl")
@@ -128,16 +130,17 @@ export g_star_ρ, g_star_s, horizon_temperature
 export free_streaming_k, acoustic_k, KineticDecoupling, decoupling_transfer, relic_density, thermal_cross_section, minimal_halo_mass, halo_mass_function, σ_M
 export PBHAbundance, pbh_abundance, pbh_β, pbh_moments
 export pbh_β_ng, pbh_compaction_variances
+export BAOData, load_bao, bao_prediction, bao_χ², SupernovaData, load_supernovae, supernova_χ²
 export PlanckLite, load_planck_lite, planck_lite_bandpowers, planck_lite_χ²
 export PlanckLowℓ, load_planck_lowℓ, planck_lowℓ_χ²
 export LensedCMBSpectra, lensed_cmb_spectra, lensed_from_cls
 export second_order_evolution, intrinsic_bispectrum, fisher_fNL, IntrinsicBispectrum, reduced_bispectrum,
     multipole_nodes
 export TensorPerturbationSolution, solve_tensor_perturbations, tensor_h, tensor_hdot
-export TensorSourceFunction, TensorCMBSpectra, tensor_cmb_spectra
+export TensorSourceFunction, TensorCMBSpectra, vector_cmb_spectra, solve_vector_perturbations, tensor_cmb_spectra
 
 # Spectral distortions
-export distortion_amplitudes, μ_distortion, y_distortion, g_distortion,
+export late_y_distortion, distortion_amplitudes, μ_distortion, y_distortion, g_distortion,
     distortion_spectrum, firas_chi2, heating_rate, silk_heating_rate,
     damping_scale, adiabatic_cooling_rate,
     FIRAS_μ_limit, FIRAS_y_limit, PIXIE_μ_target

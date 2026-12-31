@@ -41,31 +41,6 @@ damping-tail smoothing and the lensed BB come out right.
 using LinearAlgebra: Tridiagonal
 using QuadGK: gauss
 
-# --- geometry helpers ---------------------------------------------------------
-
-@inline function _lens_cotK(K, d)
-    d <= 0 && return Inf
-    if K > 0
-        r = sqrt(K)
-        return r * cos(r * d) / sin(r * d)
-    elseif K < 0
-        r = sqrt(-K)
-        return r * cosh(r * d) / sinh(r * d)
-    end
-    1 / d
-end
-
-@inline function _sinKd(K, d)
-    if K > 0
-        r = sqrt(K)
-        return sin(r * d) / r
-    elseif K < 0
-        r = sqrt(-K)
-        return sinh(r * d) / r
-    end
-    d
-end
-
 """
 Redshift at which the visibility function g = κ̇e^{-τ} peaks. This is the visibility per unit
 conformal time, as in CAMB and CLASS; [`visibility`](@ref) is per unit redshift and peaks at
@@ -95,10 +70,10 @@ function _lensing_kernel(c::Cosmology, bg::BackgroundCache, rec::RecombinationSo
     η0 = bg.η(0.0)
     if kernel === :lastscatter
         χ_star = η0 - bg.η(-log(1 + _visibility_peak(rec)))
-        fχs = _sinKd(K, χ_star)
+        fχs = _sinK(K, χ_star)
         return η -> begin
             χ = η0 - η
-            0 < χ < χ_star ? _sinKd(K, χ_star - χ) / (_sinKd(K, χ) * fχs) : zero(χ / χ_star^2)
+            0 < χ < χ_star ? _sinK(K, χ_star - χ) / (_sinK(K, χ) * fχs) : zero(χ / χ_star^2)
         end
     end
 
@@ -114,14 +89,14 @@ function _lensing_kernel(c::Cosmology, bg::BackgroundCache, rec::RecombinationSo
         G0, G1 = zero(ηs), zero(ηs)
         for i in 2:nη
             dη = ηs[i] - ηs[i-1]
-            cot1 = _lens_cotK(K, η0 - ηs[i-1])
-            cot2 = _lens_cotK(K, η0 - ηs[i])
+            cot1 = _cotK(K, η0 - ηs[i-1])
+            cot2 = i == nη ? Inf : _cotK(K, η0 - ηs[i])
             G0[i] = G0[i-1] + 0.5 * (g[i-1] + g[i]) * dη
             G1[i] = G1[i-1] + 0.5 * (g[i-1] * cot1 + (isfinite(cot2) ? g[i] * cot2 : 0.0)) * dη
         end
         for i in 1:nη-1
             χ = η0 - ηs[i]
-            W[i] = max(_lens_cotK(K, χ) * G0[i] - G1[i], 0.0)
+            W[i] = max(_cotK(K, χ) * G0[i] - G1[i], 0.0)
         end
     else
         throw(ArgumentError("kernel must be :visibility or :lastscatter"))
@@ -395,7 +370,7 @@ function _dense_cls(ℓs::Vector{Int}, C::Vector{<:Real}, lmaxu::Int)
 end
 
 """
-    lensed_cmb_spectra(c, rec; lmax = 2000, dl_buffer = 2000, kernel = :lastscatter, ...)
+    lensed_cmb_spectra(c, rec; lmax = 2000, dl_buffer = 3000, kernel = :lastscatter, ...)
 
 Unlensed spectra plus C_ℓ^φφ in one mode sweep (`cmb_spectra(...; lensing =
 true)`), then the correlation-function lensing. Returns `(lensed,
@@ -403,14 +378,18 @@ unlensed)` -- the `LensedCMBSpectra` and the `CMBSpectra` carrying φφ and Tφ.
 
 `dl_buffer` sets how far past `lmax` the unlensed spectra are computed, because lensing couples
 each multipole to distant ones. TT, TE and EE need about 1000; BB, which is made entirely from E
-at other multipoles, needs 2000 for 1% at `lmax` = 2500 and 0.1% below 2000. C_ℓ^φφ is computed from the
-linear matter spectrum.
+at other multipoles, needs 3000 for 0.03% at `lmax` = 2500 (2000 leaves 0.4% there, 0.7% with
+non-linear lensing). C_ℓ^φφ is computed from the
+linear matter spectrum, the default of CAMB and CLASS. For comparison with data pass
+`nonlinear = :hmcode`: structure formation adds power to C_ℓ^φφ at ℓ ≳ 500.
 """
 function lensed_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
-    lmax=2000, dl_buffer=2000, kernel::Symbol=:lastscatter, nmu=0, kwargs...)
+    lmax=2000, dl_buffer=3000, kernel::Symbol=:lastscatter, nmu=0, kwargs...)
 
     lmaxu = lmax + dl_buffer
     spec = cmb_spectra(c, rec; lmax=lmaxu, lensing=true, lensing_kernel=kernel, kwargs...)
+    last(spec.ℓ) >= lmaxu || throw(ArgumentError(
+        "lensing up to lmax = $lmax needs unlensed multipoles up to lmax + dl_buffer = $lmaxu, not $(last(spec.ℓ))"))
     TT = _dense_cls(spec.ℓ, spec.TT, lmaxu)
     EE = _dense_cls(spec.ℓ, spec.EE, lmaxu)
     TE = _dense_cls(spec.ℓ, spec.TE, lmaxu)

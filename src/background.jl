@@ -185,20 +185,7 @@ transverse_comoving_distance(c::Cosmology, z::Real; kws...) =
     _transverse_from_radial(c, comoving_distance(c, z; kws...))
 
 "Transverse comoving distance subtended at radial comoving distance `D_C`."
-function _transverse_from_radial(c::Cosmology, D_C)
-    Ωk = Ω_k(c)
-    D_H = hubble_distance(c)
-    x = Ωk * (D_C / D_H)^2
-    # close to flat, the series: it is exact to roundoff and smooth through Ω_k = 0
-    abs(x) < 1e-3 && return D_C * (1 + x / 6 * (1 + x / 20 * (1 + x / 42 * (1 + x / 72))))
-    if Ωk > 0
-        sq = sqrt(Ωk)
-        return D_H / sq * sinh(sq * D_C / D_H)
-    elseif Ωk < 0
-        sq = sqrt(-Ωk)
-        return D_H / sq * sin(sq * D_C / D_H)
-    end
-end
+_transverse_from_radial(c::Cosmology, D_C) = _sinK(-Ω_k(c) / hubble_distance(c)^2, D_C)
 
 """
     angular_diameter_distance(c, z)
@@ -253,14 +240,11 @@ an arcsine, whose principal branch is wrong past the equator of a closed univers
 function comoving_volume(c::Cosmology, z::Real; kws...)
     Ωk = Ω_k(c)
     D_C = comoving_distance(c, z; kws...)
-    iszero(Ωk) && return 4π / 3 * D_C^3
-    s = sqrt(abs(Ωk)) / hubble_distance(c)
-    y = 2s * D_C
-    # y³/6 (1 ± y²/20 + y⁴/840 ± ...): the closed forms cancel to nothing at small y.
-    sg = Ωk > 0 ? 1 : -1
-    bracket = y < 0.1 ? y^3 / 6 * (1 + sg * y^2 / 20 + y^4 / 840 + sg * y^6 / 60480) :
-              sg * ((Ωk > 0 ? sinh(y) : sin(y)) - y)
-    π / s^3 * bracket
+    x = 4Ωk * (D_C / hubble_distance(c))^2       # y², negative in a closed universe
+    # the closed forms cancel to nothing at small y; the series is smooth through Ω_k = 0
+    abs(x) < 1e-2 && return 4π / 3 * D_C^3 * evalpoly(x, ntuple(n -> 6 / factorial(2n + 1), 6))
+    y = sqrt(abs(x))
+    4π / 3 * D_C^3 * 6 * (x > 0 ? sinh(y) - y : y - sin(y)) / y^3
 end
 
 # --- Times ------------------------------------------------------------------
@@ -486,6 +470,10 @@ same ξ, `ξ_νe` is inferred from it.
 gravitational-wave background returned by [`sigw_spectrum`](@ref). Like `N_eff` it enters
 the expansion, BBN and the CMB. `τ_n` is the neutron lifetime in seconds used for BBN.
 
+Warm dark matter: `m_wdm` (keV) and `Ω_wdm` give a thermal relic. `T_wdm` sets its temperature
+in units of that of the neutrinos instead of deriving it from the abundance, and `wdm_dist`
+its momentum distribution; see [`warm_dark_matter`](@ref).
+
 Dark energy: `w0`/`wa` select CPL. For anything more exotic, pass `w_func`,
 an arbitrary function of `a`.
 
@@ -513,6 +501,8 @@ function cosmology(;
     N_ν_slots=nothing,
     m_wdm=nothing,
     Ω_wdm=0.0,
+    T_wdm=nothing,
+    wdm_dist=FermiDirac(0.0),
     Γ_dcdm=0.0,
     Ω_dcdm_ini=0.0,
     V_scf=nothing,
@@ -571,8 +561,8 @@ function cosmology(;
     # distribution already carries the physical non-instantaneous decoupling
     # enhancement in its own phase space (and is defined on the standard T_ν,0
     # momentum grid), so that slot is built at N_eff_share = 1: its density is the
-    # spectrum's own prediction rather than a share of the N_eff input. Slots that
-    # end up massless ignore any distribution and stay pure radiation.
+    # spectrum's own prediction rather than a share of the N_eff input. Of a massless slot
+    # only the energy density matters.
     ν_dists = if ν_dist === nothing
         fill(nothing, N_slots)
     elseif ν_dist isa NeutrinoDistribution
@@ -596,8 +586,8 @@ function cosmology(;
                 push!(ν_species, massive_neutrino(m, Tcmb, h; N_eff_share=1.0, dist=di))
             end
         else
-            # a degenerate massless slot carries extra radiation density
-            N_massless_eff += share * degenerate_Neff_factor(ξ)
+            # a degenerate slot, or one with its own spectrum, has its own radiation density
+            N_massless_eff += di === nothing ? share * degenerate_Neff_factor(ξ) : nu_ρ_integral(0.0, di) / F_massless
         end
     end
     # Retain the slot degeneracies even when every slot is massive. The zero-
@@ -621,7 +611,7 @@ function cosmology(;
     if Ω_wdm > 0
         m_wdm === nothing && throw(ArgumentError(
             "Ω_wdm > 0 needs m_wdm (the relic mass in keV)"))
-        push!(ν_species, warm_dark_matter(m_wdm, Ω_wdm, Tcmb, h))
+        push!(ν_species, warm_dark_matter(m_wdm, Ω_wdm, Tcmb, h; T_ratio=T_wdm, dist=wdm_dist))
     end
 
     # Close the budget with dark energy, using densities evaluated today.

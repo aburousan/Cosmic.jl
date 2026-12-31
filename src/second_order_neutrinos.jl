@@ -45,12 +45,15 @@ function NeutrinoNodes(c::Cosmology, nq::Int)
     for (s, Ω) in sort!(species; by=e -> _value(e[1].y1))
         y, dist, norm = s.y1, s.dist, s.F_norm
         grid = MassiveNuGrid(nq; dist)
-        for (q, w, f0, slope) in zip(grid.q, grid.w, grid.f0, grid.dlnf0)
+        # (q d/dq)²f₀/f₀, integrated in the same way as the slope
+        curvature = _quadrature_slope(x -> nu_dlnf0(dist, x)^2 + x * ForwardDiff.derivative(z -> nu_dlnf0(dist, z), x),
+            x -> x * nu_f0(dist, x), grid.q, grid.w .* grid.q .* grid.f0, 25.0)
+        for (q, w, f0, slope, curv) in zip(grid.q, grid.w, grid.f0, grid.dlnf0, curvature)
             push!(out.q, q)
             push!(out.y, y)
             push!(out.f0, f0)
             push!(out.d, f0 * slope)
-            push!(out.e, f0 * (slope^2 + q * ForwardDiff.derivative(x -> nu_dlnf0(dist, x), q)))
+            push!(out.e, f0 * curv)
             push!(out.weight, 3H0² * Ω * w * q^2 / norm)
         end
     end

@@ -260,21 +260,23 @@ function _sigw_conv(Pζ, x; ksupp, rtol=1e-4)
     quadgk(inner, _sigw_ubks(klo, khi)...; rtol)[1]
 end
 
-# 𝒞(x) is the same across every outer node of the hybrid integral, so tabulate it
-# once on a log-x grid and interpolate (log-x, linear value). It is peaked near
-# the spectrum support and falls to zero on either side, so values outside
-# [xlo, xhi] are taken as 0.
-function _sigw_conv_table(Pζ, xlo, xhi; n=48, ksupp, rtol=1e-3)
-    lx = collect(range(log(xlo), log(xhi); length=n))
-    vals = [_sigw_conv(Pζ, exp(l); ksupp, rtol) for l in lx]
-    function conv(x)
-        (x ≤ xlo || x ≥ xhi) && return 0.0
-        l = log(x)
-        j = clamp(searchsortedlast(lx, l), 1, n - 1)
-        w = (l - lx[j]) / (lx[j+1] - lx[j])
-        (1 - w) * vals[j] + w * vals[j+1]
+"""
+𝒞(x) on a grid in ln x, interpolated by a cubic. The sum of two wavevectors of the support has any length up to
+twice the largest, so 𝒞 reaches 2kmax. Towards x = 0 both must be nearly opposite, and 𝒞/x³ goes to 2∫𝒫²/p⁴ dp
+with a correction in x².
+"""
+function _sigw_conv_table(Pζ; ksupp, rtol=1e-4)
+    width = log(ksupp[2] / ksupp[1])
+    xlo, top = min(0.02, width / 30) * ksupp[1], 1.999ksupp[2]
+    lx = range(log(xlo), log(top); length=ceil(Int, log(top / xlo) / min(1 / 24, width / 60)))
+    vals = zeros(typeof(_sigw_conv(Pζ, ksupp[2]; ksupp, rtol)), length(lx))
+    Threads.@threads :greedy for i in eachindex(lx)
+        vals[i] = _sigw_conv(Pζ, exp(lx[i]); ksupp, rtol) / exp(3lx[i])
     end
-    conv
+    table = _smooth_table(lx, vals)
+    at0 = 2quadgk(lp -> Pζ(exp(lp))^2 * exp(-3lp), log(ksupp[1]), log(ksupp[2]); rtol)[1]
+    x -> x >= top ? zero(vals[1]) :
+         x < xlo ? x^3 * (at0 + (vals[1] - at0) * (x / xlo)^2) : x^3 * table(log(x))
 end
 
 # the RD kernel integral in the fast (t,s) variables of `Ω_gw_rd`, but for an
@@ -310,7 +312,7 @@ full f_NL² term.
 function sigw_hybrid(Pζ, k; f_NL, ksupp, conv=nothing, rtol=1e-4)
     F = 3 / 5 * f_NL
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
-    cf = conv === nothing ? _sigw_conv_table(Pζ, es[1], es[2]; ksupp=es, rtol) : conv
+    cf = conv === nothing ? _sigw_conv_table(Pζ; ksupp=es, rtol) : conv
     2 * F^2 * _sigw_omega_ts((a, b) -> cf(a) * Pζ(b), k; rtol)
 end
 
@@ -475,7 +477,7 @@ disconnected part of the f_NL⁴ correction; the connected "planar" (eq. 44) and
 function sigw_f4_reducible(Pζ, k; f_NL, ksupp, conv=nothing, rtol=1e-4)
     F = 3 / 5 * f_NL
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
-    cf = conv === nothing ? _sigw_conv_table(Pζ, es[1], es[2]; ksupp=es, rtol) : conv
+    cf = conv === nothing ? _sigw_conv_table(Pζ; ksupp=es, rtol) : conv
     F^4 * _sigw_omega_ts((a, b) -> cf(a) * cf(b), k; rtol)
 end
 
@@ -541,7 +543,7 @@ function sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk=40,
            gnl_loops ? sigw_gnl_reducible(Pζ; kmin, kmax, g_NL) :
            sigw_gnl_factor(Pζ; kmin, kmax, g_NL)
     conv = f_NL == 0 ? (x -> 0.0) :
-           _sigw_conv_table(Pζ, ksupp[1], ksupp[2]; ksupp, rtol)
+           _sigw_conv_table(Pζ; ksupp, rtol)
     F² = (3 / 5 * f_NL)^2
     # all disconnected diagrams share the Gaussian kernel
     source(p, q) = begin

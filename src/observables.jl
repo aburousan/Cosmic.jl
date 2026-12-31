@@ -86,7 +86,8 @@ end
     matter_power_spectrum(c, rec; z = 0, kmin = 1e-4, kmax = 10, nk = nothing, total = false)
 
 Solve the hierarchy on a grid of wavenumbers and tabulate the matter transfer
-function at redshift `z`. `k` is in 1/Mpc.
+function at redshift `z`. `k` is in 1/Mpc. A vector of redshifts returns a vector of spectra and costs
+about as much as one.
 
 By default this returns the *cold* spectrum of everything but the neutrinos (cdm +
 baryons, plus decaying or warm dark matter if present): `pk_cb` in CLASS, `delta_nonu`
@@ -108,26 +109,32 @@ function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
     total::Bool=false,
     mg::Union{Nothing,HorndeskiFunctions}=nothing)
 
-    bg = BackgroundCache(c, rec)
-    logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax)) :
-           collect(range(log(kmin), log(kmax); length=nk))
-    δm = zeros(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), length(logk))
-    a = scale_factor(z)
     # `total=true` sums cdm+baryon+massive-ν (total matter); the default cold
     # (cdm+baryon) spectrum is what the halo mass function and σ(R) want, while
     # HMcode's two-halo term wants the total. For massless ν the two coincide.
-    δfun = total ? δ_matter_total_comoving : δ_matter_comoving
+    P = _matter_spectra(c, rec, z isa Real ? [z] : z, (total ? δ_matter_total_comoving : δ_matter_comoving,);
+        kmin, kmax, nk, lmax_γ, lmax_ν, mg)
+    z isa Real ? P[1] : P[:, 1]
+end
 
-    x = log(a)
+"Spectra `[z, kind]` at the redshifts `zs` of the density contrasts `kinds`, from one set of modes."
+function _matter_spectra(c, rec, zs, kinds; kmin, kmax, nk=nothing, lmax_γ=25, lmax_ν=50, mg=nothing)
+    bg = BackgroundCache(c, rec)
+    logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax)) :
+           collect(range(log(kmin), log(kmax); length=nk))
+    δm = zeros(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), length(logk), length(zs), length(kinds))
+    as = scale_factor.(zs)
+    saveat = sort!(unique!(vcat(log.(as) .- 0.01, log.(as))))
     _with_serial_blas() do
         Threads.@threads :greedy for i in reverse(eachindex(logk))
-            p = solve_perturbations(c, bg, exp(logk[i]); lmax_γ, lmax_ν, mg,
-                a_end=a, saveat=[x - 0.01, x])
-            δm[i] = δfun(p, a)
+            p = solve_perturbations(c, bg, exp(logk[i]); lmax_γ, lmax_ν, mg, a_end=maximum(as), saveat)
+            for (n, δ) in enumerate(kinds), (j, a) in enumerate(as)
+                δm[i, j, n] = δ(p, a)
+            end
         end
     end
-
-    MatterPowerSpectrum(c, float(z), logk, δm, TransferTable(logk, δm))
+    [(δ = δm[:, j, n]; MatterPowerSpectrum(c, float(zs[j]), logk, δ, TransferTable(logk, δ)))
+     for j in eachindex(zs), n in eachindex(kinds)]
 end
 
 """
@@ -216,7 +223,16 @@ function σ_R(P::MatterPowerSpectrum, R; rtol=1e-6)
     end
     # `transfer` is a different polynomial between any two nodes in ln(k). Give every node to the adaptive
     # integrator, so that it never fits one polynomial across a break in the derivatives.
-    sqrt(quadgk(integrand, P.logk...; rtol)[1])
+    sqrt(quadgk(integrand, _filter_nodes(P, R)...; rtol)[1])
+end
+
+"""
+The nodes of `P` in ln k, continued to kR = 30 where the grid ends below that. The spectrum continues
+as δ ∝ ln k + const, unless it is cut off as that of warm dark matter, where δ falls at the end of the grid.
+"""
+function _filter_nodes(P::MatterPowerSpectrum, R)
+    top, reach = last(P.logk), log(30 / _value(R))
+    reach > top && abs(P.δm[end]) > abs(P.δm[end-1]) ? vcat(P.logk, range(top, reach; step=0.5)[2:end], reach) : P.logk
 end
 
 """

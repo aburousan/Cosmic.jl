@@ -1,18 +1,19 @@
 """
 Tensor perturbations and their CMB temperature/E/B-mode spectra.
 
-The evolution equations use the total-angular-momentum hierarchy of Hu & White,
-Phys. Rev. D 56, 596 (1997), in the same flat-space normalization used by CLASS
-3.3.4.  The gravitational wave is a dynamical metric degree of freedom,
+The evolution equations are the total-angular-momentum hierarchies Θ_ℓ, E_ℓ, B_ℓ (ℓ ≥ 2) of Hu, Seljak, White &
+Zaldarriaga (astro-ph/9709066), which hold in flat, open and closed space. The gravitational wave is a
+dynamical metric degree of freedom,
 
-    h'' + 2 (a'/a) h' + k²h = 8πGa² πᵀ,
+    h'' + 2 (a'/a) h' + (k² + 2K) h = 8πGa² πᵀ,
 
 and the source πᵀ is computed from the evolving photon, massless-neutrino, and
 momentum-resolved massive-neutrino distributions.  Thus particle anisotropic
 stress feeds back into the metric rather than being appended after the solve.
 
-No tight-coupling or massless-neutrino approximation is used.  The early photon
-system is stiff and is integrated implicitly, as in the scalar solver.
+The state holds t_ℓ = -√(2/3) Θ_ℓ/(2ℓ+1), e_ℓ = 3E_ℓ/(2ℓ+1) and b_ℓ = 3B_ℓ/(2ℓ+1).
+No tight-coupling or massless-neutrino approximation is used.  The early
+photon system is stiff and is integrated implicitly, as in the scalar solver.
 """
 
 struct TensorLayout
@@ -21,54 +22,70 @@ struct TensorLayout
     lmax_m::Int
     nq::Int
     nmν::Int
-    iF::Int
+    iF::Int         # index of ℓ = 0, also where the tower starts at `lmin`
     iG::Int
+    iB::Int
     iN::Int
     iM::Int
     ih::Int
     ihdot::Int
     n::Int
+    m::Int          # helicity: 2, or 1 in vectors.jl
+    lmin::Int
 end
 
-function TensorLayout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0)
+function TensorLayout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, m=2)
     lmax_γ >= 4 || throw(ArgumentError("tensor photon hierarchy needs lmax_γ ≥ 4"))
     lmax_ν >= 4 || throw(ArgumentError("tensor neutrino hierarchy needs lmax_ν ≥ 4"))
     lmax_m >= 4 || throw(ArgumentError("tensor massive-neutrino hierarchy needs lmax_m ≥ 4"))
-    iF = 1
-    iG = iF + lmax_γ + 1
-    iN = iG + lmax_γ + 1
-    iM = iN + lmax_ν + 1
-    ih = iM + nmν * nq * (lmax_m + 1)
-    ihdot = ih + 1
+    lmin = m == 2 ? 2 : 0
+    ih, ihdot = 1, 2
+    iF = 3 - lmin
+    iG = iF + lmax_γ + 1 - lmin
+    iB = iG + lmax_γ + 1 - lmin
+    iN = m == 2 ? iB + lmax_γ + 1 - lmin : iB
+    iM = iN + lmax_ν + 1 - lmin
+    n = iM + lmin - 1 + nmν * nq * (lmax_m + 1 - lmin)
     TensorLayout(lmax_γ, lmax_ν, lmax_m, nq, nmν,
-        iF, iG, iN, iM, ih, ihdot, ihdot)
+        iF, iG, iB, iN, iM, ih, ihdot, n, m, lmin)
 end
 
 @inline _itν(L::TensorLayout, s, iq, ℓ) =
-    L.iM + ((s - 1) * L.nq + (iq - 1)) * (L.lmax_m + 1) + ℓ
+    L.iM + ((s - 1) * L.nq + (iq - 1)) * (L.lmax_m + 1 - L.lmin) + ℓ
 
 function _towers(L::TensorLayout)
-    towers = [(L.iF, L.lmax_γ), (L.iG, L.lmax_γ), (L.iN, L.lmax_ν)]
+    towers = [(L.iF, L.lmin, L.lmax_γ), (L.iG, L.lmin, L.lmax_γ), (L.iN, L.lmin, L.lmax_ν)]
+    L.m == 2 && push!(towers, (L.iB, L.lmin, L.lmax_γ))
     for s in 1:L.nmν, iq in 1:L.nq
-        push!(towers, (_itν(L, s, iq, 0), L.lmax_m))
+        push!(towers, (_itν(L, s, iq, 0), L.lmin, L.lmax_m))
     end
     towers
 end
 
-# Scattering reads ℓ = 0, 2, 4 of the photons and the wave equation the same moments of
-# everything that streams; the wave drives the monopoles.
+# Tensors: scattering couples the quadrupoles of the photons, and the wave exchanges stress with every
+# quadrupole that gravitates. The rotation of E into B by free streaming is left out: it is slow where the
+# implicit method runs, so its Newton iteration takes care of it. Vectors: the shear reads ℓ = 1, 3 and drives
+# the dipoles, the baryons exchange momentum with ℓ = 0, 2 of the photons.
 _hierarchy_pattern(L::TensorLayout) = begin
     rows, cols = [L.ih, L.ihdot], [L.ihdot, L.ih]
     couple(i, j) = (push!(rows, i); push!(cols, j))
-    for (i0, lmax) in _towers(L)
-        for ℓ in 0:lmax, m in max(ℓ - 1, 0):min(ℓ + 1, lmax)
+    vector = L.m == 1
+    for (i0, lmin, lmax) in _towers(L)
+        for ℓ in lmin:lmax, m in max(ℓ - 1, lmin):min(ℓ + 1, lmax)
             couple(i0 + ℓ, i0 + m)
         end
-        couple(i0, L.ihdot)
-        foreach(ℓ -> couple(L.ihdot, i0 + ℓ), (0, 2, 4))
+        vector ? couple(i0 + 1, L.ih) : couple(i0 + 2, L.ihdot)
+        foreach(ℓ -> vector ? couple(L.ih, i0 + ℓ) : couple(L.ihdot, i0 + ℓ), vector ? (1, 3) : (2,))
     end
-    for i in (L.iF, L.iG), i0 in (L.iF, L.iG), ℓ in (0, 2, 4)
-        couple(i, i0 + ℓ)
+    if vector
+        couple(L.iF, L.ihdot)
+        foreach(ℓ -> couple(L.ihdot, L.iF + ℓ), (0, 2))
+        for i in (L.iF + 1, L.iG), j in (L.iF + 1, L.iF + 3, L.iG, L.iG + 2, L.iG + 4)
+            couple(i, j)
+        end
+    else
+        couple(L.iF + 2, L.iG + 2)
+        couple(L.iG + 2, L.iF + 2)
     end
     sparse(vcat(rows, 1:L.n), vcat(cols, 1:L.n), 1.0, L.n, L.n)
 end
@@ -89,18 +106,8 @@ end
 _tensor_layout(p::TensorPerturbationSolution) = TensorLayout(
     p.lmax_γ, p.lmax_ν; lmax_m=p.lmax_m, nq=p.nq, nmν=p.nmν)
 
-@inline function _tensor_P(u, L)
-    F0 = u[L.iF]
-    F2 = u[L.iF+2]
-    F4 = u[L.iF+4]
-    G0 = u[L.iG]
-    G2 = u[L.iG+2]
-    G4 = u[L.iG+4]
-    -(F0 / 10 + F2 / 7 + 3F4 / 70 - 3G0 / 5 + 6G2 / 7 - 3G4 / 70) / sqrt(6)
-end
-
-@inline _tensor_stress_combo(u, i0) =
-    u[i0] / 15 + 2u[i0+2] / 21 + u[i0+4] / 35
+"-(Θ₂ - √6 E₂)/10, which sources temperature and polarization."
+@inline _tensor_P(u, L) = -(3u[L.iF+2] / 2 + u[L.iG+2]) / sqrt(6)
 
 function _tensor_massive_source(u, L, G, mν, a, H0)
     source = 0.0
@@ -111,9 +118,7 @@ function _tensor_massive_source(u, L, G, mν, a, H0)
         @inbounds for iq in 1:L.nq
             q = Gs.q[iq]
             ε = sqrt(q^2 + am^2)
-            i0 = _itν(L, jν, iq, 0)
-            combo = u[i0] / 15 + 2u[i0+2] / 21 + u[i0+4] / 35
-            integral += Gs.w[iq] * Gs.f0[iq] * q^4 / ε * combo
+            integral += Gs.w[iq] * Gs.f0[iq] * q^4 / ε * u[_itν(L, jν, iq, 2)]
         end
         norm = m.Ω_rel / m.F_norm / a^4
         source += -4sqrt(6) * H0^2 * a^2 * norm * integral
@@ -121,8 +126,8 @@ function _tensor_massive_source(u, L, G, mν, a, H0)
     source
 end
 
-function _tensor_rhs!(du, u, p, x)
-    bg, k, K, L, G, mν, mgf, tw = p
+function _tensor_rhs!(du, u, p, x; rotate=true)
+    bg, k, K, L, G, mν, mgf, tw, te = p
     c = bg.cosmo
     a = exp(x)
     Hconf = bg.ℋ(x)
@@ -130,36 +135,44 @@ function _tensor_rhs!(du, u, p, x)
     H0 = Constants.H0_in_invMpc(c.h)
     hdot = u[L.ihdot]
     P = _tensor_P(u, L)
-    cotend = _curvature_cot_closure(K, k, bg.η(x))
+    drain = k * _curvature_cot_closure(K, k, bg.η(x))
 
-    # Interior and closure of one free-streaming hierarchy: photon temperature F_l^(2),
-    # photon polarization G_l^(2) and neutrinos.
-    hierarchy!(i0, lmax, rate, damp) = begin
-        _tower!(du, u, i0, 1:lmax-1, tw, rate, damp)
-        du[i0+lmax] = rate * tw.s[lmax+1] * u[i0+lmax-1] -
-                      ((lmax + 1) * k * cotend + damp) * u[i0+lmax]
-        _absorb!(du, u, i0, lmax, rate)
+    # Interior and closure of one free-streaming hierarchy.
+    hierarchy!(i0, lmax, tw, rate, damp) = begin
+        _tower!(du, u, i0, 2:lmax-1, tw, rate, damp)
+        _tower_top!(du, u, i0, lmax, tw, rate, drain, damp)
     end
-    hierarchy!(L.iF, L.lmax_γ, k, κ)
-    hierarchy!(L.iG, L.lmax_γ, k, κ)
-    hierarchy!(L.iN, L.lmax_ν, k, zero(k))
-    du[L.iF] = -k * u[L.iF+1] + sqrt(6) * hdot - κ * (u[L.iF] + sqrt(6) * P)
-    du[L.iG] = -k * u[L.iG+1] - κ * (u[L.iG] - sqrt(6) * P)
-    du[L.iN] = -k * u[L.iN+1] + sqrt(6) * hdot
+    hierarchy!(L.iF, L.lmax_γ, tw, k, κ)
+    hierarchy!(L.iG, L.lmax_γ, te, k, κ)
+    hierarchy!(L.iB, L.lmax_γ, te, k, κ)
+    hierarchy!(L.iN, L.lmax_ν, tw, k, zero(k))
+    # Free streaming rotates E into B; q in the closure as in 2005.12119, eq. 10.
+    if rotate
+        q = k * _curvature_streaming(K, k, 0, 2)
+        @inbounds @simd ivdep for ℓ in 2:L.lmax_γ-1
+            turn = 4q / (ℓ * (ℓ + 1))
+            du[L.iG+ℓ] -= turn * u[L.iB+ℓ]
+            du[L.iB+ℓ] += turn * u[L.iG+ℓ]
+        end
+        ℓ = L.lmax_γ
+        du[L.iG+ℓ] += 2q / ℓ * u[L.iB+ℓ]
+        du[L.iB+ℓ] -= 2q / ℓ * u[L.iG+ℓ]
+    end
+    du[L.iF+2] += sqrt(6) / 15 * (hdot - κ * P)
+    du[L.iG+2] -= 3sqrt(6) / 5 * κ * P
+    du[L.iN+2] += sqrt(6) / 15 * hdot
 
     # Massive neutrinos, momentum by momentum.
     for (jν, m) in enumerate(mν), iq in 1:L.nq
         Gs = _nu_grid(G, jν)
         q = Gs.q[iq]
-        qkε = k * q / sqrt(q^2 + (m.y1 * a)^2)
         i0 = _itν(L, jν, iq, 0)
-        hierarchy!(i0, L.lmax_m, qkε, zero(k))
-        du[i0] = -qkε * u[i0+1] - sqrt(6) * hdot * Gs.dlnf0[iq] / 4
+        hierarchy!(i0, L.lmax_m, tw, k * q / sqrt(q^2 + (m.y1 * a)^2), zero(k))
+        du[i0+2] -= sqrt(6) / 60 * hdot * Gs.dlnf0[iq]
     end
 
     ργ, ρν = bg.Ω.γ / a^4, bg.Ω.ν / a^4
-    gw_source = -4sqrt(6) * H0^2 * a^2 *
-        (ργ * _tensor_stress_combo(u, L.iF) + ρν * _tensor_stress_combo(u, L.iN))
+    gw_source = -4sqrt(6) * H0^2 * a^2 * (ργ * u[L.iF+2] + ρν * u[L.iN+2])
     L.nmν > 0 && (gw_source += _tensor_massive_source(u, L, G, mν, a, H0))
 
     du[L.ih] = hdot
@@ -190,17 +203,17 @@ function _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
         q2 > 0 || throw(ArgumentError(
             "tensor super-curvature modes q²=k²+3K≤0 require separate initial data"))
         h0 *= sqrt(k^2 * (k^2 - K) / ((k^2 + 3K) * (k^2 + 2K)))
-        K < 0 && (h0 *= sqrt(tanh(pi * sqrt(q2 / -K) / 2)))
+        _value(K) < 0 && (h0 *= sqrt(tanh(pi * sqrt(q2 / -K) / 2)))
     end
     h2 = -h0 * (k^2 + 2K) * η^2 / (6 + (8 / 5) * Ωfs / Ωr)
     u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * h2), L.n)
     u[L.ih] = h0 + h2
     u[L.ihdot] = 2h2 / η
-    u[L.iN] = sqrt(6) * h2
+    u[L.iN+2] = sqrt(6) / 15 * h2
 
     for (jν, _) in enumerate(mν), iq in 1:L.nq
         Gs = _nu_grid(G, jν)
-        u[_itν(L, jν, iq, 0)] = sqrt(6) * h2 * (-Gs.dlnf0[iq] / 4)
+        u[_itν(L, jν, iq, 2)] = -sqrt(6) / 60 * h2 * Gs.dlnf0[iq]
     end
     u
 end
@@ -219,9 +232,7 @@ end
     solve_tensor_perturbations(c, bg, k; ...)
 
 Evolve one primordial gravitational-wave mode and the particle hierarchies that
-source and are sourced by it.  For nonzero curvature this uses the exact curved
-streaming coefficients, curved hierarchy closure, `(k²+2K)h` propagation term,
-and curvature-normalised regular initial mode.  No flat radial projection is
+source and are sourced by it, in flat or curved space.  No flat radial projection is
 performed by this function.
 """
 function solve_tensor_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
@@ -238,11 +249,13 @@ function solve_tensor_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     x0 = min(_tensor_start(bg, k), log(a_end))
     tw = _tower_coefficients(K, k, max(lmax_γ, lmax_ν, lmax_m), 2)
     u0 = _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
-    prob = ODEProblem(ODEFunction(_tensor_rhs!; jac=_hierarchy_jacobian(L, _tensor_rhs!)), u0, (x0, log(a_end)), (bg, k, K, L, G, mν, mg, tw))
+    te = _tower_coefficients(K, k, lmax_γ, 2, 2)
+    jac = _hierarchy_jacobian(L, (du, u, p, x) -> _tensor_rhs!(du, u, p, x; rotate=false))
+    prob = ODEProblem(ODEFunction(_tensor_rhs!; jac), u0, (x0, log(a_end)), (bg, k, K, L, G, mν, mg, tw, te))
     # Same split as for the scalars: implicit while Thomson scattering is fast, explicit
     # once the system only oscillates.
     stiff(integ) = bg.κ̇(integ.t) > stiff_ratio * max(k, bg.ℋ(integ.t))
-    alg = CompositeAlgorithm((KenCarp4(linsolve=ChainSolver(L, 4)), DP8()), integ -> stiff(integ) ? 1 : 2)
+    alg = CompositeAlgorithm((KenCarp4(linsolve=ChainSolver(L, 2)), DP8()), integ -> stiff(integ) ? 1 : 2)
     keep = saveat === nothing ? (;) : (; saveat, dense=false, save_everystep=false)
     sol = solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm=_mode_norm(bg, k, K, stiff_ratio), keep...)
     _finished(sol, "tensor perturbations at k = $k")
@@ -376,7 +389,7 @@ _project_tensor_far(backend, args...) = throw(ArgumentError(
 "Exact curved-FRW tensor temperature/E/B radial functions for all requested l."
 function _curved_tensor_radials(K, k, q, elllist, distance)
     T, E, Bm = ntuple(_ -> zeros(typeof(K * k * distance), length(elllist)), 3)
-    if distance <= 0 || sqrt(abs(K)) * distance < 1e-8
+    if distance <= 0 || q * distance < 1e-8
         for (i, ell) in enumerate(elllist)
             if ell == 2
                 T[i], E[i], Bm[i] = 0.2, 0.2, 0.0
@@ -385,17 +398,9 @@ function _curved_tensor_radials(K, k, q, elllist, distance)
         return T, E, Bm
     end
 
-    rootK = sqrt(abs(K))
-    sgnK = K > 0 ? 1 : -1
-    chi = rootK * distance
-    beta = q / rootK
-    lmax = maximum(elllist)
-    Phi, dPhi, d2Phi = _hyperspherical_bessels(sgnK, beta, lmax, chi)
-    sinchi = _sinK(sgnK, chi)
-    coschi = _cosK(sgnK, chi)
-    cscgen = rootK / (k * sinchi)
-    cotgen = cscgen * coschi
-    rk = rootK / k
+    Phi, dPhi, d2Phi = _hyperspherical_bessels(K, q, maximum(elllist), distance)
+    cscgen = 1 / (k * _sinK(K, distance))
+    cotgen = _cotK(K, distance) / k
     k2 = k^2
     sminus = sqrt(1 - K / k2)
     splus = sqrt(1 + 2K / k2)
@@ -403,15 +408,15 @@ function _curved_tensor_radials(K, k, q, elllist, distance)
 
     for (i, ell) in enumerate(elllist)
         # A closed mode with beta<=ell has no such angular multipole.
-        if sgnK == 1 && ell >= round(Int, beta)
+        if _closed(K) && ell >= round(Int, _mode_number(K, q))
             continue
         end
         phi = Phi[ell+1]; dphi = dPhi[ell+1]; d2phi = d2Phi[ell+1]
         T[i] = sqrt(3 / 8 * (ell + 2) * (ell + 1) * ell * (ell - 1)) /
             (splus * sminus) * cscgen^2 * phi
-        E[i] = (rk^2 * d2phi + 4cotgen * rk * dphi -
+        E[i] = (d2phi / k2 + 4cotgen * dphi / k -
             (1 + 4K / k2 - 2cotgen^2) * phi) / (4splus * sminus)
-        Bm[i] = sb / (2sminus * splus) * (rk * dphi + 2cotgen * phi)
+        Bm[i] = sb / (2sminus * splus) * (dphi / k + 2cotgen * phi)
     end
     T, E, Bm
 end
@@ -420,23 +425,21 @@ end
 function _project_tensor_curved(S, ℓs, K, k, q, η0)
     R = typeof(K * k * η0 * S.S_T[1])
     TT, EE, BB = zeros(R, length(ℓs)), zeros(R, length(ℓs)), zeros(R, length(ℓs))
-    sgn, rootK = K > 0 ? 1 : -1, sqrt(abs(K))
-    β, rk = q / rootK, rootK / k
     s₋, s₊, sb = sqrt(1 - K / k^2), sqrt(1 + 2K / k^2), sqrt(1 + 3K / k^2)
     χ = [max(η0 - η, 1e-5 / q) for η in S.η]
     w = _trapezoid_weights(S.η)
     # The operators of `_curved_tensor_radials`, with Φ″ from the radial equation.
     t, e0, e2, e1, b0, b1 = ntuple(_ -> zeros(R, length(χ)), 6)
-    cot = [_cotK(sgn, rootK * x) for x in χ]
+    cot = [_cotK(K, x) for x in χ]
     for i in eachindex(χ)
-        csc2 = (rk / _sinK(sgn, rootK * χ[i]))^2
+        csc2 = 1 / (k * _sinK(K, χ[i]))^2
         t[i] = w[i] * S.S_T[i] * csc2 / (s₊ * s₋)
         P = w[i] * S.S_P[i] / (2s₊ * s₋)
-        e0[i] = P / 2 * (rk^2 * (sgn - β^2) - 1 - 4K / k^2 + 2 * (rk * cot[i])^2)
+        e0[i] = P / 2 * ((K - q^2) / k^2 - 1 - 4K / k^2 + 2 * (cot[i] / k)^2)
         e2[i] = P / 2 * csc2
-        e1[i] = P * rk^2 * cot[i]
-        b0[i] = P * sb * 2rk * cot[i]
-        b1[i] = P * sb * rk
+        e1[i] = P * cot[i] / k^2
+        b0[i] = P * sb * 2cot[i] / k
+        b1[i] = P * sb / k
     end
     _sweep_radials!(K, q, ℓs, χ) do j, ℓ, r, nodes, Φ, Φ₋
         x = y = z = zero(R)
@@ -508,7 +511,7 @@ function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     # collect power from k far above ℓ/η₀, up to where h′ at recombination has died.
     kmax === nothing && (kmax = max(8lmax / _value(η0), 0.1))
     kmax = _value(kmax)              # the grids carry no derivatives
-    K = _checked_curvature(c)
+    K = spatial_curvature_K(c)
     backend === nothing || iszero(K) || throw(ArgumentError("the GPU projection is for flat space only"))
     ks, qs, dk = _mode_grid(K, 3, η0, nk, kmax)
     ℓlist = ℓs === nothing ? _default_ℓs(lmax) : collect(Int.(ℓs))

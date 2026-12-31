@@ -21,7 +21,7 @@ ChainSolver(L::Layout) = ChainSolver(L, L.has_mg ? 3 : 2)
 
 "Solver for the state `L`, whose towers couple to anything but ℓ±1 only up to `ℓ_core`."
 function ChainSolver(L, ℓ_core::Int)
-    chains = [(i0+ℓ_core+1):(i0+lmax) for (i0, lmax) in _towers(L) if lmax > ℓ_core]
+    chains = [(i0+ℓ_core+1):(i0+lmax) for (i0, _, lmax) in _towers(L) if lmax > ℓ_core]
     in_chain = falses(L.n)
     foreach(r -> in_chain[r] .= true, chains)
     ChainSolver(chains, findall(!, in_chain))

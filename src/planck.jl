@@ -142,10 +142,21 @@ function _lowℓ_TT_χ²(d::PlanckLowℓ, D)
     δ' * d.invcov * δ - 2lnjac - d.offset
 end
 
+"""
+The likelihood is defined by the table row that D falls in, so its value is constant across a row.
+The derivatives are those of the smooth function that the table samples, from the neighbouring rows.
+"""
 function _lowℓ_EE_χ²(d::PlanckLowℓ, D)
-    rows = [floor(Int, x / 1e-4) + 1 for x in D]
-    all(r -> 1 <= r <= size(d.logpEE, 1), rows) || return Inf
-    -2sum(d.logpEE[r, i] for (i, r) in enumerate(rows))
+    step, n = 1e-4, size(d.logpEE, 1)
+    rows = [floor(Int, _value(x) / step) + 1 for x in D]
+    all(r -> 1 <= r <= n, rows) || return Inf
+    -2sum(zip(rows, D, eachcol(d.logpEE))) do (r, x, p)
+        m = clamp(r, 2, n - 1)
+        slope, bend = (p[m+1] - p[m-1]) / 2, p[m+1] - 2p[m] + p[m-1]
+        smooth(t) = t * (slope + t * bend / 2)
+        t = x / step - (m - 1)
+        p[r] + smooth(t) - smooth(_value(t))
+    end
 end
 
 """

@@ -170,27 +170,66 @@ thing to get implemented in any Boltzmann code.
 struct MassiveNuGrid
     q::Vector{Float64}
     w::Vector{Float64}       # weights of ∫dq
-    f0::Vector{Float64}      # 1/(e^q + 1)
-    dlnf0::Vector{Float64}   # dln f₀/dln q = -q/(1 + e^{-q})
+    f0::Vector{Float64}      # f₀(q)
+    dlnf0::Vector{Float64}   # dln f₀/dln q as the quadrature sees it, `_quadrature_slope`
 end
 
 function MassiveNuGrid(nq::Int; qmax=25.0, dist::NeutrinoDistribution=FermiDirac())
-    q, w = lock(_NU_NODES_LOCK) do
+    q, w, slope = lock(_NU_NODES_LOCK) do
         get!(_NU_NODES, (nq, float(qmax), dist)) do
             W(q) = q * nu_f0(dist, q)
             q, w = QuadGK.gauss(W, nq, 0.0, qmax; rtol=1e-10)
-            (q, w ./ W.(q))
+            (q, w ./ W.(q), _quadrature_slope(x -> nu_dlnf0(dist, x), W, q, w, qmax))
         end
     end
-    MassiveNuGrid(q, w, [nu_f0(dist, x) for x in q], [nu_dlnf0(dist, x) for x in q])
+    MassiveNuGrid(q, w, [nu_f0(dist, x) for x in q], slope)
 end
 
-const _NU_NODES = Dict{Any,Tuple{Vector{Float64},Vector{Float64}}}()
+"""
+    _quadrature_slope(g, W, q, w, qmax)
+
+Values gᵢ at the Gauss nodes `q` (weights `w`) of the weight `W` for which Σ wᵢgᵢp(qᵢ) = ∫W g p dq for every
+polynomial p of lower degree than the number of nodes.
+
+A perturbation of a collisionless species is Ψ(q) = (dln f₀/dln q)·Φ(q), and the momentum enters Φ only through the
+speed q/ε, so Φ is smooth whatever the spectrum. The slope is not smooth when the spectrum has a peak, where it
+swings from large positive to large negative values between two nodes. The hierarchies are linear in the slope;
+with these values they integrate it exactly, and only the smooth Φ is sampled.
+"""
+function _quadrature_slope(g, W, q, w, qmax)
+    λ = [1 / prod(q[i] - q[j] for j in eachindex(q) if j != i; init=1.0) for i in eachindex(q)]
+    y = similar(q)
+    first(quadgk(0.0, q..., qmax; rtol=1e-10, norm=v -> maximum(abs, v)) do x
+        @. y = λ / (x - q)                       # Lagrange polynomials, barycentric form
+        W(x) * g(x) / sum(y) .* y ./ w
+    end)
+end
+
+const _NU_NODES = Dict{Any,NTuple{3,Vector{Float64}}}()
 const _NU_NODES_LOCK = ReentrantLock()
 
 @inline _nu_grid(G::MassiveNuGrid, _) = G
 @inline _nu_grid(G::Tuple, s) = G[s]
 @inline _nu_grid(G::AbstractVector{<:MassiveNuGrid}, s) = G[s]
+
+"""
+Number of momentum nodes for wavenumber `k`. Ten give the density today to 1e-5 for neutrinos up to 1 eV. Warm dark
+matter is most of the matter, and past its cutoff what is left of its perturbation is the sum of particles that
+have run out of step by k times the difference of their free-streaming distances, so the nodes have to follow that phase.
+"""
+function _momentum_nodes(c, mν, k)
+    n = 10
+    for m in mν
+        _is_warm(m) || continue
+        Ωr = Ω0(get_species(c, Photons)) * (1 + 0.2271 * 3.044)
+        Ωm = _value(Ω0(get_species(c, Baryons)) + Ω0(get_species(c, ColdDarkMatter)) + ρ_over_ρc0(m, 1.0))
+        y = _value(m.y1)
+        λ = log(max(8 / 3 * _value(Ωr) / Ωm * y, exp(1))) / (y * _value(Constants.H0_in_invMpc(c.h)) * sqrt(_value(Ωr)))
+        n = max(n, min(10 + ceil(Int, 5 * _value(k) * λ), 64))
+    end
+    n
+end
+
 _massive_ν_grids(mν, nq) = Tuple(MassiveNuGrid(nq; dist=m.dist) for m in mν)
 
 "Background density integral ∫dq q²ε f₀ on the grid, in units where ρ ∝ this/a⁴."
@@ -211,7 +250,7 @@ end
 # 4              θ_b
 # 5              φ                       (evolved, not reconstructed -- see below)
 # iγ .. iγ+lγ    F_γ0 .. F_γ,lmax_γ      photon temperature
-# iG .. iG+lγ    G_γ0 .. G_γ,lmax_γ      photon polarization
+# iE+2 .. iE+lγ  E_γ2 .. E_γ,lmax_γ      photon polarization, as -4√6 E_ℓ/(2ℓ+1)
 # iν .. iν+lν    F_ν0 .. F_ν,lmax_ν      massless neutrinos
 # iM ..          Ψ_ℓ(q) for each massive species, each q node: the momentum-
 #                resolved hierarchy. Indexed by _imν below.
@@ -223,7 +262,7 @@ struct Layout
     nq::Int
     nmν::Int          # number of massive neutrino species
     iγ::Int
-    iG::Int
+    iE::Int
     iν::Int
     iM::Int
     # decaying DM + its dark radiation. The block sits at the very end of the
@@ -247,8 +286,8 @@ end
 function Layout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, has_dcdm=false, lmax_dr=17,
     has_fld=false, has_mg=false)
     iγ = 6
-    iG = iγ + (lmax_γ + 1)
-    iν = iG + (lmax_γ + 1)
+    iE = iγ + (lmax_γ + 1) - 2          # there is no E_0 and no E_1
+    iν = iE + (lmax_γ + 1)
     iM = iν + (lmax_ν + 1)
     n_mν = iM - 1 + nmν * nq * (lmax_m + 1)
     idc = n_mν + 1
@@ -258,7 +297,7 @@ function Layout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, has_dcdm=false, lmax_d
     n_fld = has_fld ? (ifld + 1) : n_dc
     img = n_fld + 1
     n = has_mg ? img + 1 : n_fld
-    Layout(lmax_γ, lmax_ν, lmax_m, nq, nmν, iγ, iG, iν, iM,
+    Layout(lmax_γ, lmax_ν, lmax_m, nq, nmν, iγ, iE, iν, iM,
         has_dcdm, lmax_dr, idc, idr, has_fld, ifld, has_mg, img, n)
 end
 
@@ -319,7 +358,7 @@ _dwda(s::AbstractDarkEnergy, a) = ForwardDiff.derivative(x -> w(s, x), a)
 _crosses_w_minus1(s::QuintessenceDE) = false
 function _crosses_w_minus1(s::AbstractDarkEnergy)
     lo, hi = false, false
-    for x in range(log(1e-9), 0.0; length=200)
+    for x in range(log(1e-9), 0.0; length=4000)
         opw = 1 + w(s, exp(x))
         opw > 1e-8 && (hi = true)
         opw < -1e-8 && (lo = true)
@@ -628,23 +667,28 @@ function _metric_evaluator(p::PerturbationSolution)
 end
 
 """
-Free-streaming coefficients for one mode of helicity m: `s[ℓ+1]` = √(q²-Kℓ²)/k and the two
-recursion weights `dn[ℓ+1]` = ℓ s_ℓ/(2ℓ+1), `up[ℓ+1]` = (ℓ+1) s_{ℓ+1}/(2ℓ+1). They depend
-on k and ℓ only, so they are computed once and not on every call.
+Free-streaming coefficients of the total-angular-momentum multipoles of helicity m and spin s of one
+mode, for u_ℓ ∝ X_ℓ/(2ℓ+1) [Pitrou, Pereira & Lesgourgues, arXiv:2005.12119, eqs 5, 6, 9 and 10]. With
+s_ℓ = √(q²-Kℓ²)/k and c_ℓ = √((ℓ²-m²)(ℓ²-s²))/ℓ: `s[ℓ+1]` = s_ℓ, `dn[ℓ+1]` = c_ℓ s_ℓ/(2ℓ+1),
+`up[ℓ+1]` = c_{ℓ+1} s_{ℓ+1}/(2ℓ+1) and, for the last equation, `top[ℓ+1]` = c_ℓ s_ℓ/(ℓ-μ) with
+μ = max(m, s). They hold in curved space, where multipoles of the plane wave times a fixed angular
+pattern, which many codes evolve for polarization and for tensors, are wrong by O(Ω_k).
 """
-function _tower_coefficients(K, k, lmax, m=0)
+function _tower_coefficients(K, k, lmax, m=0, spin=0)
+    μ = max(m, spin)
     s = _constant([_curvature_streaming(K, k, ℓ, m) for ℓ in 0:(lmax+1)])
-    (; s, dn=[ℓ * s[ℓ+1] / (2ℓ + 1) for ℓ in 0:lmax],
-        up=[(ℓ + 1) * s[ℓ+2] / (2ℓ + 1) for ℓ in 0:lmax])
+    cs = [ℓ <= μ ? zero(s[1]) : sqrt((ℓ^2 - m^2) * (ℓ^2 - spin^2)) / ℓ * s[ℓ+1] for ℓ in 0:(lmax+1)]
+    (; s, μ, dn=[cs[ℓ+1] / (2ℓ + 1) for ℓ in 0:lmax], up=[cs[ℓ+2] / (2ℓ + 1) for ℓ in 0:lmax],
+        top=[ℓ <= μ ? zero(s[1]) : cs[ℓ+1] / (ℓ - μ) for ℓ in 0:lmax])
 end
 
-"First index and highest multipole of every free-streaming hierarchy in the state."
+"First index (of ℓ = 0, stored or not), lowest and highest multipole of every free-streaming hierarchy in the state."
 function _towers(L::Layout)
-    towers = [(L.iγ, L.lmax_γ), (L.iG, L.lmax_γ), (L.iν, L.lmax_ν)]
+    towers = [(L.iγ, 0, L.lmax_γ), (L.iE, 2, L.lmax_γ), (L.iν, 0, L.lmax_ν)]
     for s in 1:L.nmν, iq in 1:L.nq
-        push!(towers, (_imν(L, s, iq, 0), L.lmax_m))
+        push!(towers, (_imν(L, s, iq, 0), 0, L.lmax_m))
     end
-    L.has_dcdm && push!(towers, (L.idr, L.lmax_dr))
+    L.has_dcdm && push!(towers, (L.idr, 0, L.lmax_dr))
     towers
 end
 
@@ -673,8 +717,17 @@ against a hierarchy with ℓmax = 450.
     end
 end
 
+"""
+Last equation of a tower (M&B eq. 65, with curvature 2005.12119 eqs 9 and 10), which lets power leave
+at the top, and the absorbing layer. `drain` is cot_K(η) in the units of `rate`.
+"""
+@inline function _tower_top!(du, u, i0, ℓ, tw, rate, drain, damp)
+    du[i0+ℓ] = rate * tw.top[ℓ+1] * u[i0+ℓ-1] - ((ℓ + 1 + tw.μ) * drain + damp) * u[i0+ℓ]
+    _absorb!(du, u, i0, ℓ, rate)
+end
+
 function _rhs!(du, u, p, x)
-    bg, k, K, L, G, mν, dcdm, fld, mgf, tw = p
+    bg, k, K, L, G, mν, dcdm, fld, mgf, tw, te = p
     sv = tw.s
     c = bg.cosmo
     H0 = Constants.H0_in_invMpc(c.h)
@@ -688,14 +741,14 @@ function _rhs!(du, u, p, x)
     φ, ψ, φ̇, θ_γ, σ_γ, δ_γ, θ_ν, σ_ν, δ_ν, γp = _metric(u, L, k, K, H0, G, mν, b)
 
     δ_c, θ_c, δ_b, θ_b = u[1], u[2], u[3], u[4]
-    iγ, iG, iν = L.iγ, L.iG, L.iν
+    iγ, iE, iν = L.iγ, L.iE, L.iν
     F_γ2 = u[iγ+2]
-    Π = F_γ2 + u[iG] + u[iG+2]     # couples temperature to polarization
+    Π = F_γ2 + u[iE+2]             # couples temperature to polarization
 
     R = 4 * ργ / (3 * ρb)          # photon-to-baryon momentum ratio
     inv = 1 / ℋ_                   # d/dx = (1/ℋ) d/dη
     s(ell) = @inbounds sv[ell+1]
-    cotend = _curvature_cot_closure(K, k, η)
+    drain = inv * k * _curvature_cot_closure(K, k, η)
 
     du[1] = inv * (-θ_c + 3 * φ̇)
     du[2] = inv * (-ℋ_ * θ_c + k^2 * ψ)
@@ -715,33 +768,19 @@ function _rhs!(du, u, p, x)
     du[iγ+2] = inv * ((8 / 15) * s(2) * θ_γ - (3 / 5) * k * s(3) * u[iγ+3] +
                        κ̇ * (-F_γ2 + Π / 10))
     _tower!(du, u, iγ, 3:(L.lmax_γ-1), tw, inv * k, inv * κ̇)
-    # Truncation (M&B eq. 65): let power leave the top of the hierarchy rather
-    # than reflect back down it.
-    let ℓ = L.lmax_γ
-        du[iγ+ℓ] = inv * (k * (s(ℓ) * u[iγ+ℓ-1] - (ℓ + 1) * cotend * u[iγ+ℓ]) -
-                           κ̇ * u[iγ+ℓ])
-        _absorb!(du, u, iγ, ℓ, inv * k)
-    end
+    _tower_top!(du, u, iγ, L.lmax_γ, tw, inv * k, drain, inv * κ̇)
 
     # ---- Photons: polarization ---------------------------------------------
-    du[iG] = inv * (-k * u[iG+1] + κ̇ * (-u[iG] + Π / 2))
-    _tower!(du, u, iG, 1:(L.lmax_γ-1), tw, inv * k, inv * κ̇)
-    du[iG+2] += inv * κ̇ * Π / 10
-    let ℓ = L.lmax_γ
-        du[iG+ℓ] = inv * (k * (s(ℓ) * u[iG+ℓ-1] - (ℓ + 1) * cotend * u[iG+ℓ]) -
-                           κ̇ * u[iG+ℓ])
-        _absorb!(du, u, iG, ℓ, inv * k)
-    end
+    _tower!(du, u, iE, 2:(L.lmax_γ-1), te, inv * k, inv * κ̇)
+    du[iE+2] += inv * κ̇ * 3Π / 5
+    _tower_top!(du, u, iE, L.lmax_γ, te, inv * k, drain, inv * κ̇)
 
     # ---- Massless neutrinos: the same hierarchy, but free-streaming (κ̇ = 0) --
     du[iν] = inv * (-(4 / 3) * θ_ν + 4 * φ̇)
     du[iν+1] = inv * (4 / (3k)) * (k^2 * (δ_ν / 4 - s(2)^2 * σ_ν) + k^2 * ψ)
     du[iν+2] = inv * ((8 / 15) * s(2) * θ_ν - (3 / 5) * k * s(3) * u[iν+3])
     _tower!(du, u, iν, 3:(L.lmax_ν-1), tw, inv * k, 0.0)
-    let ℓ = L.lmax_ν
-        du[iν+ℓ] = inv * k * (s(ℓ) * u[iν+ℓ-1] - (ℓ + 1) * cotend * u[iν+ℓ])
-        _absorb!(du, u, iν, ℓ, inv * k)
-    end
+    _tower_top!(du, u, iν, L.lmax_ν, tw, inv * k, drain, 0.0)
 
     # ---- Massive neutrinos: one hierarchy per momentum bin -------------------
     # The factor q/ε is the particle's *velocity*. When q ≫ am̃ it is 1 and these
@@ -765,11 +804,7 @@ function _rhs!(du, u, p, x)
                 du[i0+1] = inv * (qkε / 3 * (u[i0] - 2 * s(2) * u[i0+2]) -
                                   (ε * k / (3q)) * ψ * dlnf0)
                 _tower!(du, u, i0, 2:(L.lmax_m-1), tw, inv * qkε, 0.0)
-                let ℓ = L.lmax_m
-                    du[i0+ℓ] = inv * (qkε * s(ℓ) * u[i0+ℓ-1] -
-                                      (ℓ + 1) * k * cotend * u[i0+ℓ])
-                    _absorb!(du, u, i0, ℓ, inv * qkε)
-                end
+                _tower_top!(du, u, i0, L.lmax_m, tw, inv * qkε, drain, 0.0)
             end
         end
     end
@@ -796,11 +831,7 @@ function _rhs!(du, u, p, x)
         du[idr+3] = inv * (k / 7 * (3 * s(3) * s(2) * u[idr+2] -
                                     4 * s(4) * u[idr+4]))
         _tower!(du, u, idr, 4:(L.lmax_dr-1), tw, inv * k, 0.0)
-        let ℓ = L.lmax_dr
-            du[idr+ℓ] = inv * (k * (s(ℓ) * u[idr+ℓ-1] -
-                                    (1 + ℓ) * cotend * u[idr+ℓ]))
-            _absorb!(du, u, idr, ℓ, inv * k)
-        end
+        _tower_top!(du, u, idr, L.lmax_dr, tw, inv * k, drain, 0.0)
     end
 
     # ---- Dark-energy fluid ---------------------------------------------------
@@ -959,16 +990,16 @@ function _hierarchy_pattern(L::Layout)
         push!(rows, r); push!(cols, c)
     end
     towers = _towers(L)
-    for (i0, lmax) in towers, ℓ in 0:lmax
-        block((i0 + ℓ,), i0 .+ (max(ℓ - 1, 0):min(ℓ + 1, lmax)))
+    for (i0, lmin, lmax) in towers, ℓ in lmin:lmax
+        block((i0 + ℓ,), i0 .+ (max(ℓ - 1, lmin):min(ℓ + 1, lmax)))
     end
-    scat = [4, L.iγ, L.iγ + 1, L.iγ + 2, L.iG, L.iG + 2]
+    scat = [4, L.iγ, L.iγ + 1, L.iγ + 2, L.iE + 2]
     block(scat, scat)
 
     gravitating = collect(1:5)          # columns the metric reads
     responding = collect(1:5)           # rows the metric drives
-    for (i0, _) in towers
-        i0 == L.iG && continue
+    filter!(t -> t[2] == 0, towers)     # polarization does not gravitate
+    for (i0, _, _) in towers
         append!(gravitating, i0:(i0+2))
         append!(responding, i0:(i0+1))
     end
@@ -985,7 +1016,7 @@ function _hierarchy_pattern(L::Layout)
         append!(responding, (L.img, L.img + 1))
         # the scalar's source contains the time derivative of the shear, hence
         # everything the ℓ = 2 equations read
-        for (i0, _) in towers
+        for (i0, _, _) in towers
             block((L.img + 1,), i0:(i0+3))
         end
     end
@@ -1352,12 +1383,12 @@ is set by the model's activation transient, not by the massive-ν or dcdm source
 The MG branch is flat space only and still errors on a dark-energy fluid.
 """
 function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
-    lmax_γ=25, lmax_ν=50, lmax_m=28, nq=10,
+    lmax_γ=25, lmax_ν=50, lmax_m=28, nq=nothing,
     a_end=1.0, reltol=1e-8, abstol=1e-10, ic::Symbol=:adiabatic, cs2_de=1.0,
     de_scheme::Symbol=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing,
     stiff_ratio=10.0, a_start=1e-8, saveat=nothing)
 
-    K = _checked_curvature(c)
+    K = spatial_curvature_K(c)
     if mg !== nothing
         K == 0 || throw(ArgumentError(
             "Horndeski perturbations are implemented for flat space only"))
@@ -1366,6 +1397,7 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     nmν = length(mν)
     # Each species carries its own phase-space distribution. Sharing the first
     # species' grid silently changes every later hierarchy when ξ or f₀ differs.
+    nq === nothing && (nq = _momentum_nodes(c, mν, k))
     G = _massive_ν_grids(mν, nq)
     dcdm = _dcdm_params(c)
     de = _fld_species(c)
@@ -1415,7 +1447,8 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     u0 = initial_conditions(c, bg, k, L, x0, G, mν; ic,
         fld_ppf=fld !== nothing && fld.ppf)
     tw = _tower_coefficients(K, k, max(lmax_γ, lmax_ν, lmax_m, L.lmax_dr))
-    par = (bg, k, K, L, G, mν, dcdm, fld, mg, tw)
+    te = _tower_coefficients(K, k, lmax_γ, 0, 2)
+    par = (bg, k, K, L, G, mν, dcdm, fld, mg, tw, te)
     prob = ODEProblem(ODEFunction(_rhs!; jac=_hierarchy_jacobian(L)), u0,
         (x0, log(a_end)), par)
     cb = nothing
@@ -1563,23 +1596,25 @@ function _massive_matter(p::PerturbationSolution, u, a, which)
 end
 
 """
-(Σρδ, Σρ, Σρθ) in the Newtonian gauge over the dark matter and baryons: CDM, baryons
+(Σρδ, Σρ, Σρθ, -Σρ′/ℋ) in the Newtonian gauge over the dark matter and baryons: CDM, baryons
 and, when present, decaying CDM and warm dark matter -- everything but the neutrinos.
-Units of ρ_c0.
+Units of ρ_c0. The last, 3(ρ+P) and what decays, shifts δρ between gauges.
 """
 function _cold_matter(p::PerturbationSolution, u, a)
     c = p.cosmo
     ρb, ρc = Ω_b(c) / a^3, Ω_c(c) / a^3
     ρδ, ρ, ρθ = ρc * u[1] + ρb * u[3], ρc + ρb, ρc * u[2] + ρb * u[4]
+    loss = 3ρ
     dcdm = _dcdm_params(c)
     if dcdm !== nothing
         ρd, idc = exp(dcdm.lnρd(log(a))), _layout(p).idc
         ρδ += ρd * u[idc]
         ρθ += ρd * u[idc+1]
         ρ += ρd
+        loss += (3 + a * dcdm.Γ / ℋ(c, a)) * ρd
     end
-    δρw, ρw, _, ρPθw = _massive_matter(p, u, a, _is_warm)
-    (ρδ + δρw, ρ + ρw, ρθ + ρPθw)
+    δρw, ρw, ρPw, ρPθw = _massive_matter(p, u, a, _is_warm)
+    (ρδ + δρw, ρ + ρw, ρθ + ρPθw, loss + 3ρPw)
 end
 
 """
@@ -1606,9 +1641,8 @@ is built from θ_c specifically.
 function δ_matter_comoving(p::PerturbationSolution, a)
     c = p.cosmo
     u = p.sol(log(a))
-    ρδ, ρ = _cold_matter(p, u, a)
-    θ_c = u[2]
-    ρδ / ρ + 3 * ℋ(c, a) * θ_c / p.k^2
+    ρδ, ρ, _, loss = _cold_matter(p, u, a)
+    (ρδ + loss * ℋ(c, a) * u[2] / p.k^2) / ρ
 end
 
 """
@@ -1621,25 +1655,14 @@ densities at `a`. For a massless-ν cosmology this is identical to
 free-streaming neutrinos suppress the total-matter spectrum by a few percent
 below the cold (cdm+baryon) one on small scales.
 
-The synchronous correction 3ℋθ_c/k² is applied to every component with the
-proper (1+w) weight, so it reduces exactly to the cold expression when there are
-no massive neutrinos. Use [`δ_matter_comoving`](@ref) (cold) for the halo mass
+The synchronous correction -ρ′θ_c/k² takes the background density of every component, so it
+reduces to the cold expression when there are no massive neutrinos. Use [`δ_matter_comoving`](@ref) (cold) for the halo mass
 function and σ(R); this total version is what the HMcode two-halo term wants.
 """
 function δ_matter_total_comoving(p::PerturbationSolution, a)
     c = p.cosmo
     u = p.sol(log(a))
-    θ_c = u[2]
-    corr = 3 * ℋ(c, a) * θ_c / p.k^2
-
-    # cold (cdm + baryon + decaying cdm) numerator and density
-    num_N, ρ_tot = _cold_matter(p, u, a)    # Σ ρ_X δ_X (Newtonian gauge), Σ ρ_X
-    ρ_plus_P = ρ_tot                         # w = 0 for the cold species
-
+    ρδ, ρ, _, loss = _cold_matter(p, u, a)
     δρ_ν, ρ_ν, ρP_ν = _massive_matter(p, u, a, !_is_warm)
-    num_N += δρ_ν
-    ρ_tot += ρ_ν
-    ρ_plus_P += ρP_ν
-
-    num_N / ρ_tot + corr * ρ_plus_P / ρ_tot
+    (ρδ + δρ_ν + (loss + 3ρP_ν) * ℋ(c, a) * u[2] / p.k^2) / (ρ + ρ_ν)
 end

@@ -31,10 +31,9 @@ escape rate, both matched to HyRec (Ali-Haïmoud & Hirata 2010) and CosmoRec;
 and for helium, a Sobolev escape probability, H I continuum opacity (Switzer &
 Hirata 2008), and the 2³P₁ -> 1¹S₀ intercombination channel.
 
-Not included: a genuine multi-level atom. HyRec and CosmoRec solve ~100 shells
-with resolved angular-momentum substates, and the correction terms above are
-*fitted to them*, so what remains is ~0.1% on x_e. If you need that last 0.1%,
-use HyRec.
+HyRec and CosmoRec solve ~100 shells with resolved angular-momentum substates, and the
+correction terms above are *fitted to them*, which leaves ~0.1% on x_e. The default
+`hydrogen = :hyrec` uses HyRec's effective rates for hydrogen in their place.
 """
 
 using OrdinaryDiffEq: ODEProblem, solve, Rodas5P
@@ -501,10 +500,12 @@ with x_e = x_H + f_He · x_HeII. Doubly-ionized helium is handled by Saha above
 
 # Accuracy
 
-This is RECFAST 1.5 (Wong, Moss & Scott 2008; Scott & Moss 2009), whose
-correction terms are calibrated against the full multi-level-atom codes --
-HyRec (Ali-Haïmoud & Hirata 2010) and CosmoRec -- and against the Switzer &
-Hirata (2008) helium papers. Beyond the textbook Peebles treatment it carries:
+Hydrogen follows the effective multi-level atom of HyRec-2020 with its radiative-transfer
+correction (`hydrogen = :hyrec`, see `hyrec.jl`). Helium, and hydrogen with `hydrogen = :recfast`, follow
+RECFAST 1.5 (Wong, Moss & Scott 2008; Scott & Moss 2009), the default of CAMB, whose
+correction terms are calibrated against the full multi-level-atom codes and against the Switzer &
+Hirata (2008) helium papers. The two differ by 0.1% in x_e at z = 1200 and by 0.05 to 0.1% in C_ℓ at
+ℓ > 1500. Beyond the textbook Peebles treatment RECFAST carries:
 
   * `fudge_H = 1.125`, retuned in 2012 to match HyRec/CosmoRec. A plain
     three-level hydrogen atom recombines measurably too slowly; this absorbs
@@ -525,7 +526,7 @@ Hirata (2008) helium papers. Beyond the textbook Peebles treatment it carries:
     is so throttled by its own resonant opacity that the forbidden line still
     competes.
 
-Set `fudge_H = 1.14, gaussian_H = false, sobolev_He = false, triplets = false`
+Set `hydrogen = :recfast, fudge_H = 1.14, gaussian_H = false, sobolev_He = false, triplets = false`
 to recover the original RECFAST 1.0 of Seager, Sasselov & Scott.
 
 The system is stiff: the reaction rates dwarf H at early times, which is
@@ -541,7 +542,7 @@ function recombination(c::Cosmology;
     reionization=Reionization(),
     injection=no_injection,
     scattering=nothing,     # DarkMatterScattering, or nothing
-    hydrogen=:recfast,      # :recfast, or :hyrec for the HyRec-2020 SWIFT model
+    hydrogen=:hyrec,        # the HyRec-2020 SWIFT model, or :recfast
     reltol=1e-10, abstol=1e-12)
 
     hydrogen in (:recfast, :hyrec) ||
@@ -595,11 +596,8 @@ function recombination(c::Cosmology;
 
     m_He = _C.m_He_SI
 
-    # H(z) as a spline. With a massive neutrino E(a) contains an adaptive momentum
-    # integral, whose error jumps by roundoff-sized amounts whenever it subdivides.
-    # The stiff solver differentiates the right-hand side in z and at reltol = 1e-10
-    # it resolves those jumps: 270 000 steps and 30 s instead of 2 600 and 0.3 s.
-    # The spline reproduces the integral to better than 1e-11.
+    # H(z) as a spline, since each value of E(a) costs a momentum integral when a neutrino has mass.
+    # The history is the same to 4e-10 as with the integral itself, in a third of the time.
     H0 = 100 * c.h * 1e3 / _C.Mpc_SI
     lnH_nodes = range(0.0, log(1 + z_start) + 0.01; length=2000)
     lnH_of = _smooth_table(lnH_nodes, [log(H_SI(c, expm1(y))) for y in lnH_nodes])
@@ -668,6 +666,9 @@ function recombination(c::Cosmology;
         end
 
         # ---- Helium: singlet channel (2¹P₁ -> 1¹S₀) -------------------------
+        # RECFAST also goes back to the plain rate below x_HeII = 5e-9. Nothing happens there
+        # physically, and a jump in the rate holds the solution at the threshold: 270 000 steps
+        # instead of 2 600.
         # The factor 4 = 2·g_HeII/g_HeI is the Saha degeneracy ratio detailed
         # balance ties β to. Hydrogen's happens to be 1; helium's is not.
         aHe = α_He(T_a)
@@ -678,13 +679,13 @@ function recombination(c::Cosmology;
         # degenerate), so the escape term must be reweighted between them.
         He_Boltz = exp(-K_2p2s_He1 / T_a)
 
-        if !sobolev_He || x_HeII < 5e-9 || x_HeII > 0.98
+        if !sobolev_He || x_HeII > 0.98
             K_He = CK_He / Hz
         else
             # Sobolev escape probability: correct in *both* the optically thick
             # limit (where it reduces to λ³/8πH) and the thin limit.
             τ_He_s = _C.A2P_s * CK_He * 3 * n_He1 / Hz
-            p_He_s = (1 - exp(-τ_He_s)) / τ_He_s
+            p_He_s = -expm1(-τ_He_s) / τ_He_s
             A_esc = _C.A2P_s * p_He_s
 
             if x_H < 0.9999999
@@ -709,7 +710,7 @@ function recombination(c::Cosmology;
                (Hz * (1 + z))
 
         # ---- Helium: triplet channel (2³P₁ -> 1¹S₀) -------------------------
-        if triplets && 5e-9 < x_HeII < 0.98
+        if triplets && x_HeII < 0.98
             sq0 = sqrt(T_a / 10.0^0.477121)
             sq1 = sqrt(T_a / 10.0^5.114)
             α_trip = _C.a_trip / (sq0 * (1 + sq0)^(1 - _C.b_trip) *
@@ -717,7 +718,7 @@ function recombination(c::Cosmology;
             β_trip = α_trip * Adb * exp(-K_2St_ion / T_a) * (4 / 3)
 
             τ_He_t = _C.A2P_t * n_He1 * 3 / (8π * Hz * _C.L_He_2Pt^3)
-            p_He_t = (1 - exp(-τ_He_t)) / τ_He_t
+            p_He_t = -expm1(-τ_He_t) / τ_He_t
             A_esc_t = _C.A2P_t * p_He_t
 
             if x_H < 0.99999
@@ -729,8 +730,8 @@ function recombination(c::Cosmology;
                 A_esc_t += _C.A2P_t / (1 + 0.66 * γ_2Pt^0.9) / 3   # KIV 2007
             end
 
-            Cf_t = A_esc_t * exp(-K_2Pt2St / T_a)
-            Cf_t = Cf_t / (β_trip + Cf_t)
+            # A e^{-K₁/T} / (β + A e^{-K₁/T}), with one exponential so that cold gas gives no 0/0
+            Cf_t = 1 / (1 + α_trip * Adb * (4 / 3) * exp((K_2Pt2St - K_2St_ion) / T_a) / A_esc_t)
             dxHe += (x_e * x_HeII * nH * α_trip -
                      (1 - x_HeII) * 3 * β_trip * exp(-K_2St1s / T_a)) *
                     Cf_t / (Hz * (1 + z))
@@ -814,7 +815,9 @@ function recombination(c::Cosmology;
         z_on = zs[first_on+1]
         u = sol(z_on)
         dlnT = -sol(z_on, Val{1})[3] * (1 + z_on)           # dlnT/dln a
-        after = _finished(solve(ODEProblem(rhs!, [u; -dlnT / 3; one(dlnT)], (z_on, z_end), (reionization, z -> exp(sol(z)[3]))),
+        # reionization may carry derivatives that the history before it does not
+        start = [u; -dlnT / 3; one(dlnT)] .* one(reionization.z_reio)
+        after = _finished(solve(ODEProblem(rhs!, start, (z_on, z_end), (reionization, z -> exp(sol(z)[3]))),
                 Rodas5P(); reltol, abstol, internalnorm=_value_norm), "reionization")
         tms = [z < z_on ? exp(after(z)[3]) : T for (z, T) in zip(zs, tms)]
         late = (; z=z_on, slope=_smooth_table(range(log(1 + z_end), log(1 + z_on); length=first_on + 1),
@@ -974,7 +977,7 @@ what the model is parameterised by.
 """
 function z_reio_from_τ(c::Cosmology, τ_target; kws...)
     f(zr) = τ_reio(recombination(c; reionization=Reionization(z_reio=zr), kws...)) - τ_target
-    _root(f, (2.0, 25.0); xatol=1e-9)
+    _root(f, (2.0, 25.0); method=A42(), xatol=1e-9)
 end
 
 """

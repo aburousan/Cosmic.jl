@@ -308,37 +308,6 @@ struct FirstOrderRadiationSnapshot{VI<:AbstractVector,VE<:AbstractVector,VN<:Abs
     N::VN
 end
 
-"""
-    _scalar_E_from_G(G)
-
-Recover the first-order scalar helicity multipoles `E_l` from Cosmic's
-already-evolved polarization hierarchy `G_l`; no second polarization hierarchy
-is integrated.  This is Tram--Lesgourgues (arXiv:1305.3261), eq. (2.40b),
-multiplied by four so that `E` has the same brightness normalization as `I`:
-
-    E_l = (2l+1)/sqrt((l-1)l(l+1)(l+2)) *
-          [-l(l-1)G_l + sum_{j=0}^{l-2} i^(l-j)(1+(-1)^(l+j))(2j+1)G_j].
-
-Only equal-parity terms survive, so the returned multipoles are real whenever
-`G` is real.  This correspondence is used only for the flat second-order
-Fourier solver.  It is not an exact curved-space shortcut; curved second-order
-polarization requires the unreduced spin hierarchy and curved product harmonics.
-"""
-function _scalar_E_from_G(G::AbstractVector)
-    length(G) >= 3 || throw(ArgumentError("scalar polarization needs G_0 through G_2"))
-    T = promote_type(eltype(G), Float64)
-    E = zeros(T, length(G))
-    for l in 2:(length(G)-1)
-        bracket = -l * (l - 1) * G[l+1]
-        for j in (l % 2):2:(l-2)
-            phase = isodd((l-j) ÷ 2) ? -one(T) : one(T)
-            bracket += 2 * phase * (2j + 1) * G[j+1]
-        end
-        E[l+1] = (2l+1) * bracket / sqrt((l-1)*l*(l+1)*(l+2))
-    end
-    E
-end
-
 "Build K=0 quadratic-kernel radiation input from Cosmic's existing scalar solve."
 function _flat_first_order_radiation_snapshot(p::PerturbationSolution, a::Real)
     iszero(spatial_curvature_K(p.cosmo)) || throw(ArgumentError(
@@ -346,9 +315,9 @@ function _flat_first_order_radiation_snapshot(p::PerturbationSolution, a::Real)
     L = _layout(p)
     u = p.sol(log(float(a)))
     I = [(2l+1)*u[L.iγ+l] for l in 0:L.lmax_γ]
-    G = [u[L.iG+l] for l in 0:L.lmax_γ]
+    E = [l < 2 ? zero(u[1]) : -(2l+1)*u[L.iE+l]/sqrt(6) for l in 0:L.lmax_γ]
     N = [(2l+1)*u[L.iν+l] for l in 0:L.lmax_ν]
-    FirstOrderRadiationSnapshot(I, _scalar_E_from_G(G), N)
+    FirstOrderRadiationSnapshot(I, E, N)
 end
 
 @inline function _rotated_raw(v::AbstractVector, t::SecondOrderTriangle,

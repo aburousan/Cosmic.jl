@@ -818,15 +818,13 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # Anything beyond the three Standard-Model neutrinos (dark radiation, a light relic) is
     # a genuine extra species, present throughout and not part of this history.
     ΔN_extra = N_eff - history_neff
+    T_extra0 = Constants.T_ν_over_T_γ * Tcmb * Constants.K_to_eV * 1e-6      # MeV
 
     function hubble(T_γ)                          # 1/s
         ρν = _ρ_nu(_nu_temperatures(decoupling, log(T_γ)))
-        # Extra relativistic species, in the convention of the sBBN tables: ΔN = 1 is
-        # one full species mimicking a decoupled neutrino, so it carries the *average*
-        # per-flavour ν energy density -- not a third of one
-        # flavour. Getting this factor wrong leaves ΔN = 0 untouched and quietly
-        # triples out of the Y_p response to dark radiation.
-        ρν *= 1 + ΔN_extra / flavor_count(qke_history)
+        # What is extra has decoupled and only redshifts, so that N_eff is what the cosmology
+        # finds after BBN. Neutrinos share the heat of the e±, which this must not.
+        ρν += ΔN_extra * 7 / 8 * π^2 / 15 * (T_extra0 / a_of(T_γ))^4
         # The plasma density includes the QED interaction energy, as it does in the
         # decoupling solve that supplies T_ν(T_γ) and a(T_γ). Dropping it here only
         # would run the network on a different expansion rate from its own clock.

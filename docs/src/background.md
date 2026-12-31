@@ -65,6 +65,12 @@ about 1% off). The free-streaming suppression of structure it produces is
 computed, not fitted; the resulting cutoff reproduces the Viel transfer
 function at the few-percent level as an output.
 
+With `T_wdm` the temperature is given instead, in units of the neutrino temperature, and the
+abundance fixes the number of particles. `T_wdm = 1` is a sterile neutrino produced by
+oscillations without resonance. At the same mass it is much warmer than the thermal relic: at
+1 keV the cutoff moves to about four times larger scales. `wdm_dist` takes any other momentum
+distribution, for example a tabulated one from resonant production.
+
 Decaying dark matter (`Γ_dcdm` in km/s/Mpc, `Ω_dcdm_ini` the abundance it
 would have today without decay) converts to a dark radiation component through
 ``\dot\rho_{\rm dcdm} = -3\mathcal{H}\rho_{\rm dcdm} - a\Gamma\rho_{\rm dcdm}``.

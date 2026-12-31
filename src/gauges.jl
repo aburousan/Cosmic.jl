@@ -119,8 +119,8 @@ function δ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newt
     elseif which === :neutrino
         u[L.iν], 1 / 3
     elseif which === :matter
-        ρδ, ρ, _ = _cold_matter(p, u, a)
-        ρδ / ρ, 0.0
+        ρδ, ρ, _, loss = _cold_matter(p, u, a)
+        ρδ / ρ, loss / 3ρ - 1
     else
         error("unknown species $which")
     end

@@ -291,43 +291,42 @@ function massive_neutrino(m_eV, Tcmb, h; N_eff_share=1.0, ξ=0.0, dist=nothing)
 end
 
 """
-    warm_dark_matter(m_keV, Ω_wdm, Tcmb, h)
+    warm_dark_matter(m_keV, Ω_wdm, Tcmb, h; T_ratio = nothing, dist = FermiDirac())
 
-A thermal warm-dark-matter relic: a fermion that froze out relativistic with two
-degrees of freedom at its own temperature T_w < T_ν, cool enough to be all of
-(or part of) the dark matter today, warm enough that its residual free
-streaming erases small-scale structure. Exactly the same phase-space physics as
-a massive neutrino — the full momentum-resolved Boltzmann hierarchy — with the
-temperature ratio β = T_w/T_ν fixed by the abundance:
+Warm dark matter: a species with a momentum distribution, cold enough today to be the
+dark matter (or part of it) and warm enough that its free streaming erases small-scale
+structure. It has the phase-space physics of a massive neutrino, the full
+momentum-resolved Boltzmann hierarchy, with momenta in units of its own temperature T_w.
 
-    Ω_wdm h² = β³ · m / (93.14 eV)    ⇒    β = (Ω_wdm h² · 93.14 eV / m)^{1/3},
+By default it is a thermal relic: a fermion with two degrees of freedom that froze out
+relativistic, whose temperature β = T_w/T_ν follows from its abundance,
 
-the standard thermal-relic normalisation (the same one CLASS uses for its
-`T_ncdm`). Momenta are measured in units of T_w,0, so the distribution is a
-clean Fermi–Dirac and `y1 = m/T_w,0`; the relativistic density scales as β⁴.
+    Ω_wdm h² ≈ β³ · m / (93.14 eV).
 
-The free-streaming cutoff this produces can be cross-checked against the
-Bode/Viel transfer-function fits — but here it is *computed*, not fitted.
+With `T_ratio` the temperature T_w/T_ν is given, and the abundance fixes the number of
+particles instead. `T_ratio = 1` is a sterile neutrino produced by oscillations without
+resonance (Dodelson–Widrow), which at equal mass is much warmer than the thermal relic.
+`dist` is the momentum distribution, for example a [`TabulatedNu`](@ref) for resonant
+production; without `T_ratio` its normalisation counts, with `T_ratio` only its shape.
 """
-function warm_dark_matter(m_keV, Ω_wdm, Tcmb, h)
+function warm_dark_matter(m_keV, Ω_wdm, Tcmb, h; T_ratio=nothing, dist::NeutrinoDistribution=FermiDirac(0.0))
     m_eV = 1e3 * float(m_keV)
-    Ωγ = Constants.Ω_γ(Tcmb, h)
     T_ν0_eV = Constants.T_ν_over_T_γ * Tcmb * Constants.K_to_eV
-    # Today the relic is deeply non-relativistic: ρ = m·n with
-    # n ∝ (βT_ν)³·(3ζ(3)/2)/π² for 2 fermion dof, so
-    #   Ω_wdm = β³ · m/T_ν0 · (7/8)(T_ν/T_γ)⁴ Ω_γ · [F(∞)/F(0)] with
-    #   F(y)/F(0) → y · (3ζ(3)/2)/(7π⁴/120).
-    # Solve for β from the code's own constants (not the 93.14 eV literature
-    # shortcut, which assumes the instantaneous-decoupling T_ν and is ~1% off
-    # against the exact phase-space integral used here).
-    coef = (7 / 8) * Constants.T_ν_over_T_γ^4 * Ωγ *
-           (1.5 * Constants.ζ3 * 120 / (7 * π^4)) * m_eV / T_ν0_eV
-    β = cbrt(Ω_wdm / coef)
-    β < 1 || error("warm_dark_matter: T_w/T_ν = $(round(β,digits=3)) ≥ 1 — " *
-                   "this mass/abundance needs a hotter-than-neutrino relic; " *
-                   "lower Ω_wdm or raise m.")
-    Ω_rel = β^4 * (7 / 8) * Constants.T_ν_over_T_γ^4 * Ωγ
-    MassiveNeutrinos(Ω_rel, m_eV / (β * T_ν0_eV), WarmRelic(FermiDirac(0.0)))
+    if T_ratio !== nothing
+        T_ratio > 0 || throw(ArgumentError("the temperature ratio T_w/T_ν must be positive"))
+        s = MassiveNeutrinos(one(Ω_wdm * h), m_eV / (T_ratio * T_ν0_eV), WarmRelic(dist))
+        return MassiveNeutrinos(Ω_wdm / ρ_over_ρc0(s, 1.0), s.y1, s.dist)
+    end
+    # Today the relic is non-relativistic, ρ = m·n with n ∝ (βT_ν)³ ∫q²f₀dq. The integral is
+    # 3ζ(3)/2 for Fermi–Dirac. The constants are the code's own; the 93.14 eV of the literature
+    # assumes instantaneous decoupling and is about 1 % off.
+    Ω_ν1 = (7 / 8) * Constants.T_ν_over_T_γ^4 * Constants.Ω_γ(Tcmb, h) / F_massless
+    n = dist isa FermiDirac && iszero(dist.ξ) ? 1.5 * Constants.ζ3 : nu_ρ_integral(1e7, dist) / 1e7
+    β = cbrt(Ω_wdm / (Ω_ν1 * n * m_eV / T_ν0_eV))
+    β < 1 || error("warm_dark_matter: T_w/T_ν = $(round(_value(β), digits=3)) ≥ 1: a thermal relic of " *
+                   "this mass and abundance would be hotter than the neutrinos; lower Ω_wdm, raise m, " *
+                   "or give the temperature with T_wdm.")
+    MassiveNeutrinos(β^4 * Ω_ν1 * nu_ρ_integral(0.0, dist), m_eV / (β * T_ν0_eV), WarmRelic(dist))
 end
 
 # --- Decaying dark matter ----------------------------------------------------

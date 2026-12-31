@@ -27,7 +27,10 @@ HMcode-2020, the current standard for weak-lensing accuracy: spherical-collapse
 ``\delta_c`` and ``\Delta_v``, a Sheth–Tormen mass function, NFW profiles with
 the bloating and two-halo damping parameters of Mead et al., and the BAO
 de-wiggling treatment. It agrees with CAMB's `mead2020` to 0.07% up to ``k = 5\,\mathrm{Mpc}^{-1}``, at
-``z = 0`` and 2, with massless and massive neutrinos.
+``z = 0`` and 2, with massless and massive neutrinos. `hmcode_power(P; logT_AGN = 7.8)` includes the baryons: active
+nuclei drive gas out of haloes, which takes up to 15 % off ``P(k)`` at ``k \approx 5\,\mathrm{Mpc}^{-1}``, and stars add power at smaller
+scales. It is the form in section 6 of [Mead et al.](https://arxiv.org/abs/2009.01858), a function of the heating
+temperature alone, calibrated for 7.6 to 8.0, and equals CAMB's `mead2020_feedback` to three digits.
 
 The effective field theory of large-scale structure for the mildly nonlinear
 regime (``k \lesssim 0.3\,h/\mathrm{Mpc}``) where it is exact perturbation
@@ -42,7 +45,7 @@ known analytic limits.
 
 ## Halos and the smallest structures
 
-`halo_mass_function` gives the Press–Schechter or Sheth–Tormen abundance of halos from
+`halo_mass_function` gives the Press–Schechter, Sheth–Tormen or Tinker (2010) abundance of halos from
 the computed linear spectrum, and `σ_M` the variance it rests on. Below the scales a
 spectrum resolves, cold dark matter has a cutoff set by its kinetic decoupling.
 `KineticDecoupling` describes a particle that exchanges momentum with the plasma, and

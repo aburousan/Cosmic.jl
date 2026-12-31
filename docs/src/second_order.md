@@ -147,7 +147,32 @@ limit is used.
   first-order fields are taken on the sky here and then contain all of them, but this does not affect the total.
   The later paper of the same group ([arXiv:1406.2981](https://arxiv.org/abs/1406.2981)) gives 3 % of the signal
   for the non-scalar modes.
-* **Convergence.** For ``\ell_{\max}=300``, refining the default grid of wavenumbers by 1.5 changes the bias on
+* **Polarization.** [arXiv:1406.2981](https://arxiv.org/abs/1406.2981) gives the bispectra of T and E for ``\ell_{\max}=3000``
+  without noise, with reionization and straight paths. With its parameters (scalar second-order modes here), and with the
+  lensed spectra in the Gaussian covariance, as in the paper, or the unlensed ones:
+
+  | ``\ell_{\max}=3000`` | T | E | T and E | signal to noise, T and E |
+  |---|---|---|---|---|
+  | Cosmic.jl, lensed spectra in the covariance | 1.18 | 1.48 | 1.46 | 3.5 |
+  | arXiv:1406.2981 | 1.33 | 1.50 | 1.51 | 3.8 |
+  | Cosmic.jl, unlensed spectra | 1.21 | 1.51 | 1.43 | 3.6 |
+  | SONG v1.0-beta3, scalar modes, unlensed spectra | 1.23 | 1.55 | | |
+
+  The time delay is not in these numbers, nor is the lensing variance, the non-Gaussian part of the covariance that comes from
+  lensing; the paper finds that it lowers the bias to 0.95, 0.61 and 0.66. T and E together agree with the paper to 3 %, E alone
+  to 2 %. T is 11 % below the printed number. The public version of SONG, run for this comparison, does not give the
+  printed number for T either but a value within 2 % of the one here. What differed in the published run is not known.
+  For ``\ell_{\max}=2000`` the three precision files that come with SONG give 0.550, 0.576 and 0.552 for T, in order of increasing
+  resolution. They cut the line-of-sight sources at multipoles 6, 8 and 10. With sources up to 17 and first- and second-order hierarchies
+  to match, the 5 % file gives 0.529 in place of 0.576, and the value here is 0.535. Finer hierarchies alone leave 0.576 as it is. The cut acts on the shortest scales: ``a`` in the
+  fit to squeezed triangles above, which should not depend on ``\ell``, falls to 0.66 at ``\ell>1400`` with it and is
+  0.94 without it, against 1.04 here.
+* **The first SONG paper.** [arXiv:1302.0832](https://arxiv.org/abs/1302.0832), table 1, has 0.50 for the bias in T at ``\ell_{\max}=2000``
+  with WMAP7 parameters, without lensing and time delay, and signal to noise 0.47 for the bispectrum and 0.24 for the local shape. With the
+  same parameters and the scalar sources of recombination, 0.53, 0.45 and 0.243 here.
+* **Convergence.** For ``\ell_{\max}=2000`` the biases are 0.535 in T, 0.342 in E and 0.556 in T and E. A grid of wavenumbers
+  finer by 1.4 changes them by ``10^{-4}``, and twice as many multipoles by 0.002 or less. All settings refined at once
+  give 0.535, 0.341 and 0.555. For ``\ell_{\max}=300``, refining the default grid of wavenumbers by 1.5 changes the bias on
   local ``f_{\rm NL}`` by less than ``4\times10^{-4}`` in T, E and TE. Halving the time step or the spacing of the
   first-order grid, or raising the number of source multipoles or the angular resolution, changes it by ``3\times10^{-4}`` or less.
 * **Symmetry.** Nothing imposes that the two first-order legs can be exchanged. The norm of the

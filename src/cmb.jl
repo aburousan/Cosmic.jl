@@ -95,10 +95,7 @@ function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolut
         g = κ̇ * eτ
 
         Θ0 = u[L.iγ] / 4
-        Θ2 = u[L.iγ+2] / 4
-        ΘP0 = u[L.iG] / 4
-        ΘP2 = u[L.iG+2] / 4
-        Π = Θ2 + ΘP0 + ΘP2
+        Π = (u[L.iγ+2] + u[L.iE+2]) / 4
 
         v_b = u[4] / k                      # v_b = θ_b / k
 
@@ -445,7 +442,7 @@ end
 
 "Solve the modes `ks_solve`, build their sources, and project them at `ks`."
 function _flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic, mg=nothing,
-    nη=3000, sw=1.0, isw=1.0, dop=1.0, pol=1.0, Wlens=nothing, backend=nothing)
+    nη=3000, sw=1.0, isw=1.0, dop=1.0, pol=1.0, Wlens=nothing, boost=true, backend=nothing)
     n = length(ks_solve)
     lens = Wlens !== nothing
     xs = range(log(_SOURCE_A_MIN), 0.0; length=nη)
@@ -465,9 +462,12 @@ function _flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic, mg=nothin
     # L ∝ 1/χ next to the observer, so L·j₂ starts linearly in χ: the end correction of the
     # trapezoid rule, h²/12 of that slope, is 1/12 of the first node.
     lens && (L[end-1, :] .*= 13 / 12)
+    # with only A_s or n_s differentiated, the boost carries derivatives and the sources do not
+    lenses = L .* boost
+    uniform(A) = convert(Array{eltype(lenses)}, A)
     index, weight = _reading_rule(ks_solve, ks)
-    ΘT, ΘE, ΘL = _project_flat(backend, ProjectionSources(η, T, E, L, index, weight), B, ks, bg.η(0.0))
-    ΘT, ΘE, ΘL, η, L
+    ΘT, ΘE, ΘL = _project_flat(backend, ProjectionSources(uniform(η), uniform(T), uniform(E), lenses, index, weight), B, ks, bg.η(0.0))
+    ΘT, ΘE, ΘL, η, lenses
 end
 
 "Unintegrated scalar sources required by the non-flat radial operators, at the ln a in `xs`."
@@ -487,7 +487,7 @@ function _curved_scalar_source(c, bg, p, xs; Wlens=nothing)
         g = bg.κ̇(x) * etau
         phi, psi, phidot = metric(u, x)
         Wlens === nothing || (SL[i] = -Wlens(etas[i]) * (phi + psi))
-        P = (u[L.iγ+2] + u[L.iG] + u[L.iG+2]) / 8
+        P = (u[L.iγ+2] + u[L.iE+2]) / 8
         # Exact integration-by-parts form of the Newtonian-gauge temperature
         # source.  The direct form
         #   (e^-τ phi' + g Theta0, e^-τ k psi + g theta_b/k, g P)
@@ -507,10 +507,8 @@ end
 
 "Project the curved-space scalar sources `S` of one mode onto the multipoles `ℓs`."
 function _project_scalar_curved(S, ℓs, K, k, q, η0)
-    R = typeof(K * k * η0 * S.S0[1])
+    R = promote_type(typeof(K * k * η0 * S.S0[1]), eltype(S.SL))
     TT, EE, LL = zeros(R, length(ℓs)), zeros(R, length(ℓs)), zeros(R, length(ℓs))
-    sgn, rootK = K > 0 ? 1 : -1, sqrt(abs(K))
-    β, rk = q / rootK, rootK / k
     s2 = _curvature_streaming(K, k, 2)
     χ = [max(η0 - η, 1e-5 / q) for η in S.eta]
     w = _trapezoid_weights(S.eta)
@@ -518,15 +516,15 @@ function _project_scalar_curved(S, ℓs, K, k, q, η0)
     # Radial functions: T is S0·Φ + S1·Φ′/k + S2·(3Φ″/k² + Φ)/2s₂, E is √[3(ℓ+2)!/8(ℓ-2)!]·
     # Φ/(s₂k²S_K²), the lensing potential is Φ. Φ″ comes from the radial equation and Φ′ from
     # the lowering relation, which leaves Φ_ℓ and Φ_{ℓ-1} with coefficients fixed per node.
-    f = 3rk^2 / (2s2)
+    f = 3 / (2s2 * k^2)
     a0, a2, d, dc, e, l = ntuple(_ -> zeros(R, length(χ)), 6)
     for i in eachindex(χ)
-        sinK, cot = _sinK(sgn, rootK * χ[i]), _cotK(sgn, rootK * χ[i])
-        a0[i] = w[i] * (S.S0[i] + S.S2[i] / (2s2) + S.S2[i] * f * (sgn - β^2))
+        sinK, cot = _sinK(K, χ[i]), _cotK(K, χ[i])
+        a0[i] = w[i] * (S.S0[i] + S.S2[i] / (2s2) + S.S2[i] * f * (K - q^2))
         a2[i] = w[i] * S.S2[i] * f / sinK^2
-        d[i] = w[i] * (S.S1[i] * rk - 2f * S.S2[i] * cot)
+        d[i] = w[i] * (S.S1[i] / k - 2f * S.S2[i] * cot)
         dc[i] = d[i] * cot
-        e[i] = w[i] * S.SP[i] * (rk / sinK)^2 / s2
+        e[i] = w[i] * S.SP[i] / (k * sinK)^2 / s2
         lens && (l[i] = w[i] * S.SL[i])
     end
     _sweep_radials!(K, q, ℓs, χ) do j, ℓ, r, nodes, Φ, Φ₋
@@ -547,7 +545,7 @@ end
 Modes up to `kmax`, `(k, q, w)` with q² = k² + sK, s = 1 for scalars and 3 for tensors, and `w`
 the weights of the integral over k. In flat and open space the nodes of `_projection_k_grid`,
 taken in q. In closed space the eigenmodes β = q/√K = 3, 4, …, where the integral is the sum
-with dq = √K.
+with dq = √K. A `K` that is zero but carries a derivative is treated as open space.
 """
 function _mode_grid(K, s, η0, nk, kmax)
     if iszero(K)
@@ -556,7 +554,7 @@ function _mode_grid(K, s, η0, nk, kmax)
     end
     qmax2 = kmax^2 + s * _value(K)
     qmax2 > (1 / _value(η0))^2 || throw(ArgumentError("kmax does not reach the open continuum"))
-    if K < 0
+    if _value(K) <= 0
         qs = _projection_k_grid(η0, sqrt(qmax2), nk)
         w = _trapz_weights(qs)
     else
@@ -583,7 +581,8 @@ projection,
     ∫dχ L(χ) Φ_ℓ(χ) → √(π/2ν) L(χ_ν) / (q √C_K(χ_ν)),   S_K(χ_ν) = ν/q,   ν = ℓ + 1/2.
 
 Its relative error is of order 1/ν², and these wavenumbers matter only for ν > 100. Below
-`kc` the projection integral is done in full.
+`kc` the projection integral is done in full. In closed space S_K takes the value ν/q again beyond the
+equator, at π/√K - χ_ν. The relative sign of the two contributions alternates from mode to mode, so the squares add.
 """
 function _limber_φφ(c, K, ℓs, η0, η, L, ks_solve, kc, kmax)
     out = zeros(typeof(primordial_power(c, kc) * L[1, 1] * η0 * K), length(ℓs))
@@ -597,13 +596,15 @@ function _limber_φφ(c, K, ℓs, η0, η, L, ks_solve, kc, kmax)
             q = sqrt(exp(2u) + K)
             C2 = 1 - K * (ν / q)^2
             C2 > 0 || continue
-            η_ν = η0 - (iszero(K) ? ν / q : K > 0 ? asin(sqrt(K) * ν / q) / sqrt(K) : asinh(sqrt(-K) * ν / q) / sqrt(-K))
-            η_ν > nodes[1] || continue
-            t, wt = _lagrange(nodes, η_ν, Val(4))
+            χ_ν = _asinK(K, ν / q)
             n, wn = rule[j]
-            S = sum(wt[a] * wn[b] * L[t[a], n[b]] for a in 1:4, b in eachindex(n))
             weight = step(lnk) * (j == 1 || j == length(lnk) ? 1 / 2 : 1)
-            out[i] += 4π * weight * primordial_power(c, exp(u)) * π / (2ν) * S^2 / (q^2 * sqrt(C2))
+            for χ in (_closed(K) ? (χ_ν, π / sqrt(K) - χ_ν) : (χ_ν,))
+                η0 - χ > nodes[1] || continue
+                t, wt = _lagrange(nodes, η0 - χ, Val(4))
+                S = sum(wt[a] * wn[b] * L[t[a], n[b]] for a in 1:4, b in eachindex(n))
+                out[i] += 4π * weight * primordial_power(c, exp(u)) * π / (2ν) * S^2 / (q^2 * sqrt(C2))
+            end
         end
     end
     out
@@ -677,6 +678,9 @@ KernelAbstractions backend, for example
     using CUDA
     cmb_spectra(c, rec; backend = CUDABackend())
 
+`nonlinear = :hmcode` or `:halofit` takes the potential of the lenses from the non-linear matter
+spectrum, with `logT_AGN` as in [`hmcode_power`](@ref). It changes C_ℓ^φφ and what is computed from it.
+
 The sums are the same double-precision sums, so CPU and GPU agree to roundoff. The
 Boltzmann solves stay on the CPU threads.
 """
@@ -684,8 +688,11 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     lmax=1500, nk=nothing, kmax=nothing, lmax_γ=35, lmax_ν=32,
     ℓs=nothing, nη=3000, sw=1.0, isw=1.0, dop=1.0, pol=1.0,
     lensing=false, lensing_kernel::Symbol=:lastscatter, ic::Symbol=:adiabatic,
-    nk_solve=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing, backend=nothing)
+    nk_solve=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing, backend=nothing,
+    nonlinear::Symbol=:none, logT_AGN=nothing)
 
+    nonlinear === :none || (ic === :adiabatic && mg === nothing) || throw(ArgumentError(
+        "the non-linear spectra are calibrated for adiabatic perturbations in general relativity"))
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
     # Θ_ℓ(k) starts at k = ℓ/η₀ and has a tail above it. A margin proportional to ℓ alone
@@ -697,7 +704,7 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     kmax === nothing && (kmax = lensing ? max(1.0, 40 * lmax / η0) : k_peaks)
     kmax, k_peaks = _value(kmax), _value(k_peaks)      # the grids carry no derivatives
     k_cmb = lensing ? min(kmax, k_peaks) : kmax
-    K = _checked_curvature(c)
+    K = spatial_curvature_K(c)
     Wlens = lensing ? _lensing_kernel(c, bg, rec; kernel=lensing_kernel) : nothing
 
     n_solve = nk_solve === :auto ? nothing : nk_solve
@@ -705,19 +712,22 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     Tcmb_μK = c.Tcmb * 1e6
 
     ks, qs, dk = _mode_grid(K, 1, η0, nk, k_cmb)
+    boost(ks) = lensing && nonlinear !== :none ?
+                _nonlinear_boost(c, rec, nonlinear, range(log(_SOURCE_A_MIN), 0.0; length=nη), ks; logT_AGN) : true
     if !iszero(K)
+        mg === nothing || throw(ArgumentError("Horndeski gravity is solved for flat space only"))
         (sw, isw, dop, pol) == (1.0, 1.0, 1.0, 1.0) || throw(ArgumentError(
             "effect switches are defined for the integrated flat source; curved spectra require all switches = 1"))
         backend === nothing || throw(ArgumentError("the GPU projection is for flat space only"))
         ks_solve = nk_solve === nothing ? _extended(_value.(ks), kmax) :
                    _curved_solve_grid(_with_low_k(_solve_k_grid(bg, rec, kmax; n=n_solve, k_cmb), _value.(ks), η0), K, _value.(ks))
-        ΘT, ΘE, ΘL, η, L = _curved_transfers(c, bg, ks_solve, ks, qs, K, ℓ_list; lmax_γ, lmax_ν, ic, nη, Wlens)
+        ΘT, ΘE, ΘL, η, L = _curved_transfers(c, bg, ks_solve, ks, qs, K, ℓ_list; lmax_γ, lmax_ν, ic, nη, Wlens, boost=boost(ks_solve))
     else
         B = BesselTable(ℓ_list, _value(k_cmb * η0) * 1.02)
         ks_solve = nk_solve === nothing ? _extended(ks, kmax) :
                    _with_low_k(_solve_k_grid(bg, rec, kmax; n=n_solve, k_cmb), ks, η0)
         ΘT, ΘE, ΘL, η, L = _flat_transfers(c, bg, ks_solve, ks, B; lmax_γ, lmax_ν, ic, mg, nη,
-            sw, isw, dop, pol, Wlens, backend)
+            sw, isw, dop, pol, Wlens, boost=boost(ks_solve), backend)
     end
     w = [4π * primordial_power(c, k) / k for k in ks] .* dk
 
@@ -762,7 +772,7 @@ function _curved_solve_grid(grid, K, ks)
 end
 
 "Solve the modes `ks_solve` in curved space and project them at `(ks, qs)`."
-function _curved_transfers(c, bg, ks_solve, ks, qs, K, ℓs; lmax_γ, lmax_ν, ic, nη, Wlens)
+function _curved_transfers(c, bg, ks_solve, ks, qs, K, ℓs; lmax_γ, lmax_ν, ic, nη, Wlens, boost=true)
     xs = range(log(_SOURCE_A_MIN), 0.0; length=nη)
     η0 = bg.η(0.0)
     sources = Vector{Any}(undef, length(ks_solve))
@@ -774,10 +784,10 @@ function _curved_transfers(c, bg, ks_solve, ks, qs, K, ℓs; lmax_γ, lmax_ν, i
     end
     η = sources[1].eta
     table(name) = reduce(hcat, [getfield(s, name) for s in sources])
-    S0, S1, S2, SP, SL = table(:S0), table(:S1), table(:S2), table(:SP), table(:SL)
+    S0, S1, S2, SP, SL = table(:S0), table(:S1), table(:S2), table(:SP), table(:SL) .* boost
     isempty(SL) || (SL[end-1, :] .*= 13 / 12)            # as in _flat_transfers
     n = min(_READ_NODES, length(ks_solve))
-    Θ = ntuple(_ -> zeros(typeof(S0[1, 1] * η0 * K), length(ℓs), length(ks)), 3)
+    Θ = ntuple(_ -> zeros(promote_type(typeof(S0[1, 1] * η0 * K), eltype(SL)), length(ℓs), length(ks)), 3)
     Threads.@threads :greedy for j in eachindex(ks)
         idx, w = _lagrange(ks_solve, ks[j], Val(n))
         read(S) = isempty(S) ? similar(S, 0) : view(S, :, idx[1]:idx[n]) * collect(w)
@@ -904,6 +914,7 @@ end
 Multipoles to actually compute. C_ℓ is smooth in ℓ, so sampling it and
 interpolating is standard practice and saves a large factor -- but the sampling
 must stay dense through the acoustic peaks, where it is *not* slowly varying.
+The last one is `lmax`, so that nothing is extrapolated.
 """
 function _default_ℓs(lmax)
     ℓs = Int[]
@@ -913,5 +924,6 @@ function _default_ℓs(lmax)
         step = ℓ < 50 ? 1 : ℓ < 200 ? 5 : ℓ < 1000 ? 10 : 25
         ℓ += step
     end
+    last(ℓs) == lmax || push!(ℓs, lmax)
     ℓs
 end

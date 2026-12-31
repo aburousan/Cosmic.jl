@@ -51,9 +51,11 @@ For one second-order triangle, five derivatives together cost less than three ev
   interpolation error.
 * The step-size control of the Boltzmann hierarchy includes the derivatives, each measured against
   the effect of its parameter on the coefficients. The units of a parameter do not matter.
-* Perturbations at exactly ``\Omega_k = 0`` use the equations of flat space, which know nothing of
-  curvature. A derivative with respect to ``\Omega_k`` there throws an error; take it at a small
-  non-zero ``\Omega_k``. Distances have no such restriction.
+* Curvature is differentiable at ``\Omega_k = 0``. The radial functions are computed in units of length and
+  not of the curvature radius, and near flat space ``\sin(\sqrt K r)/\sqrt K`` is a power series in ``K r^2``.
+  At ``\Omega_k=0`` the derivatives of ``C_\ell`` agree with finite differences to three or four digits.
+* The Planck low-``\ell`` EE likelihood is a table with steps of ``10^{-4}\,\mu\mathrm K^2``. Its value is that of the
+  table; its derivatives are those of the smooth function that the table samples.
 
 Against central differences the derivatives of the perturbations agree to ``10^{-6}`` or better for ``\Omega_b``,
 ``\Omega_c``, ``N_{\rm eff}``, ``T_{\rm CMB}``, ``w_0``, annihilation and dark-matter scattering, and

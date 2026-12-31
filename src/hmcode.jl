@@ -143,7 +143,7 @@ end
 function _neff_at(P::MatterPowerSpectrum, R)
     slope(lk) = (x = exp(lk) * R; W = top_hat_window(x);
         2 * dimensionless_power(P, exp(lk)) * W * 3 * (sin(x) / x - W))      # x W′ = 3(sin x/x - W)
-    -3 - quadgk(slope, P.logk...; rtol=1e-7, atol=1e-9)[1] / _sigma(P, R)^2
+    -3 - quadgk(slope, _filter_nodes(P, R)...; rtol=1e-7, atol=1e-9)[1] / _sigma(P, R)^2
 end
 
 # --- Eisenstein-Hu no-wiggle transfer, for BAO de-wiggling -------------------
@@ -217,6 +217,9 @@ end
 
 # --- the model ---------------------------------------------------------------
 
+"Radius (Mpc) of the smallest haloes the model looks for."
+const _HM_RMIN = 1e-7
+
 struct HMcodeSpectrum{P<:MatterPowerSpectrum,T<:Real,N<:NamedTuple,D,S,G<:NamedTuple}
     lin::P       # cold (cdm+baryon) linear P — drives the halo model
     δc::T
@@ -231,7 +234,7 @@ struct HMcodeSpectrum{P<:MatterPowerSpectrum,T<:Real,N<:NamedTuple,D,S,G<:NamedT
 end
 
 """
-    hmcode_power(P; P_total = P)
+    hmcode_power(P; P_total = P, logT_AGN = nothing)
 
 Build the HMcode-2020 non-linear spectrum on top of a linear *cold* (cdm+baryon)
 [`MatterPowerSpectrum`](@ref) `P` (which must reach kmax ≳ 10/Mpc). Evaluate
@@ -242,8 +245,12 @@ neutrinos do not cluster into haloes. With massive neutrinos pass `P_total` from
 `matter_power_spectrum(...; total = true)` to get the total-matter spectrum: the two-halo
 term is then built on it, and the one-halo term carries (1 - f_ν)². Without it the result is
 the spectrum of the cold matter.
+
+`logT_AGN`, 7.6 to 8.0 for the BAHAMAS simulations, multiplies by the response to baryons of
+sections 6.1 and 6.3 of Mead et al. (2020): active nuclei expel gas from haloes, which lowers the power at
+k ~ 1 to 10 h/Mpc, and stars raise it at smaller scales. Without it the matter only feels gravity.
 """
-function hmcode_power(P::MatterPowerSpectrum; P_total::MatterPowerSpectrum=P)
+function hmcode_power(P::MatterPowerSpectrum; P_total::MatterPowerSpectrum=P, logT_AGN=nothing)
     c = P.cosmo
     z = P.z
     a = scale_factor(z)
@@ -261,7 +268,7 @@ function hmcode_power(P::MatterPowerSpectrum; P_total::MatterPowerSpectrum=P)
 
     σ8c = _sigma(P, 8.0 / c.h)                       # cold σ8 (=total, massless ν)
     # collapse scale: σ(R_nl) = δc, then n_eff there
-    Rnl = _root(lr -> _sigma(P, exp(lr)) - δc, (log(1e-3), log(50.0)); xatol=1e-8)
+    Rnl = _root(lr -> _sigma(P, exp(lr)) - δc, (log(_HM_RMIN), log(50.0)); xatol=1e-8)
     Rnl = exp(Rnl)
     neff = _neff_at(P, Rnl)
 
@@ -274,7 +281,8 @@ function hmcode_power(P::MatterPowerSpectrum; P_total::MatterPowerSpectrum=P)
     η = 0.1281 * σ8c^(-0.3644)
     B = 5.196
     α = clamp(1.875 * 1.603^neff, 0.5, 2.0)
-    par = (; kd, fdamp, nd, kstar, η, B, α, f1h=P_total === P ? one(fν) : (1 - fν)^2)
+    par = (; kd, fdamp, nd, kstar, η, B, α, f1h=P_total === P ? one(fν) : (1 - fν)^2,
+        baryons=logT_AGN === nothing ? nothing : _baryon_model(c, z, logT_AGN, P_total, P_total === P ? Ω_cb(c) : Ω_m(c)))
 
     ρ̄m = Ωm0 * _RHO_CRIT_MSUN_MPC3 * h^2             # M⊙/Mpc³ comoving
     # the two-halo term is that of the spectrum asked for: total matter, or cold alone
@@ -290,8 +298,22 @@ end
 "σ(R) from the cached table, R in Mpc."
 _sigma_tab(hm::HMcodeSpectrum, R) = exp(hm.lnσ(log(R)))
 
+"""
+Baryons in haloes for the heating temperature `logT` of active nuclei, equations 24 to 26 and Table 5 of
+Mead et al. (2020): concentration `B`, mass `Mb` below which haloes lose their gas, share `stars` in stars. `Ω` is the density
+of the matter whose spectrum is asked for.
+"""
+function _baryon_model(c, z, logT, P_total, Ω)
+    θ = logT - 7.8
+    fb = Ω_b(c) / Ω
+    fc = Ω_cb(c) / Ω - fb
+    (; P=P_total, fc, fb, B=(3.44 - 0.496θ) * exp10((-0.0671 - 0.0371θ) * z),
+        stars=min((0.0201 - 0.0030θ) * exp10((0.409 + 0.0224θ) * z), fb),
+        Mb=exp10(13.87 + 1.81θ + (-0.108 + 0.195θ) * z) / c.h)
+end
+
 "Concentration c(M,z) via Bullock+2001 formation redshift, with Dolag factor."
-function _concentration(hm::HMcodeSpectrum, M)
+function _concentration(hm::HMcodeSpectrum, M, B)
     # Formation redshift z_f from the collapse condition g(a_f) = g(z)·δc/σ(γM),
     # γ = 0.01 (CAMB halofit.f90 `zcoll_bull`, imead==3). Then
     # c = B·(1+z_f)/(1+z) = B·a_z/a_f. Inverting the growth for a_f — rather
@@ -307,20 +329,14 @@ function _concentration(hm::HMcodeSpectrum, M)
     g_f = g_z * hm.δc / σγ
     # g_f ≥ g_z (σγ ≤ δc) ⇒ no earlier collapse, z_f = z; else invert g(a_f)=g_f
     zf_ratio = g_f >= g_z ? 1.0 : hm.growth.a_z / hm.growth.a_of_g(g_f)
-    hm.par.B * zf_ratio * hm.growth.ginf_ratio
+    B * zf_ratio * hm.growth.ginf_ratio
 end
 
 """
-    power(hm, k)
-
-HMcode-2020 non-linear matter power spectrum P(k) in Mpc³, k in 1/Mpc.
+One-halo term at `k`: the mass integral of W², with k⁴ large-scale damping, for haloes of
+concentration `B` and bloating `η`. `window(W, M)` changes the Fourier transform W of the NFW profile.
 """
-function power(hm::HMcodeSpectrum, k)
-    # --- two-halo: de-wiggled linear, perturbatively damped (eq 16) ----------
-    xkd = (k / hm.par.kd)^hm.par.nd
-    P2H = hm.dewiggled(k) * (1 - hm.par.fdamp * xkd / (1 + xkd))
-
-    # --- one-halo: mass integral of W², with k⁴ large-scale damping ----------
+function _one_halo(hm::HMcodeSpectrum, k; B, η, window=(W, M) -> W)
     # integrate over ln M; ν = δc/σ(M), f_ST(ν)dν = f_ST(ν)(dν/dlnM)dlnM.
     p, q, A = 0.3, 0.707, 0.21616
     R_of_M(M) = (3M / (4π * hm.ρ̄m))^(1 / 3)
@@ -334,19 +350,38 @@ function power(hm::HMcodeSpectrum, k)
         dν_dlnM = -ν * dlnσ_dlnM
         fST = A * (1 + (q * ν^2)^(-p)) * exp(-q * ν^2 / 2)
         rv = (3M / (4π * hm.Δv * hm.ρ̄m))^(1 / 3)
-        conc = _concentration(hm, M)
-        W = _nfw_window(k * ν^hm.par.η, rv, conc)     # η-bloating
+        W = window(_nfw_window(k * ν^η, rv, _concentration(hm, M, B)), M)
         (M / hm.ρ̄m) * W^2 * fST * dν_dlnM
     end
-    P1H_raw = quadgk(integrand, log(1.0), log(1e18); rtol=1e-7)[1]
     xks = (k / hm.par.kstar)^4
-    P1H = hm.par.f1h * P1H_raw * xks / (1 + xks)
+    quadgk(integrand, log(1.0), log(1e18); rtol=1e-7)[1] * xks / (1 + xks)
+end
 
-    # --- α-smoothed sum (eq 23) ----------------------------------------------
+"""
+    power(hm, k)
+
+HMcode-2020 non-linear matter power spectrum P(k) in Mpc³, k in 1/Mpc.
+"""
+function power(hm::HMcodeSpectrum, k)
+    # two-halo: de-wiggled linear, perturbatively damped (eq 16)
+    xkd = (k / hm.par.kd)^hm.par.nd
+    P2H = hm.dewiggled(k) * (1 - hm.par.fdamp * xkd / (1 + xkd))
+    P1H = hm.par.f1h * _one_halo(hm, k; hm.par.B, hm.par.η)
+
+    # α-smoothed sum (eq 23)
     Δ2_2H = P2H * k^3 / (2π^2)
     Δ2_1H = P1H * k^3 / (2π^2)
     Δ2 = (Δ2_2H^hm.par.α + Δ2_1H^hm.par.α)^(1 / hm.par.α)
-    Δ2 * 2π^2 / k^3
+    Δ2 * 2π^2 / k^3 * _baryon_response(hm, k, hm.par.baryons)
 end
 
 dimensionless_power(hm::HMcodeSpectrum, k) = power(hm, k) * k^3 / (2π^2)
+
+_baryon_response(hm, k, ::Nothing) = true
+"Halo model with gas expulsion and stars over the same model without them, both without fitted corrections."
+function _baryon_response(hm, k, b)
+    gas(M) = (b.fb - b.stars) * (M / b.Mb)^2 / (1 + (M / b.Mb)^2)
+    P = power(b.P, k)
+    (P + _one_halo(hm, k; b.B, η=0, window=(W, M) -> (b.fc + gas(M)) * W + b.stars)) /
+    (P + hm.par.f1h * _one_halo(hm, k; B=4, η=0))
+end

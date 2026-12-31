@@ -71,6 +71,30 @@ with z_μ ≈ 1.98×10⁶ (the thermalization redshift). The 1.401 is the standa
   exotic energy injection with the right timing shows up here; this is why
   distortions are a clean probe of the dark sector.
 
+## Hot gas in the late universe
+
+The largest distortion comes last. Electrons in groups and clusters of galaxies, and the gas
+heated by reionization, scatter the CMB to higher energies:
+
+    y = σ_T/(m_e c) ∫ dt n_e k (T_e − T_γ).
+
+```julia
+r = recombination(c; reionization = Reionization(heat = 5.0))
+y = late_y_distortion(c, r)                       # (y, halos, gas)
+distortion_spectrum(c, r, 150.0; y_late = y.y)
+```
+
+`halos` integrates the pressure profile of Battaglia et al. (2012) over the mass function of Tinker et al. (2010),
+out to 2.5 virial radii; `gas` uses the temperature the recombination solver returns. With the WMAP9 values of
+Hill et al. (2015), arXiv:1507.01583 (Ω_m = 0.282, σ₈ = 0.817), the halos give 1.38×10⁻⁶ and they quote
+1.58×10⁻⁶. Holding the amplitude of the mass function at its z = 0 value, 0.368, gives 1.59×10⁻⁶ here. Tinker et al. ask for
+a new normalization at each redshift, which is what this code does; without it their fit lies 21% above their
+2008 fit to the same simulations at z = 1. The diffuse gas gives 7.7×10⁻⁸ against their 9.8×10⁻⁸ from a different
+reionization history. The default Planck cosmology gives y = 1.56×10⁻⁶.
+
+Two parts are missing: gas that shocks between the halos, 9×10⁻⁸ in the simulation of Hill et al., and the relativistic
+corrections to the spectrum. The pressure of the gas is a fit to simulations, so the result is only as good as they are.
+
 ## Current limits and forecasts
 
 FIRAS (COBE, 1996): |μ| < 9×10⁻⁵, |y| < 1.5×10⁻⁵ (95%). The ΛCDM prediction is
