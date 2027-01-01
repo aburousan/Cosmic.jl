@@ -51,7 +51,11 @@ end
 
 const _HYREC = Ref{Union{Nothing,HyrecTables}}(nothing)
 
-function _hyrec_tables()
+const _HYREC_LOCK = ReentrantLock()
+
+_hyrec_tables() = @something(_HYREC[], lock(_load_hyrec, _HYREC_LOCK))
+
+function _load_hyrec()
     if _HYREC[] === nothing
         A = readdlm(joinpath(_HYREC_DIR, "Alpha_inf.dat"))
         logα = Array{Float64}(undef, 4, _HY_NTM, _HY_NTR)
@@ -117,7 +121,7 @@ end
 """
 SWIFT radiative-transfer correction ΔK/K at radiation temperature `TR_K` (Kelvin), for
 a cosmology offset from the fit's fiducial by `dω_cb`, `dω_bH` = Δ[ω_b(1−Y_He)] and
-`dNeff`, all pre-scaled by (T_fid/T₀)³ as in HyRec.
+`dNeff`, the densities at the same T_R.
 """
 function _swift_DKK(TR_K, dω_cb, dω_bH, dNeff)
     t = _hyrec_tables()
@@ -142,7 +146,7 @@ state, which is what an exotic Lyman-α photon needs to know to ionize anything.
 function hyrec_dxHII_dlna(xe, xHII, nH, H, TM, TR, dω_cb, dω_bH, dNeff)
     α2s, α2p, Δα2s, Δα2p, β2s, β2p, R2p2s = _hyrec_rates(TR, TM / TR)
 
-    RLya = _HY_LYA * H / nH / (1 - xHII)
+    RLya = _HY_LYA * H / nH / max(1 - xHII, 1e-20)
     DKK = _swift_DKK(TR / _HY_kB, dω_cb, dω_bH, dNeff)
     RLya_fit = RLya / (1 + DKK)
 

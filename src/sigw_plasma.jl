@@ -280,9 +280,12 @@ const _InducedKernel = Union{PlasmaKernel,SplitKernel}
     (-b * c * d * e * f / 120, a * c * d * e * f / 24, -a * b * d * e * f / 12,
         a * b * c * e * f / 12, -a * b * c * d * f / 24, a * b * c * d * e / 120)
 end
+# the table is uniform in ln(e^{p/k} - 1), which is p/k where that is large
+@inline _log_expm1(r) = r > 30 ? r : log(expm1(r))
+@inline _softplus(x) = x > 30 ? x : log1p(exp(x))
 @inline function _stencil(K::PlasmaKernel, p)
-    r = p / K.k
-    t = ((r > 30 ? r : log(expm1(r))) - K.x0) / K.dx
+    t = (_log_expm1(p / K.k) - K.x0) / K.dx
+    0 <= t <= length(K.B) - 1 || throw(ArgumentError("the kernel for k = $(K.k) does not reach the source wavenumber $p"))
     i = clamp(floor(Int, t), 2, length(K.B) - 4)
     i, _lagrange6(t - i)
 end
@@ -324,7 +327,7 @@ end
 """
     sigw_kernel(H, k, prange; dx = 0.03, x_c = 400, reltol = 1e-8, backend = nothing)
 
-[`PlasmaKernel`](@ref) on background `H` for wavenumber `k` and source wavenumbers in
+`PlasmaKernel` on background `H` for wavenumber `k` and source wavenumbers in
 `prange = (pmin, pmax)`, all in 1/Mpc. The time integral is done numerically up to
 `k η = x_c` and continued to infinity with the exact solution for a radiation background. `dx` is the
 spacing of the table in units of k. With the defaults the spectrum is good to 0.1% for
@@ -342,10 +345,10 @@ function sigw_kernel(H, k, (pmin, pmax); dx=0.03, x_c=400.0, kwargs...)
 end
 
 function _plasma_kernel(H, k, prange; dx, x_c, reltol=1e-8, backend=nothing)
-    grid(p) = log(expm1(p / k))
-    x0 = grid(prange[1]) - 3dx
-    m = ceil(Int, ((prange[2] > 30k ? prange[2] / k : grid(prange[2])) - x0) / dx) + 5
-    p = [k * log1p(exp(x0 + (i - 1) * dx)) for i in 1:m]
+    x0 = _log_expm1(prange[1] / k) - 3dx
+    m = ceil(Int, (_log_expm1(prange[2] / k) - x0) / dx) + 5
+    m <= 10_000 || throw(ArgumentError("sources up to $(prange[2] / k) k need a table of $m² times; raise k or dx"))
+    p = [k * _softplus(x0 + (i - 1) * dx) for i in 1:m]
     η0, ηc = 1e-3 / max(k, p[end]), x_c / k
     H isa PlasmaHistory && log(ηc) > H.lnη[2] &&
         throw(ArgumentError("k = $k 1/Mpc is still sourced below 2 keV; too small for this kernel"))
@@ -429,7 +432,7 @@ function _sigw_quadrature(K, weight, k, lo, hi; rtol)
     near = 10.0 .^ (-7:0.75:-0.25)
     folds = range(log(1 + tmin), log(1 + tmax); length=2 + ceil(Int, 2log((1 + tmax) / (1 + tmin))))
     e = sort(unique(clamp.(vcat(exp.(folds) .- 1, tr .- tr .* near, tr, tr .+ near), tmin, tmax)))
-    I = previous = 0.0
+    I, previous = 0.0, NaN
     for order in (12, 24, 48, 96, 192)
         I = _sigw_integral(K, weight, k, lo, hi, e, order)
         _magnitude(I - previous) <= rtol * _magnitude(I) && break
@@ -441,7 +444,8 @@ end
 
 function _sigw_integral(K::F, weight::W, k, lo, hi, e, order) where {F,W}
     z, w = gauss(order)
-    R = typeof(float(K(k, k) * weight(k, k)))
+    inside = clamp(k, lo, hi)
+    R = typeof(float(K(inside, inside) * weight(inside, inside)))
     part = zeros(R, length(e) - 1, order)
     Threads.@threads for n in 1:order
         for m in 1:length(e)-1

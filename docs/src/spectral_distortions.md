@@ -171,96 +171,87 @@ zero) rather than an error.
    below: the 1/x² stiffness breaks the solver by xmin = 1e-4, while the answer is
    already converged at xmin = 1e-3.
 
-### Validation, and which reference is the right one
+### Checks
 
-Green's function (delta-function energy injection at z, read off μ and y). The
-coefficient of M(ν) that the projection returns should equal 1.401·J_μ(z)·𝒥(z)
-(Chluba 2013 eq. 6):
+**Energy.** What the distorted spectrum carries equals the heat that was put in, to 3 parts in 10⁸.
 
-| z | derived | **Chluba 2013** | CLASS's FIRAS file |
-|---|---|---|---|
-| 10⁶     | 1.173 | **1.168** | 1.171 |
-| 3×10⁵   | 1.414 | **1.388** | 1.433 |
-| 10⁵     | 1.354 | **1.312** | *1.896* |
-| 5×10⁴   | 0.713 | **0.744** | *1.502* |
+**The heat of the sound waves.** The usual formula takes the energy of a wave as constant until it is damped. The baryons that move with the light change it:
+frequency times conserved action falls as ``(1+R)^{-1/2}`` with ``R=3\rho_b/4\rho_\gamma``. CLASS leaves this out. The heat can also be summed directly
+from the photon equations, ``4\dot\kappa\,\langle(3\Theta_1-v_b)^2/3+\frac92\Theta_2^2-\frac12\Theta_2(\Theta^P_0+\Theta^P_2)+\sum_{\ell\ge3}(2\ell+1)\Theta_\ell^2\rangle``,
+mode by mode. Ratio of each formula to this sum:
 
-Totals for ΛCDM, convolving each branching with the same heating history:
+| z | 50000 | 20000 | 10000 | 4000 | 2500 | 1700 | 1200 |
+|---|---|---|---|---|---|---|---|
+| without baryons (CLASS) | 1.011 | 1.025 | 1.050 | 1.107 | 1.132 | 1.090 | 0.972 |
+| with ``(1+R)^{-1/2}`` (the default) | 1.004 | 1.008 | 1.016 | 1.023 | 1.004 | 0.922 | 0.777 |
 
-|            | μ         | y         |
-|------------|-----------|-----------|
-| **derived (this solver, exact kernel, nx = 512)** | **1.631e-8** | **3.730e-9** |
-| **Chluba 2013 (published)** | 1.647e-8 | 3.657e-9 |
-| CLASS      | 1.941e-8  | 3.467e-9  |
+Around last scattering, below z = 2000, a mode is damped within one oscillation, and both are only estimates. The factor lowers y from 3.375e-9 to 3.114e-9 and μ from 2.092e-8 to 2.082e-8.
 
-**The solver reproduces Chluba's own published Green's function to 1.0% (μ) and
-2.0% (y).** (The earlier Kompaneets-operator version of the solver gave 1.606e-8;
-replacing it with the exact Klein–Nishina ⊗ Maxwell–Jüttner kernel moved the
-converged answer by well under a percent — the approximation it removed was
-already good in this regime, which is exactly what the swap was supposed to show.)
+**The whole spectrum.** The solver does not use the Green's function of CosmoTherm [Chluba:2013vsa](@cite), which is shipped as `data/Greens_data.dat`, so the two can be
+compared as spectra, without any convention for μ and y. Each is the answer to heat released at one moment; a shift of the temperature, which nobody can see, is removed:
 
-#### The CLASS discrepancy, and a wrong argument I made about it
+| heat released at z | 3×10³ | 10⁴ | 3×10⁴ | 5×10⁴ | 10⁵ | 3×10⁵ |
+|---|---|---|---|---|---|---|
+| difference, of the signal | 0.3% | 0.2% | 0.1% | 0.1% | 0.3% | 1.0% |
 
-The derived μ = 1.631e-8 reproduces Chluba's own published Green's function (1.647e-8) to
-1.0%, but CLASS gives 1.941e-8 — a ~17% gap. What follows is first the wrong argument,
-then the actual resolution.
+Cosmic.jl calculates how double Compton scattering and bremsstrahlung erase the earliest distortions. The published table of CosmoTherm does not contain this
+step, so for the comparison the table, not the result here, is multiplied by the factor ``\exp[-(z/1.98\times10^6)^{5/2}]`` that belongs to it. For the heat released in the
+standard universe before z = 1020, where the table begins, the two spectra then agree to **0.05%** between x = 0.5 and 15.
 
-An earlier version of this document claimed the gap was an artefact: that CLASS's
-`FIRAS_branching_ratios.dat` was a PCA decomposition in a detector-specific basis rather
-than physical branching ratios, and that chasing the difference was chasing a phantom. The
-evidence offered was that its J_μ reaches 1.93 at z ≈ 10⁵, above the photon-number ceiling
+**The amplitudes.** (With the heating of CLASS, to compare.) μ and y are two numbers read off this one spectrum, and there is more than one way to read them, because the heat released at
+5×10⁴ < z < 3×10⁵ makes a shape between the two.
 
-    ΔN/N = 3.0 Δ_T - 1.3686 μ = 0   ⟹   Δ_T = 0.4562 μ
-    ΔQ   = 4 Δ_T - 1.1106 μ = 0.7142 μ   ⟹   μ = 1.401 ΔQ
-
-**That argument is wrong, and the claim is withdrawn.** The ceiling μ ≤ 1.401 ΔQ only binds
-when the distortion has *no temperature-shift component*. CLASS's decomposition has one, and
-it is negative (J_T = −0.13 at the peak). With it included the file conserves energy exactly:
-
-    4·J_T + 4·J_y + J_μ/1.401 ≈ 1.00   at every z
-
-so the branching ratios are physical and self-consistent, and a J_μ above 1.401 is not
-evidence of anything.
-
-The remaining ~17% is now **resolved, and it is a convention, not an error** — established
-by running CLASS 3.3.4 itself (`sd_branching_approx = exact`, FIRAS detector) on this exact
-cosmology and comparing term by term:
-
-|  | μ | y |
+| same spectrum, read in two ways | μ | y |
 |---|---|---|
-| `distortion_amplitudes` (this code, FIRAS PCA file) | 2.0916e-8 | 3.3753e-9 |
-| CLASS 3.3.4 live run | 2.0921e-8 | 3.3760e-9 |
-| agreement | **0.02%** | **0.02%** |
+| fit of G, Y and M on the whole grid (`thermalization_distortions`) | 1.631e-8 | 3.73e-9 |
+| fit in the channels of FIRAS with six more shapes, as CLASS does | 2.086e-8 | 3.33e-9 |
+| CLASS 3.3.4 | 2.0921e-8 | 3.3760e-9 |
+| `distortion_amplitudes`, the convention and the heating of CLASS | 2.0916e-8 | 3.3754e-9 |
 
-All six PCA residual amplitudes μ_k agree to ~0.3% as well. (A bookkeeping note that cost
-a detour: CLASS divides the file's J_μ by 1.401 when reading and multiplies by 1.401 after
-convolving — likewise a factor 4 for J_T and J_y. The factors are baked into the file
-itself, so convolving it as-is, as this code does, lands on the same answer by a shorter
-path. The file here is column-for-column identical to CLASS's.)
+`distortion_amplitudes` agrees with CLASS to 0.02%, and its six amplitudes of the residual signal to 0.4%. Quote μ together with its convention.
 
-So the two decompositions coexist, both implemented and both validated against their own
-reference: `distortion_amplitudes` uses the Chluba & Jeong (2014) PCA split in the FIRAS
-band and reproduces CLASS to 0.02%; `thermalization_distortions` solves the photon
-Boltzmann equation and reproduces Chluba (2013)'s visibility split to 2.5%.
+Versions up to 0.6.0 had a residual signal that was 47 times too small in `distortion_spectrum` and `firas_chi2`: the eigenvectors in the file of CLASS are unit vectors over its rows,
+so the amplitudes are integrals over ``E_k/\Delta\ln z``. μ and y were not affected.
 
-That the 17% between them is bookkeeping and not physics is not asserted — it is
-**closed by experiment** (and pinned in the test suite): take the thermalization
-solver's evolved spectrum, one physical Δn(x), and read μ off it with both estimators.
+## Photons put into the spectrum
 
-| estimator, same spectrum (exact kernel, nx = 512) | μ | y |
+A decaying particle or a dark photon can add photons and not only heat. Heat brings energy alone; photons bring energy and number, and their distortion looks different.
+`photons` takes lines, decays into two photons, and any spectrum, next to the usual heat:
+
+```julia
+none = (silk = false, cooling = false, nuclear = false)
+thermalization_distortions(c, r; photons = PhotonLine(x = 6, z = 3e5, ΔN = 1e-8), sources = none)
+thermalization_distortions(c, r; photons = PhotonDecay(E = 100.0, Γ = 1e-9, f = 1e-6), z_start = 1e6, z_end = 3e4)
+thermalization_distortions(c, r; photons = PhotonSpectrum((x, z) -> 1e-14 * exp(-x)), z_end = 1e4)
+```
+
+Every photon is shared between two frequencies of the grid so that number and energy are both kept. If the line is fully redistributed and no photon is lost,
+``\mu = 1.4007\,(\Delta\rho/\rho - \frac43\Delta N/N)``, which is negative below x = 3.60 [Chluba:2015hma](@cite). The solver, which also follows the loss of photons at low
+frequencies, gives for ``\Delta N/N = 10^{-8}`` at z = 3×10⁵
+
+| x | 1 | 6 |
 |---|---|---|
-| grid projection onto {G, Y, M} (visibility style) | 1.631e-8 | 3.730e-9 |
-| FIRAS-band weighted fit with {G, Y, M, S₁..₆} (CLASS's) | 2.086e-8 | 3.326e-9 |
-| CLASS's own pipeline, for reference | 2.092e-8 | 3.376e-9 |
+| μ, solver | -1.360e-8 | 1.255e-8 |
+| μ, formula | -1.349e-8 | 1.244e-8 |
 
-The CLASS-style estimator applied to our own spectrum lands within 0.3% of CLASS
-(converging as the frequency grid refines: μ/CLASS = 1.035, 1.006, 0.999, 0.997
-at nx = 64, 128, 256, 512) — and its fitted temperature shift comes out *negative*,
-which is precisely the negative J_T in CLASS's branching file. The mechanism: much of
-ΛCDM's dissipation happens at z ≈ 5×10⁴–3×10⁵, where the spectrum is genuinely between
-the μ and y shapes; the FIRAS-band fit books more of that intermediate signal as μ
-(compensated by ΔT < 0), the visibility split books it as y and r-type residuals. The
-observable ΔI(ν) is identical either way. μ alone is not an observable — quote it only
-together with its convention.
+The photons of the CMB speed up the decay, by ``1+2/(e^x-1)``; this is included. Photons that would reach the atoms with more than 10.2 eV are refused, because they
+ionize, which belongs to [`Injection`](@ref).
+
+## Large distortions
+
+The equations above are for small changes of the spectrum. [`large_distortion`](@ref) solves the full one: scattering with stimulated emission for any
+spectrum, photon production, and electrons in balance with the light they see. It also keeps track of what a large release changes elsewhere. The energy of the CMB today
+is measured, so before the release the photons were colder; the neutrinos, which got nothing, count for less today, and during nucleosynthesis there were more baryons for each photon.
+
+```julia
+pulse(D, z0, w) = z -> D * exp(-log(z / z0)^2 / (2w^2)) / (z * sqrt(2π) * w)
+d = large_distortion(c, r; heat = pulse(0.1, 1e6, 0.1))     # a tenth of the energy of the CMB at z = 10⁶
+d.T_before, d.N_eff                                         # 0.974, 2.74
+bbn_before_release(c, d.released).DH                        # deuterium of that universe
+```
+
+A spectrum that is a blackbody at the temperature of the electrons stays as it is to rounding error, the energy today comes out as 1 to 10⁻⁸, and for a small release the
+operator is that of the linear solver. The energy and pressure of whatever releases the heat are not included.
 
 ## Design note: modified gravity
 

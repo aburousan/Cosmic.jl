@@ -1,9 +1,13 @@
 using Cosmic
+using DocumenterCitations
 using Documenter
 
 DocMeta.setdocmeta!(Cosmic, :DocTestSetup, :(using Cosmic); recursive=true)
 
+bibliography = CitationBibliography(joinpath(@__DIR__, "src", "refs.bib"); style=:authoryear)
+
 makedocs(;
+    plugins=[bibliography],
     modules=[Cosmic],
     # docstring coverage and cross-reference completeness are tracked but not
     # build-fatal while the API surface is still growing
@@ -29,13 +33,18 @@ makedocs(;
         ],
         "CMB, lensing & tensors" => "cmb.md",
         "Matter power spectrum" => "matter_power.md",
+        "Dark matter" => "dark_matter.md",
         "Primordial & inflation" => "primordial.md",
         "Modified gravity" => "modified_gravity.md",
         "Second order & bispectrum" => "second_order.md",
         "Induced gravitational waves" => "sigw.md",
         "Spectral distortions" => "spectral_distortions.md",
+        "Infrared background" => "cib.md",
+        "Fitting data" => "inference.md",
         "Automatic derivatives" => "derivatives.md",
         "Published results" => "reproductions.md",
+        "Checks and accuracy" => "validation.md",
+        "References" => "references.md",
         "API index" => "api.md",
     ],
 )

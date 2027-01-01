@@ -11,9 +11,10 @@
 #
 # the density contrast is
 #
-#     δ(τ) = ∫ ds e^{−k²D/2} [3Φ̇ − k²Z²(T_χ/m)(Φ̇ + γa T₁/T_χ) − k²Z(Φ_tot + γa u)],
+#     δ(τ) = ∫ ds e^{−k²D/2} [3Φ̇ − k²Z²((T_χ/m)Φ̇ + γa T₁/m + γa (T−T_χ)/m (T₁ dlnγ/dT + Φ)) − k²Z(Φ_tot + γa u)],
 #
-# where u, T₁ are the velocity potential and temperature perturbation of the plasma. The first
+# where u, T₁ are the velocity potential and temperature perturbation of the plasma. The last bracket of the
+# temperature term is the collision rate itself, which is higher where the plasma is hotter. The first
 # exponent is free streaming, the γ terms are the acoustic oscillations and the friction. The
 # gravity of the dark matter itself enters through Φ_tot, which makes this a Volterra equation
 # and carries the solution through matter domination to today. Baryons are left out of that
@@ -27,10 +28,10 @@ temperature `T_kd` (both MeV), and γ ∝ T⁶ as for scattering on relativistic
 |M|² ∝ E². For another interaction pass the rate `γ(T)` in 1/Mpc instead of `T_kd`.
 See [`decoupling_transfer`](@ref).
 """
-struct KineticDecoupling{C,H,G}
+struct KineticDecoupling{C,H,M<:Real,G}
     cosmo::C
     plasma::H
-    m::Float64
+    m::M
     γ::G
 end
 function KineticDecoupling(c::Cosmology; m, T_kd=nothing, γ=nothing, plasma=PlasmaHistory(c))
@@ -76,8 +77,8 @@ function _decoupling_history(d::KineticDecoupling, k; nstep, a_end, T_of=_temper
     pace(η) = 1 / (1 + k * η / 2π / (1 + (k * η / θ_end)^4))
     ℋ_late(lna) = exp(lna) * H_Mpc(c, exp(lna))
     f(η, lna) = (r = η * pace(η); (r, r * (η < η_join ? _plasma(H, η).ℋ : ℋ_late(lna))))
-    η = 1e-3 / k
-    lna = log(_scale_factor(H, η))
+    η = 1e-3 / k * one(H_Mpc(c, 1.0))
+    lna = log(_scale_factor(H, η)) * one(η)
     ηs, xs = [η], [lna]
     while lna < log(a_end)
         k1 = f(η, lna); k2 = f(η + h / 2 * k1[1], lna + h / 2 * k1[2])
@@ -97,7 +98,7 @@ function _decoupling_history(d::KineticDecoupling, k; nstep, a_end, T_of=_temper
     sol = _finished(solve(ODEProblem(_potential_rhs, SVector((3 + 3q0.w) / (5 + 3q0.w), 0.0),
                 (ηs[1], ηs[last_]), (H, k)), Vern9(); reltol=1e-9, abstol=1e-16,
             saveat=ηs[1:last_], maxiters=10^7), "plasma potential")
-    Φ, dΦ, u, θ1, δL = (zeros(n) for _ in 1:5)
+    Φ, dΦ, u, θ1, δL = (zeros(eltype(sol.u[1]), n) for _ in 1:5)
     for i in 1:last_
         q = _plasma(H, ηs[i])
         off = _damping(H, k, ηs[i]) / (1 + (k * ηs[i] / θ_end)^8)
@@ -111,12 +112,13 @@ function _decoupling_history(d::KineticDecoupling, k; nstep, a_end, T_of=_temper
     end
 
     γa = [d.γ(T[i]) * a[i] for i in 1:n]
+    rise = [T[i] * ForwardDiff.derivative(d.γ, T[i]) / d.γ(T[i]) for i in 1:n]                  # dlnγ/dlnT
     # g(τ) − g(today) ≤ 0, summed from today: γ/H is 10¹⁵ at the start
     g = -reverse(_cumulative(reverse(γa .* dτ), h))
     # earlier than this the dark matter is locked to the plasma (γ/H > 2000)
     i0 = max(1, something(findfirst(>(-600.0), g), 1))
     # d(a²T_χ)/dτ = 2γa (a²T − a²T_χ); implicit midpoint, a²T_χ = a²T at the start
-    Tχ = copy(T)
+    Tχ = T .* one(γa[1] * dτ[1])
     for i in i0:n-1
         r = (γa[i] * dτ[i] + γa[i+1] * dτ[i+1]) * h / 2
         A, B = a[i]^2, a[i+1]^2
@@ -124,7 +126,7 @@ function _decoupling_history(d::KineticDecoupling, k; nstep, a_end, T_of=_temper
         Tχ[i+1] = (A * Tχ[i] * (1 - r) + 2r * src) / (1 + r) / B
     end
     gravity = [1.5 * _H0_Mpc(c)^2 * Ω_c(c) / x for x in a]        # 4πG a²ρ_c
-    (; h, dτ, a, T, Tχ, ℋ, Φ, dΦ, u, θ1, δL, γa, g, i0, gravity, m=d.m, a_end)
+    (; h, dτ, a, T, Tχ, ℋ, Φ, dΦ, u, θ1, δL, γa, rise, g, i0, gravity, m=d.m, a_end)
 end
 
 function _density_today(t, k, collisions::Bool)
@@ -135,18 +137,19 @@ function _density_today(t, k, collisions::Bool)
     g = collisions ? t.g : zeros(n)
     γa = collisions ? t.γa : zeros(n)
     # g is linear within a step, which holds however strong the coupling
-    F = zeros(n)
+    R = typeof(k * γa[1] * g[1] * t.dτ[1] * t.Φ[1] * t.Tχ[1] / t.m * t.gravity[1])
+    F = zeros(R, n)
     for i in n-1:-1:i0
         x = g[i+1] - g[i]
         F[i] = F[i+1] + t.h * (t.dτ[i] / t.a[i] + t.dτ[i+1] / t.a[i+1]) / 2 * exp(-g[i+1]) *
                         (x < 1e-8 ? 1.0 : expm1(x) / x)
     end
     pre = [t.a[i] * exp(g[i]) for i in 1:n]
-    δ = zeros(n)
+    δ = zeros(R, n)
     # its own gravity is negligible until ρ_c reaches 10⁻⁷ of the total
     first_ = something(findfirst(i -> t.gravity[i] > 1e-7 * t.ℋ[i]^2, 1:n), n)
     for j in max(i0, min(first_, n)):n
-        acc = dif = last_noise = 0.0
+        acc = dif = last_noise = zero(R)
         for i in j:-1:i0                                  # from τ back to the start
             Z = pre[i] * (F[i] - F[j])
             v² = collisions ? t.Tχ[i] / t.m : 0.0
@@ -157,9 +160,11 @@ function _density_today(t, k, collisions::Bool)
             E == 0 && break
             w = (i == j || i == i0 ? 0.5 : 1.0) * t.h * t.dτ[i]
             s = (3 - k^2 * Z^2 * v²) * t.dΦ[i] - k^2 * Z * (t.Φ[i] + γa[i] * t.u[i]) + t.gravity[i] * Z * δ[i]
-            collisions && (s -= k^2 * Z^2 * γa[i] * t.T[i] / t.m * t.θ1[i])
+            # the plasma is hotter here, and where it is, it also scatters more often in the local time
+            collisions && (s -= k^2 * Z^2 * γa[i] / t.m *
+                                (t.T[i] * t.θ1[i] + (t.T[i] - t.Tχ[i]) * (t.rise[i] * t.θ1[i] + t.Φ[i])))
             acc += w * s * E
-            i == i0 && (acc += E * (t.δL[i] - k^2 * Z * t.u[i] - k^2 * Z^2 * v² * t.θ1[i]))
+            i == i0 && (acc += E * (t.δL[i] - k^2 * Z * t.u[i] - k^2 * Z^2 * v² * t.θ1[i] / 2))
         end
         δ[j] = acc
     end

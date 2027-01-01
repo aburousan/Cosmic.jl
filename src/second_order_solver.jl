@@ -89,12 +89,14 @@ evolution of the potentials is left to follow. Massive neutrinos get `nq` moment
 function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08,
     τ_free=650.0, growth=1.04, step_max=Inf, nq=14)
     c = bg.cosmo
+    0 < a_start < 1 && 0 < dτ < Inf && early > 0 && growth >= 1 && step_max > 0 || throw(ArgumentError(
+        "the time steps need 0 < a_start < 1, dτ > 0, early > 0, growth ≥ 1 and step_max > 0"))
     ν = NeutrinoNodes(c, nq)
     all(a_start * y < 0.01q for (y, q) in zip(ν.y, ν.q)) || throw(ArgumentError(
         "a massive species is not relativistic at a_start = $a_start"))
     H0 = Constants.H0_in_invMpc(c.h)
     edges = [log(a_start)]
-    step = Inf
+    step = dτ
     while edges[end] < 0
         x = edges[end]
         τ = _value(bg.η(x))
@@ -609,9 +611,7 @@ function TriangleSet(k::Real, m::Int, k1::AbstractVector, k2::AbstractVector, kg
         abs(a - b) <= k * (1 + 1e-12) && k <= (a + b) * (1 + 1e-12) ||
             throw(DomainError((a, b, k), "the wavenumbers do not form a triangle"))
         # cosines of the angles to k
-        c1 = clamp((k^2 + (a - b) * (a + b)) / (2k * a), -1.0, 1.0)
-        c2 = clamp((k^2 - (a - b) * (a + b)) / (2k * b), -1.0, 1.0)
-        area = ((a + b) + k) * max(k - (a - b), 0.0) * max(k + (a - b), 0.0) * max((a + b) - k, 0.0)
+        c1, c2, area = _triangle_angles(a, b, k)
         s11 = min(area / (2k * a)^2, 1.0)              # sin²θ₁
         s12 = s11 * a / b                              # sinθ₁ sinθ₂: a sinθ₁ = b sinθ₂
         s22 = s12 * a / b
@@ -1002,7 +1002,7 @@ Integrate all triangles of `s` through all steps. `observe(j, i, Y, aux, g1, g2,
 at every collocation point with the state `Y[v, triangle]`.
 """
 function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderModes, bg,
-    t::SecondOrderTimes; stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0,
+    t::SecondOrderTimes; from=1, stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0,
     CP=[_NO_POLARIZED_COLLISION for _ in 1:3])
     n, nt, ν = L.n, length(s.k1), t.ν.nodes
     slots = _first_order_slots(s.lmax, length(ν))
@@ -1011,8 +1011,19 @@ function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderMo
     S = [zeros(T, n, nt) for _ in 1:3]
     aux = [zeros(T, nt, 2) for _ in 1:3]
     C = [lmax_los > 0 ? zeros(T, lmax_los + 1, nt) : _NO_COLLISION for _ in 1:3]
-    M, A, U = zeros(T, 3n, 3n), zeros(T, n, n), zeros(T, n, 2, 3)
     Z, y = zeros(T, 3n, nt), zeros(T, n, nt)
+    if lmax_los > 0 && L.m > 2
+        # the light that the second-order Thomson term scatters has no such helicity: only products are left
+        for j in from:stop
+            for i in 1:3
+                _read_legs!(g1[i], g2[i], s, fo.f, i, j)
+                _so_sources!(S[i], s, L, g1[i], g2[i], t, i, j; aux=aux[i], C=C[i], CP=CP[i], lmax_src)
+                observe(j, i, view(Z, 1:n, :), aux[i], g1[i], g2[i], C[i])
+            end
+        end
+        return
+    end
+    M, A, U = zeros(T, 3n, 3n), zeros(T, n, n), zeros(T, n, 2, 3)
     t0 = _start_time(bg, t)
     _read_legs!(g1[1], g2[1], s, fo.f0, 1, 1)
     _so_sources!(S[1], s, L, g1[1], g2[1], t0, 1, 1; aux=aux[1], lmax_src)
@@ -1152,7 +1163,7 @@ where S contains the visibility function. Along its path a photon changes its en
 d ln E/dτ = -d ln N/dτ + ∂(ln N - ln A)/∂τ, with N the lapse and A the scale of space, so ln N
 appears at last scattering and the rest is the integrated Sachs-Wolfe effect. The integral is
 then taken along the unperturbed path. Lensing and time delay, which are the displacement of
-the point of emission, are not included here; [`_path_effects`](@ref) computes them.
+the point of emission, are not included here; `_path_effects` computes them.
 Dropping the products of the potentials with the gradient of Δ in the Boltzmann equation
 instead would leave half of the time delay in the source, and break the squeezed limit.
 
@@ -1163,7 +1174,7 @@ perturbation of the scattering rate, these products are
     D (δ - V + D/2)   plus   V g - g²/2 and terms with even fewer multipoles.
 
 The first one contains every multipole that has streamed there, thousands after reionization. It is a
-product of two fields on the sky and is taken in this form by [`_scattering_products`](@ref), without
+product of two fields on the sky and is taken in this form by `_scattering_products`, without
 a cut. The rest ends at L = 4 and stays in the sources. The same holds for the polarization, with
 D of the polarization in front and D in place of D/2.
 
@@ -1251,7 +1262,7 @@ function _second_order_los(L::HelicityLayout, s::TriangleSet, fo::FirstOrderMode
     P = zeros(T, 4, nt)              # logarithm of the lapse, for its time derivative
     gain1, gain2 = zeros(T, nt, 3), zeros(T, nt, 3)        # sources of the first-order Thomson term
     j0 = first(los.steps)
-    _so_evolve(L, s, fo, bg, t; stop=last(los.steps), lmax_los) do j, i, Y, aux, g1, g2, C
+    _so_evolve(L, s, fo, bg, t; from=j0, stop=last(los.steps), lmax_los) do j, i, Y, aux, g1, g2, C
         j >= j0 - 1 || return
         j == j0 - 1 && i < 3 && return
         i == 1 && (P[1, :] .= @view P[4, :])
@@ -1494,7 +1505,7 @@ function _second_order_los_polarized(L::HelicityLayout, s::TriangleSet, fo::Firs
     CP = [zeros(T, lmax_los + 1, nt, 2) for _ in 1:3]
     j0 = first(los.steps)
     gI, gE = [zeros(T, nt, 3) for _ in 1:2], [zeros(T, nt) for _ in 1:2]
-    _so_evolve(L, s, fo, bg, t; stop=last(los.steps), lmax_los, CP) do j, i, Y, aux, g1, g2, C
+    _so_evolve(L, s, fo, bg, t; from=j0, stop=last(los.steps), lmax_los, CP) do j, i, Y, aux, g1, g2, C
         j >= j0 || return
         factor = los.w[i, j] * los.e[i, j] * t.κ̇[i, j]
         n = 3(j - j0) + i
@@ -1531,9 +1542,9 @@ there is only T. `Cℓ[ℓ-1]` is the first-order temperature spectrum in units 
 multipole `ℓs[i₃]` of field Z is second order, with X at `ℓs[i₁]` and Y at ℓ₂, which takes every value.
 It is stored for even ℓ₁+ℓ₂+ℓ₃ inside the triangle; exchanging the first-order multipoles and their
 fields leaves it unchanged only as far as the calculation is accurate. `scattering`, `[X, Y, Z][ℓ-1, ℓ′-1]`,
-holds the scattering of light that arrives from afar, see [`_scattering_products`](@ref). `delay`, `lensing` and `turn`
+holds the scattering of light that arrives from afar, see `_scattering_products`. `delay`, `lensing` and `turn`
 (in the same form) hold the effects of the potentials along the line of sight, see
-[`_path_effects`](@ref). The local shape is kept as its separable factors `α[X]`, `β[X]`, `[r, ℓ-1]`.
+`_path_effects`. The local shape is kept as its separable factors `α[X]`, `β[X]`, `[r, ℓ-1]`.
 
 [`reduced_bispectrum`](@ref) evaluates both shapes at any triple.
 """
@@ -1657,6 +1668,8 @@ end
 function _project_kernel(kernel, ks, ℓs, qs, wq, basis, gs::Vector{<:Matrix}, table, rs, wr;
     D, base, block=48, m=0)
     nk, nℓ, nr = length(ks), length(ℓs), length(rs)
+    all(n -> any(!iszero, view(basis, :, n)), 1:nk) || throw(ArgumentError(
+        "the projection integrals step over some of the wavenumbers: lower dq"))
     support = [findfirst(!iszero, view(basis, :, n)):findlast(!iszero, view(basis, :, n)) for n in 1:nk]
     λmax = _angular_order(ks[end], ks[end], D, base)
     fields, n2 = eachindex(gs), size(gs[1], 2)
@@ -1691,19 +1704,24 @@ function _project_kernel(kernel, ks, ℓs, qs, wq, basis, gs::Vector{<:Matrix}, 
                     push!(k2s, sqrt((k1 - k3)^2 + 2k1 * k3 * (1 - μ)))
                 end
             end
-            flat = reshape(kernel(k3, k1s, k2s), length(k1s), :)
             use = support[n3]
             # the kernel has a part ∝ 1/k₃² (inverse Laplacians): interpolate k₃² × kernel
             scale = measure[use] .* basis[use, n3] .* (k3 ./ qs[use]) .^ 2
-            moments = map(0:maximum(orders)) do λ                            # [n₁, (L, n)]
-                first1 = findfirst(>=(λ), orders)
-                out = zeros(eltype(flat), nk - first1 + 1, size(flat, 2))
-                for n1 in first1:nk
-                    cols = first_column[n1]:first_column[n1]+orders[n1]
-                    _mul!(view(out, n1 - first1 + 1, :), view(flat, cols, :)',
-                        view(rules[orders[n1]+1].moments, :, λ + 1), 0.25, 0.0)
+            first_row = [findfirst(>=(λ), orders) for λ in 0:maximum(orders)]
+            moments = Matrix{T}[]                                            # [λ+1][n₁ - first + 1, (L, n)]
+            # about 800 triangles at a time: all of them together would be the largest array of the calculation
+            group = first_column .÷ 800
+            for n1s in (searchsorted(group, g) for g in unique(group))
+                part = first_column[first(n1s)]:first_column[last(n1s)]+orders[last(n1s)]
+                flat = reshape(kernel(k3, k1s[part], k2s[part]), length(part), :)
+                isempty(moments) && append!(moments, zeros(T, nk - n + 1, size(flat, 2)) for n in first_row)
+                for n1 in n1s
+                    cols = (first_column[n1]:first_column[n1]+orders[n1]) .- (first(part) - 1)
+                    for λ in 0:orders[n1]
+                        _mul!(view(moments[λ+1], n1 - first_row[λ+1] + 1, :), view(flat, cols, :)',
+                            view(rules[orders[n1]+1].moments, :, λ + 1), 0.25, 0.0)
+                    end
                 end
-                out
             end
             projected[n3] = [zeros(eltype(table), size(moment, 1), length(use), nℓ) for moment in moments]
             for l3 in 1:nℓ
@@ -1854,6 +1872,12 @@ function multipole_nodes(ℓmax; dense=12, growth=0.12, step=40)
 end
 
 """
+Longest time step [Mpc]. Electrons after reionization scatter light with the velocity of the baryons, and the projection of a
+wave oscillates as e^{ikτ}: steps that do not follow it leave a false temperature at high ℓ.
+"""
+_late_step(kmax) = min(60.0, 8 / kmax)
+
+"""
     intrinsic_bispectrum(c, rec; ℓmax, ℓs = multipole_nodes(ℓmax), ...)
 
 Reduced bispectrum that second-order physics imprints on the CMB when the initial
@@ -1868,8 +1892,9 @@ unperturbed paths up to today, or up to conformal time `τ_max` [Mpc]. Time dela
 the potentials along the way (with the ISW-lensing correlation) are always integrated up to today
 and kept apart, so that they can be switched on and off afterwards.
 
-`helicities` are the values |m| of the second-order modes: 0 scalars, 1 vectors, 2 tensors. Larger
-ones have no metric perturbation and only the scattering of high multipoles as a source.
+`helicities` are the values |m| of the second-order modes: 0 scalars, 1 vectors, 2 tensors. Those above 2 have no metric
+perturbation, only products of first-order fields as sources, which end at 4. The default is therefore complete. Leaving some out
+has no clear meaning: the products in `_scattering_products` contain all of them.
 
 Numerical control: `dk`, `dlnk` (wavenumbers k₁ and k₃), `dk_first`, `dlnk_first`
 (first-order modes, which are also read at k₂), `kmax`, `taper` (the fraction of the k range
@@ -1877,7 +1902,7 @@ over which the projection integrals are switched off), `dq` (projection integral
 `r_width`, `r_far` (line-of-sight distance: spacing `dr` within `r_width` of last scattering,
 growing outside, out to `r_far` times the horizon), `angular`, `angular_base` (the kernel is
 expanded up to multipole `angular_base + angular·min(k₁, k₃)` of the angle between k₁ and k₃),
-`dτ`, `lmax`, `lmax_ν`, `lmax_src` (hierarchies), `nq` (momentum nodes of each massive neutrino). `block` distances are held in memory at a time.
+`dτ`, `step_max` (time steps, and the longest one at late times), `lmax`, `lmax_ν`, `lmax_src` (hierarchies), `nq` (momentum nodes of each massive neutrino). `block` distances are held in memory at a time.
 
 The cost is large: with about 100 threads, ℓmax = 300 takes a minute or two, ℓmax = 2000 about half an hour and
 200 to 300 GB of memory.
@@ -1888,7 +1913,7 @@ Returns an [`IntrinsicBispectrum`](@ref); see [`reduced_bispectrum`](@ref) and
 function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::Int,
     ℓs=multipole_nodes(ℓmax), kmax=nothing, dk=1.25e-3, dlnk=0.125, dk_first=1.5e-3, dlnk_first=0.15,
     kmin=1e-5, dq=nothing, q0=5e-4, taper=0.2, dr=nothing, r_width=700.0, r_far=1.5, angular=250.0,
-    angular_base=6, dτ=3.0, τ_max=Inf, step_max=60.0, lmax_src=9, lmax=14, lmax_ν=lmax + 3, nq=14, with_δe=true, helicities=0:2,
+    angular_base=6, dτ=3.0, τ_max=Inf, step_max=nothing, lmax_src=9, lmax=14, lmax_ν=lmax + 3, nq=14, with_δe=true, helicities=0:_LMAX_LOS,
     polarization=false, block=48)
     _so_check_cosmology(c, rec)
     ℓs = collect(Int, ℓs)
@@ -1902,8 +1927,9 @@ function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::
     _nodes_reach(ℓs, index, weight, ℓmax, top) || throw(ArgumentError(
         "ℓs are too far apart to interpolate between them; see multipole_nodes"))
     bg = BackgroundCache(c, rec)
-    t = SecondOrderTimes(bg; dτ, growth=1.02, step_max, nq)
     τ0 = bg.η(0.0)
+    step_max = something(step_max, _late_step(something(kmax, (1.6ℓmax + 1200) / _value(τ0))))
+    t = SecondOrderTimes(bg; dτ, growth=1.02, step_max, nq)
     # wavenumbers and distances are sampled at plain numbers
     far = _value(τ0)
     late = LineOfSightTimes(bg, t)
@@ -2483,7 +2509,8 @@ end
 Reduced bispectra of ΔT/T at one triple: the second-order one along unperturbed paths, the parts
 from time delay and from lensing, and the primordial local shape with f_NL = 1. ℓ₁+ℓ₂+ℓ₃ must be even and the three
 must form a triangle. `fields` names the field at each multipole, such as `:TTE` or `:EET`; the reduced
-bispectrum of any of them is defined with the 3j symbol of three zeros, as for the temperature. E has
+bispectrum of any of them is defined with the 3j symbol of three zeros, as for the temperature. T is the fourth root
+of the total brightness. E has
 the sign of [`cmb_spectra`](@ref) and is the polarized part of the bolometric temperature matrix, whose
 fourth power is the brightness (arXiv:1401.3296, section 3.2).
 """
@@ -2516,11 +2543,31 @@ from the intrinsic bispectrum, `σ` the error on f_NL with the intrinsic amplitu
 `correlation` the overlap of the two shapes. `delay` and `lensing` say whether the intrinsic
 bispectrum includes time delay and lensing. `noise(ℓ)` is added to C_ℓ in the variance; with
 polarization it returns the noise spectra of T and E, and of their product if there is a third one. The
-difference between lensed and unlensed spectra may be added here too, since the lensed ones are what is observed.
 `cumulative[:, ℓ-1]` holds F[1,1], F[1,2] and F[2,2] summed up to ℓ₃ = ℓ.
 """
-function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, fields=nothing, noise=nothing, delay=true,
-    lensing=false)
+fisher_fNL(b::IntrinsicBispectrum; kws...) = _fisher(b, b.spectra, nothing; kws...)
+
+"""
+    fisher_fNL(b, c, s; lensing_variance = true, ...) -> (; f_NL, σ, correlation, F, cumulative)
+
+The same for the lensed sky, with `s = lensed_cmb_spectra(c, rec; lmax)`. The covariance is made of the lensed spectra. With
+`lensing_variance` it includes the non-Gaussian part too: each mode of the lensing potential changes the
+small-scale power like a squeezed bispectrum, which is noise for every other bispectrum (Lewis, Challinor & Hanson 2011,
+arXiv:1101.2234, section 5; the smallest multipole is the one that correlates with the lens). `F` is 3×3, for the intrinsic, the local and
+the ISW-lensing bispectrum, so `F[2, 3] / F[2, 2]` is the bias on f_NL from lensing left in the data.
+The intrinsic and the local bispectrum themselves are not lensed.
+"""
+function fisher_fNL(b::IntrinsicBispectrum, c::Cosmology, s; lmax::Int=b.ℓmax, lensing_variance=true, kws...)
+    lens, u, Tμ = s.lensed, s.unlensed, c.Tcmb * 1e6
+    lens.ℓ[1] == 2 && last(lens.ℓ) >= lmax || throw(ArgumentError("the lensed spectra must reach lmax = $lmax"))
+    C = cat([lens.TT lens.TE], [lens.TE lens.EE]; dims=3) ./ Tμ^2
+    φ(x) = _dense_cls(u.ℓ, x, max(lmax, last(u.ℓ)))[3:lmax+1]
+    _fisher(b, C, (; φφ=φ(u.φφ), cross=(φ(u.Tφ) ./ Tμ, φ(u.Eφ) ./ Tμ)); lmax, lensing_variance, kws...)
+end
+
+"Fisher matrix with the covariance `spectra[ℓ-1, X, Y]`, and the correlations `lens` of the fields with the lensing potential."
+function _fisher(b::IntrinsicBispectrum, spectra, lens; lmax::Int=b.ℓmax, fields=nothing, noise=nothing, delay=true,
+    lensing=false, lensing_variance=false)
     2 <= lmax <= b.ℓmax || throw(ArgumentError("lmax must lie between 2 and $(b.ℓmax)"))
     names = string(something(fields, length(b.α) == 2 ? :TE : :T))
     names in ("T", "E", "TE") || throw(ArgumentError("fields must be :T, :E or :TE, not $fields"))
@@ -2528,17 +2575,23 @@ function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, fields=nothing, 
     maximum(use) <= length(b.α) || throw(ArgumentError("this bispectrum was computed without polarization"))
     nf = length(use)
     # rows of `white[:, :, ℓ-1]` turn the fields into uncorrelated ones of unit variance
-    T = eltype(b.Cℓ)
+    T = lens === nothing ? promote_type(eltype(b.Cℓ), eltype(spectra)) :
+        promote_type(eltype(b.Cℓ), eltype(spectra), eltype(lens.φφ))
     white = zeros(T, nf, nf, lmax - 1)
     for l in 2:lmax
         N = noise === nothing ? (0.0, 0.0) : noise(l)
         length(N) >= maximum(use) || throw(ArgumentError("noise(ℓ) must return a pair, for T and E"))
         cross = length(N) > 2 ? N[3] : 0.0
-        C = [b.spectra[l-1, X, Y] + (X == Y ? N[X] : cross) for X in use, Y in use]
+        C = [spectra[l-1, X, Y] + (X == Y ? N[X] : cross) for X in use, Y in use]
         white[:, :, l-1] .= inv(cholesky(Symmetric(C)).L)
     end
     triples = vec(collect(Iterators.product(1:nf, 1:nf, 1:nf)))
     parts = zeros(T, 3, lmax - 1)
+    # overlaps with the response to a lens of multipole ℓ₁: intrinsic and local for each field at ℓ₁, and of the
+    # response with itself
+    nl = lens === nothing ? 0 : lmax - 1
+    gauss, overlap = zeros(T, 3, nl, nl), zeros(T, nf, 2, nl, nl)
+    response = zeros(T, nl, nl)
     _with_serial_blas() do
         Threads.@threads :greedy for l3 in lmax:-1:2
             first_l2 = max((l3 + 1) ÷ 2, 2)                       # ℓ₂, the middle one
@@ -2562,6 +2615,9 @@ function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, fields=nothing, 
                     v + delay * d + lensing * l
                 end
                 y = ntuple(n -> n <= nf^3 ? loc[n][l1-1, n2] : zero(T), Val(8))
+                a = lens === nothing ? zero(SMatrix{2,2,T}) :
+                    _lens_response(white, spectra, use, l1, l2, l3)
+                ii = il = ll = zero(T)
                 @inbounds for c in 1:nf, d in 1:nf, e in 1:nf
                     u = v = zero(T)
                     for (n, (X, Y, Z)) in enumerate(triples)
@@ -2569,17 +2625,93 @@ function fisher_fNL(b::IntrinsicBispectrum; lmax::Int=b.ℓmax, fields=nothing, 
                         u += w * x[n]
                         v += w * y[n]
                     end
-                    f_ii += g * u * u
-                    f_il += g * u * v
-                    f_ll += g * v * v
+                    ii += u * u
+                    il += u * v
+                    ll += v * v
+                    if lens !== nothing
+                        overlap[c, 1, l1-1, l3-1] += g * u * a[d, e]
+                        overlap[c, 2, l1-1, l3-1] += g * v * a[d, e]
+                    end
+                end
+                f_ii, f_il, f_ll = f_ii + g * ii, f_il + g * il, f_ll + g * ll
+                if lens !== nothing
+                    gauss[:, l1-1, l3-1] .+= (g * ii, g * il, g * ll)
+                    response[l1-1, l3-1] += g * sum(abs2, a)
                 end
             end
             parts[:, l3-1] .= (f_ii, f_il, f_ll)
         end
     end
-    cumulative = cumsum(parts; dims=2)
-    ii, il, ll = cumulative[:, end]
-    (; f_NL=il / ll, σ=1 / sqrt(ll), correlation=il / sqrt(ii * ll), F=[ii il; il ll], cumulative)
+    if lens === nothing
+        cumulative = cumsum(parts; dims=2)
+        F = [cumulative[1, end] cumulative[2, end]; cumulative[2, end] cumulative[3, end]]
+    else
+        cross = [sum(white[c, i, l-1] * lens.cross[use[i]][l-1] for i in 1:nf) for c in 1:nf, l in 2:lmax]
+        cumulative, F = _lensed_fisher(gauss, overlap, response, cross, lensing_variance ? lens.φφ : nothing)
+    end
+    (; f_NL=F[1, 2] / F[2, 2], σ=1 / sqrt(F[2, 2]), correlation=F[1, 2] / sqrt(F[1, 1] * F[2, 2]), F, cumulative)
+end
+
+"""
+Change of the covariance of the whitened fields at ℓ₂ and ℓ₃ with a lens of multipole ℓ₁, as a reduced
+bispectrum: `a[d, e]`, eq. 5.20 of arXiv:1101.2234 for even ℓ₁+ℓ₂+ℓ₃.
+"""
+@inline function _lens_response(white, spectra, use, l1, l2, l3)
+    nf = length(use)
+    A, B, C = l1 * (l1 + 1), l2 * (l2 + 1), l3 * (l3 + 1)
+    two = use[nf] == 2 ? _spin_ratio(l1, l2, l3)[1] : 1.0
+    onto2, onto3 = (A + C - B) / 2, (A + B - C) / 2
+    spin(X) = X == 1 ? 1.0 : two
+    T = eltype(white)
+    entry(d, e) = begin
+        d <= nf && e <= nf || return zero(T)
+        acc = zero(T)
+        @inbounds for j in 1:nf, k in 1:nf
+            X, Y = use[j], use[k]
+            acc += white[d, j, l2-1] * white[e, k, l3-1] *
+                   (onto2 * spin(X) * spectra[l3-1, X, Y] + onto3 * spin(Y) * spectra[l2-1, X, Y])
+        end
+        acc
+    end
+    SMatrix{2,2,T}(entry(1, 1), entry(2, 1), entry(1, 2), entry(2, 2))
+end
+
+"""
+Fisher matrix of the intrinsic, the local and the ISW-lensing bispectrum from the Gaussian one of every ℓ₁ and ℓ₃, `gauss`, and the
+`overlap` with the response to a lens. The lens of multipole ℓ₁ adds a V aᵀ to the covariance,
+V = (c cᵀ + C^φφ)/(2ℓ₁+1) with the correlation c of the whitened fields and the lens, which is inverted exactly.
+"""
+function _lensed_fisher(gauss, overlap, response, c, φφ)
+    n = size(response, 1)
+    T = eltype(gauss)
+    nf = size(c, 1)
+    running, over, α = zeros(T, 3, n), zeros(T, nf, 2, n), zeros(T, n)
+    cumulative, F = zeros(T, 3, n), zeros(T, 3, 3)
+    for j in 1:n                                        # ℓ₃ = j + 1
+        F .= 0
+        for i in 1:j                                    # ℓ₁ = i + 1
+            running[:, i] .+= view(gauss, :, i, j)
+            over[:, :, i] .+= view(overlap, :, :, i, j)
+            α[i] += response[i, j]
+            f = (view(over, :, 1, i), view(over, :, 2, i), α[i] .* view(c, :, i))
+            along = map(x -> dot(x, view(c, :, i)), f)
+            F0 = (running[1, i], running[2, i], along[1], running[3, i], along[2], along[3])
+            side = tip = zero(T)
+            if φφ !== nothing
+                v_side = φφ[i] / (2i + 3)
+                v_along = v_side + sum(abs2, view(c, :, i)) / (2i + 3)
+                side = v_side / (1 + α[i] * v_side)
+                tip = 1 / ((2i + 3) * (1 + α[i] * v_along) * (1 + α[i] * v_side))
+            end
+            m = 0
+            for p in 1:3, q in p:3
+                m += 1
+                F[p, q] += F0[m] - side * dot(f[p], f[q]) - tip * along[p] * along[q]
+            end
+        end
+        cumulative[:, j] .= (F[1, 1], F[1, 2], F[2, 2])
+    end
+    cumulative, Matrix(Symmetric(F))
 end
 
 "(ℓ₁ ℓ₂ ℓ₃; 0 0 0)² for even ℓ₁+ℓ₂+ℓ₃ inside the triangle."

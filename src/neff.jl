@@ -140,6 +140,57 @@ end
 _ρ_plasma(T; order=3) = (π^2 / 15) * T^4 + _ρ_epm(T) + qed_energy_density(T; order)
 _P_plasma(T; order=3) = (π^2 / 45) * T^4 + _P_epm(T) + qed_pressure(T; order)
 
+# --- new particles that heat the plasma ----------------------------------------------------------
+#
+# Anything that gives its energy to the photons and electrons after the neutrinos have decoupled lowers N_eff.
+
+"""
+    ThermalRelic(m, g; boson = true)
+
+A particle of mass `m` (MeV) with `g` internal states that stays in equilibrium with photons and electrons while it
+becomes non-relativistic, and gives them its entropy. For [`neutrino_decoupling`](@ref)`(relics = (…,))`. A complex scalar
+has g = 2, a massive vector g = 3, a Dirac fermion g = 4. Its final abundance is neglected, and it does not
+couple to neutrinos.
+"""
+struct ThermalRelic
+    m::Float64
+    g::Float64
+    boson::Bool
+    function ThermalRelic(m, g; boson=true)
+        _check_range("m", m, 0, Inf; open=true)
+        _check_range("g", g, 0, Inf; open=true)
+        new(m, g, boson)
+    end
+end
+
+"""
+    DecayingRelic(mY, τ)
+
+A non-relativistic particle X that decays to e⁺e⁻ or photons with lifetime `τ` (s), far from equilibrium.
+`mY` = m n_X/s (MeV) is its mass times its number per entropy long before the decay. For
+[`neutrino_decoupling`](@ref)`(relics = (…,))`. The products thermalise at once, and decays to muons, mesons or neutrinos are
+not included: the mass should be between about 30 and 210 MeV, or the other channels negligible.
+"""
+struct DecayingRelic
+    mY::Float64
+    τ::Float64
+    function DecayingRelic(mY, τ)
+        _check_range("mY", mY, 0, Inf)
+        _check_range("τ", τ, 0, Inf; open=true)
+        new(mY, τ)
+    end
+end
+
+"(ρ, P)/T⁴ of a relic in equilibrium with the photons at temperature `T` (MeV)."
+function _relic_gas(r::ThermalRelic, T)
+    m, s = r.m / T, r.boson ? -1 : 1
+    m > 600 && return (0.0, 0.0)
+    occupation(E) = exp(-E) / (1 + s * exp(-E))
+    ρ = quadgk(u -> (E = sqrt(u^2 + m^2); u^2 * E * occupation(E)), 0.0, 60 + 10m; rtol=1e-10)[1]
+    P = quadgk(u -> (E = sqrt(u^2 + m^2); u^4 / 3E * occupation(E)), 0.0, 60 + 10m; rtol=1e-10)[1]
+    (ρ, P) .* (r.g / 2π^2)
+end
+
 # --- the decoupling history ----------------------------------------------------------------------
 #
 # Nucleosynthesis, g_*(T) and the weak rates need a(T_γ) and T_ν(T_γ) through e± annihilation.
@@ -148,29 +199,31 @@ const _LogTable = typeof(_smooth_table(range(0.0, 1.0; length=6), zeros(6)))
 const _TCMB_REF = 2.7255      # K
 
 """
-    DecouplingHistory(x, Tγ, Tν)
+    DecouplingHistory(x, Tγ, Tν, ρX = nothing)
 
 ln x (x = mₑa) and the logarithms of the neutrino temperatures as splines in ln T_γ. `Tν[j, α]` is the
 temperature of the Fermi-Dirac spectrum with the energy density of flavour α at `x[j]`. Outside the nodes
-all temperatures fall as 1/a.
+all temperatures fall as 1/a. `ρX[j]` is the energy density (MeV⁴) of new particles, kept as a spline of ρX/T⁴.
 """
 struct DecouplingHistory
     lnx::_LogTable
     lnTν::Vector{_LogTable}
     ends::NTuple{2,Float64}
+    relics::Union{Nothing,_LogTable}
 end
-function DecouplingHistory(x::AbstractVector, Tγ::AbstractVector, Tν::AbstractMatrix)
+function DecouplingHistory(x::AbstractVector, Tγ::AbstractVector, Tν::AbstractMatrix, ρX=nothing)
     all(<(0), diff(Tγ)) || throw(ArgumentError("the photon temperature must decrease with time"))
     lnT, n = log.(reverse(Tγ)), min(6, length(x))
     grid = range(first(lnT), last(lnT); length=max(1000, 3length(x)))
-    function table(v)
-        y = log.(reverse(v))
+    function table(v, f=log)
+        y = f.(reverse(v))
         _smooth_table(grid, map(grid) do t
             idx, w = _lagrange(lnT, t, Val(n))
             sum(w[m] * y[idx[m]] for m in 1:n)
         end)
     end
-    DecouplingHistory(table(x), [table(Tν[:, α]) for α in axes(Tν, 2)], (first(grid), last(grid)))
+    DecouplingHistory(table(x), [table(Tν[:, α]) for α in axes(Tν, 2)], (first(grid), last(grid)),
+        ρX === nothing ? nothing : table(ρX ./ Tγ .^ 4, identity))
 end
 
 @inline _solved_part(h::DecouplingHistory, lnT) = lnT < h.ends[1] ? oftype(lnT, h.ends[1]) :
@@ -179,6 +232,14 @@ end
 _lnx(h::DecouplingHistory, lnT) = (l = _solved_part(h, lnT); h.lnx(l) + l - lnT)
 _nu_temperatures(h::DecouplingHistory, lnT) =
     (l = _solved_part(h, lnT); map(t -> exp(t(l) + lnT - l), h.lnTν))
+
+"Energy density (MeV⁴) of the new particles of a history. None is left after its last node."
+function _ρ_relics(h::DecouplingHistory, Tγ)
+    lnT = log(Tγ)
+    (h.relics === nothing || lnT < h.ends[1]) && return zero(Tγ)
+    lnT > h.ends[2] && throw(ArgumentError("the history of the new particles starts at T = $(exp(h.ends[2])) MeV, below $Tγ MeV"))
+    h.relics(lnT) * Tγ^4
+end
 
 """
     nu_temperatures(T_γ)

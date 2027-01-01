@@ -67,8 +67,8 @@ Bin a theory spectrum the way the data are binned. `s` is a [`LensedCMBSpectra`]
 reaching ℓ = 2508. The sky is lensed, so an unlensed [`CMBSpectra`](@ref) is rejected.
 """
 function planck_lite_bandpowers(d::PlanckLite, s::LensedCMBSpectra)
-    first(s.ℓ) <= minimum(d.ℓmin) && last(s.ℓ) >= maximum(d.ℓmax) || throw(ArgumentError(
-        "need lensed spectra over ℓ = $(minimum(d.ℓmin))..$(maximum(d.ℓmax)); call lensed_cmb_spectra with lmax = 2508"))
+    first(s.ℓ) <= minimum(d.ℓmin) && last(s.ℓ) >= maximum(d.ℓmax) && s.ℓ == first(s.ℓ):last(s.ℓ) ||
+        throw(ArgumentError("need contiguous lensed spectra over ℓ = $(minimum(d.ℓmin))..$(maximum(d.ℓmax)); call lensed_cmb_spectra with lmax = 2508"))
     ℓ0 = first(s.ℓ)
     map(eachindex(d.X)) do i
         C = getfield(s, d.spectrum[i])
@@ -166,6 +166,8 @@ end
 differences between models mean something.
 """
 function planck_lowℓ_χ²(d::PlanckLowℓ, s::LensedCMBSpectra; A_planck=1.0)
+    first(s.ℓ) <= 2 && last(s.ℓ) >= 29 && s.ℓ == first(s.ℓ):last(s.ℓ) ||
+        throw(ArgumentError("need contiguous lensed spectra covering ℓ = 2..29, got $(first(s.ℓ))..$(last(s.ℓ))"))
     D(C) = [ℓ * (ℓ + 1) / 2π * C[ℓ-first(s.ℓ)+1] for ℓ in 2:29] ./ A_planck^2
     (TT=_lowℓ_TT_χ²(d, D(s.TT)), EE=_lowℓ_EE_χ²(d, D(s.EE)))
 end

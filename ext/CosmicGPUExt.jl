@@ -103,9 +103,10 @@ end
 
 function Cosmic._project_tensor_far(backend::KA.Backend, η, ST, SP, B::Cosmic.TensorBesselTable, ks, η0)
     dev = _to(backend)
-    Δ = ntuple(_ -> KA.zeros(backend, eltype(ST), length(B.ℓs), length(ks)), 3)
+    R = promote_type(eltype(ST), typeof(η0), eltype(ks))
+    Δ = ntuple(_ -> KA.zeros(backend, R, length(B.ℓs), length(ks)), 3)
     project_tensor!(backend)(Δ..., dev(η), dev(Cosmic._trapezoid_weights(η)), dev(ST), dev(SP),
-        dev(B.j), dev(B.jp), dev(B.jpp), dev(collect(Float64, B.ℓs)), dev(collect(Float64, ks)),
+        dev(B.j), dev(B.jp), dev(B.jpp), dev(collect(Float64, B.ℓs)), dev(collect(promote_type(Float64, eltype(ks)), ks)),
         float(η0), B.dx, Int32(size(B.j, 2)); ndrange=(length(B.ℓs), length(ks)))
     KA.synchronize(backend)
     T, E, P = host.(Δ)

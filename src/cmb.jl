@@ -69,6 +69,7 @@ function source_function(c::Cosmology, bg::BackgroundCache, p::PerturbationSolut
     # Grid uniform in ln a. The visibility is ~20 Mpc wide in η and sits at
     # η ≈ 280 Mpc, and this grid resolves it with tens of points.
     xs = range(log(a_min), 0.0; length=nη)
+    _check_solved(p, first(xs), last(xs))
     ηs = [bg.η(x) for x in xs]
     η0 = bg.η(0.0)
 
@@ -359,14 +360,14 @@ end
 # below kη₀ = 0.7.
 const _K_MIN_ETA0 = 0.1
 
-const _POINTS_PER_PERIOD = 5
+const _POINTS_PER_PERIOD = 4
 const _FULL_SUM_BETA = (300, 900)      # closed space: every eigenmode below, every p-th above
 
 """
 Wavenumbers for the projection integrals. Θ_ℓ(k) is a superposition of j_ℓ(k(η₀-η)), so as a
 function of k it holds no period shorter than 2π/η₀ ≈ 4.4e-4 /Mpc, and Θ_ℓ² none shorter than
 half of that. On a smooth grid the trapezoid rule is then exact with more than two points per
-2π/η₀; the default is $(_POINTS_PER_PERIOD). A coarser grid aliases: it returns a plausible
+2π/η₀; the default of $(_POINTS_PER_PERIOD) leaves a margin. A coarser grid aliases: it returns a plausible
 spectrum with peaks in the wrong place. Towards low k the grid goes over smoothly to steps of
 1% in k. An integer `nk` stretches both spacings by one factor to give that many points.
 """
@@ -381,7 +382,7 @@ function _projection_k_grid(η0, kmax, nk)
     nk === nothing || nk >= 3 || throw(ArgumentError("nk must be at least 3"))
     n = nk === nothing ? ceil(Int, n1 - n0) + 1 : Int(nk)
     if (n1 - n0) / (n - 1) > _POINTS_PER_PERIOD / 2.1
-        @warn "nk is too small to resolve the oscillation of Θ_ℓ(k); omit it to use the automatic grid" nk nk_automatic = ceil(Int, n1 - n0) + 1 maxlog = 1
+        throw(ArgumentError("nk = $nk is too small to resolve the oscillation of Θ_ℓ(k); omit it to use the automatic $(ceil(Int, n1 - n0) + 1)"))
     end
     lnk = log(kmin)
     ks = map(range(n0, n1; length=n)) do t
@@ -558,15 +559,18 @@ function _mode_grid(K, s, η0, nk, kmax)
         qs = _projection_k_grid(η0, sqrt(qmax2), nk)
         w = _trapz_weights(qs)
     else
+        nk === nothing || throw(ArgumentError("closed space has discrete modes, which fix the grid: leave out nk"))
         # Σ_β over the eigenmodes. Θ_ℓ² is band-limited as in flat space, so at high β the sum
         # over every p-th mode, times p, has the same value while p√K samples it well enough.
         # The two sums are joined by a smooth partition of unity.
         rootK, top = sqrt(_value(K)), floor(Int, sqrt(qmax2 / _value(K)))
+        top >= 3 || throw(ArgumentError(
+            "kmax = $kmax does not reach the lowest closed eigenmode β = 3 (needs k > $(sqrt((9 - s) * _value(K))))"))
         p = clamp(floor(Int, 2π / _value(η0) / _POINTS_PER_PERIOD / rootK), 1, 8)
         lo, hi = _FULL_SUM_BETA
         step(t) = t <= 0 ? 0.0 : t >= 1 ? 1.0 : 1 / (1 + exp(1 / t - 1 / (1 - t)))
         weight(β) = (W = p == 1 ? 0.0 : step((β - lo) / (hi - lo)); 1 - W + (β % p == 0) * p * W)
-        βs = filter(β -> weight(β) > 0, 3:max(3, top))
+        βs = filter(β -> weight(β) > 0, 3:top)
         qs = sqrt(K) .* βs
         w = sqrt(K) .* weight.(βs)
     end
@@ -589,7 +593,8 @@ function _limber_φφ(c, K, ℓs, η0, η, L, ks_solve, kc, kmax)
     kmax > kc || return out
     lnk = range(log(kc), log(kmax); length=ceil(Int, log(kmax / kc) / 0.01) + 1)
     rule = [_lagrange(ks_solve, exp(u), Val(min(_READ_NODES, length(ks_solve)))) for u in lnk]
-    nodes = view(η, 1:length(η)-2)      # L ∝ 1/χ diverges today
+    nodes = view(η, 1:length(η)-2)      # L ∝ 1/S_K(χ) diverges today; the product is smooth
+    reach = _sinK.(K, η0 .- nodes)
     Threads.@threads for i in eachindex(ℓs)
         ν = ℓs[i] + 1 / 2
         for (j, u) in enumerate(lnk)
@@ -602,7 +607,7 @@ function _limber_φφ(c, K, ℓs, η0, η, L, ks_solve, kc, kmax)
             for χ in (_closed(K) ? (χ_ν, π / sqrt(K) - χ_ν) : (χ_ν,))
                 η0 - χ > nodes[1] || continue
                 t, wt = _lagrange(nodes, η0 - χ, Val(4))
-                S = sum(wt[a] * wn[b] * L[t[a], n[b]] for a in 1:4, b in eachindex(n))
+                S = sum(wt[a] * wn[b] * L[t[a], n[b]] * reach[t[a]] for a in 1:4, b in eachindex(n)) * q / ν
                 out[i] += 4π * weight * primordial_power(c, exp(u)) * π / (2ν) * S^2 / (q^2 * sqrt(C2))
             end
         end
@@ -625,9 +630,10 @@ struct CMBSpectra{T<:Real}
     TE::Vector{T}
     φφ::Vector{T}   # lensing potential C_ℓ^φφ (dimensionless); empty unless lensing=true
     Tφ::Vector{T}   # ISW-lensing cross C_ℓ^Tφ in μK; empty unless lensing=true
+    Eφ::Vector{T}   # the same for E, mostly from reionization
 end
 
-CMBSpectra(ℓ, TT, EE, TE) = CMBSpectra(ℓ, TT, EE, TE, similar(TT, 0), similar(TT, 0))
+CMBSpectra(ℓ, TT, EE, TE) = CMBSpectra(ℓ, TT, EE, TE, similar(TT, 0), similar(TT, 0), similar(TT, 0))
 
 """
     D_ℓ(spec, which = :TT)
@@ -637,8 +643,8 @@ because a scale-invariant Sachs-Wolfe plateau is flat in it.
 """
 function D_ℓ(s::CMBSpectra, which::Symbol=:TT)
     C = which === :TT ? s.TT : which === :EE ? s.EE : which === :TE ? s.TE :
-        which === :φφ ? s.φφ : which === :Tφ ? s.Tφ :
-        throw(ArgumentError("which must be :TT, :EE, :TE, :φφ or :Tφ"))
+        which === :φφ ? s.φφ : which === :Tφ ? s.Tφ : which === :Eφ ? s.Eφ :
+        throw(ArgumentError("which must be :TT, :EE, :TE, :φφ, :Tφ or :Eφ"))
     [ℓ * (ℓ + 1) * C[i] / (2π) for (i, ℓ) in enumerate(s.ℓ)]
 end
 
@@ -664,7 +670,7 @@ more slowly in k and are what costs a Boltzmann solve, so the hierarchy is solve
 wavenumbers and the sources are read off cubically at the ~10⁴ projection wavenumbers.
 
 * `nk = nothing` spaces the projection grid at 1/$(_POINTS_PER_PERIOD) of 2π/η₀. An integer stretches
-  that grid to so many points.
+  that grid to so many points. Closed space has a fixed set of modes and takes no `nk`.
 * `nk_solve = :auto` chooses the solved modes from the periods of the sources (see
   `_solve_k_grid`). An integer rescales that grid to so many modes, and `nothing` solves
   every projection wavenumber. Against 700 solved modes the default changes C_ℓ by less
@@ -693,6 +699,8 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
 
     nonlinear === :none || (ic === :adiabatic && mg === nothing) || throw(ArgumentError(
         "the non-linear spectra are calibrated for adiabatic perturbations in general relativity"))
+    _check_hierarchy(ic, lmax_γ, lmax_ν)
+    nη >= 500 || throw(ArgumentError("nη = $nη steps do not resolve recombination: use at least 500"))
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
     # Θ_ℓ(k) starts at k = ℓ/η₀ and has a tail above it. A margin proportional to ℓ alone
@@ -708,9 +716,10 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     Wlens = lensing ? _lensing_kernel(c, bg, rec; kernel=lensing_kernel) : nothing
 
     n_solve = nk_solve === :auto ? nothing : nk_solve
-    ℓ_list = ℓs === nothing ? _default_ℓs(lmax) : collect(Int, ℓs)
+    ℓ_list = _multipoles(ℓs, lmax)
     Tcmb_μK = c.Tcmb * 1e6
 
+    _check_reach(kmax, η0, ℓ_list)
     ks, qs, dk = _mode_grid(K, 1, η0, nk, k_cmb)
     boost(ks) = lensing && nonlinear !== :none ?
                 _nonlinear_boost(c, rec, nonlinear, range(log(_SOURCE_A_MIN), 0.0; length=nη), ks; logT_AGN) : true
@@ -734,7 +743,7 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     TT = _k_integral(w, ΘT, ΘT) .* Tcmb_μK^2
     EE = _k_integral(w, ΘE, ΘE) .* Tcmb_μK^2
     TE = _k_integral(w, ΘT, ΘE) .* Tcmb_μK^2
-    φφ, Tφ = similar(TT, 0), similar(TT, 0)
+    φφ, Tφ, Eφ = similar(TT, 0), similar(TT, 0), similar(TT, 0)
     if lensing
         # The time grid samples j_ℓ(kχ) safely while kΔη stays well below 2π.
         n_c = clamp(searchsortedlast(ks, 4.5 / _value(maximum(diff(η)))), 1, length(ks))
@@ -742,8 +751,9 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution;
         n_c < length(ks) && (w_c[end] /= 2)
         φφ = _k_integral(w_c, ΘL, ΘL) .+ _limber_φφ(c, K, ℓ_list, η0, η, L, ks_solve, _value(ks[n_c]), kmax)
         Tφ = _k_integral(w_c, ΘT, ΘL) .* Tcmb_μK
+        Eφ = _k_integral(w_c, ΘE, ΘL) .* Tcmb_μK
     end
-    CMBSpectra(ℓ_list, promote(TT, EE, TE, φφ, Tφ)...)
+    CMBSpectra(ℓ_list, promote(TT, EE, TE, φφ, Tφ, Eφ)...)
 end
 
 "The grid `ks`, continued logarithmically to `kmax`."
@@ -753,14 +763,18 @@ _extended(ks, kmax) = kmax <= last(ks) ? ks :
 """
 The solve grid `grid` with every projection node `ks` taken over for 10 < kη₀ < 300. The spectra
 at ℓ = 10 to 100 come from there, and late sources vary with k as fast as the projection itself:
-reading them off a coarser grid costs 1e-4 to 3e-4. There are only some 200 such nodes.
+reading them off a coarser grid costs 1e-4 to 3e-4. There are only some 200 such nodes. Of a finer grid
+only every m-th is taken: reading through crowded nodes amplifies the error of the solver.
 """
 function _with_low_k(grid, ks, η0)
     η0 = _value(η0)
     a, b = searchsortedfirst(ks, 10 / η0), searchsortedlast(ks, 300 / η0)
     b - a < 2 && return grid
-    below, above = ks[a] - (ks[a+1] - ks[a]) / 2, ks[b] + (ks[b] - ks[b-1]) / 2
-    vcat(filter(<(below), grid), ks[a:b], filter(>(above), grid))
+    m = max(1, floor(Int, 2π / η0 / _POINTS_PER_PERIOD / (ks[b] - ks[b-1])))
+    low = ks[a:m:b]
+    length(low) < 2 && return grid
+    below, above = low[1] - (low[2] - low[1]) / 2, low[end] + (low[end] - low[end-1]) / 2
+    vcat(filter(<(below), grid), low, filter(>(above), grid))
 end
 
 "Solve grid inside the range of the curved modes `ks`; in closed space moved to eigenmodes."
@@ -868,7 +882,7 @@ Correlated scalar CMB spectra for a mixture of adiabatic and isocurvature modes,
 combined through the primordial matrix `prim` (see [`PrimordialMatrix`](@ref)).
 Each mode is evolved with its own initial condition, projected to transfer
 functions Θ_ℓ^{T,i}, Θ_ℓ^{E,i}, and summed over all mode pairs. Flat geometry
-only. Returns a [`CMBSpectra`](@ref) (φφ/Tφ empty).
+only. Returns a [`CMBSpectra`](@ref) (φφ, Tφ and Eφ empty).
 
 Passing `PrimordialMatrix([:adiabatic]; amp=[A_s;;], tilt=[n_s;;])` reproduces the
 ordinary adiabatic `cmb_spectra`.
@@ -887,7 +901,8 @@ function cmb_spectra(c::Cosmology, rec::RecombinationSolution, prim::PrimordialM
 
     ks = _projection_k_grid(η0, kmax, nk)
 
-    ℓ_list = ℓs === nothing ? _default_ℓs(lmax) : ℓs
+    ℓ_list = _multipoles(ℓs, lmax)
+    _check_reach(_value(kmax), η0, ℓ_list)
     B = BesselTable(ℓ_list, _value(kmax * η0) * 1.02)
     nℓ = length(ℓ_list)
     nm = length(prim.modes)
@@ -927,3 +942,16 @@ function _default_ℓs(lmax)
     last(ℓs) == lmax || push!(ℓs, lmax)
     ℓs
 end
+
+"The multipoles to compute: `ℓs`, or the default list up to `lmax`."
+function _multipoles(ℓs, lmax)
+    lmax >= 2 || throw(ArgumentError("lmax = $lmax must be at least 2"))
+    ℓs === nothing && return _default_ℓs(lmax)
+    list = collect(Int, ℓs)
+    !isempty(list) && first(list) >= 2 && last(list) <= lmax && issorted(list; lt=<=) ||
+        throw(ArgumentError("ℓs must be increasing and lie between 2 and lmax = $lmax, which sets the range of k"))
+    list
+end
+
+_check_reach(kmax, η0, ℓs) = last(ℓs) / _value(η0) < kmax < Inf || throw(ArgumentError(
+    "kmax = $kmax does not reach ℓ = $(last(ℓs)), which needs more than $(last(ℓs) / _value(η0)) per Mpc"))

@@ -29,7 +29,7 @@ the bloating and two-halo damping parameters of Mead et al., and the BAO
 de-wiggling treatment. It agrees with CAMB's `mead2020` to 0.07% up to ``k = 5\,\mathrm{Mpc}^{-1}``, at
 ``z = 0`` and 2, with massless and massive neutrinos. `hmcode_power(P; logT_AGN = 7.8)` includes the baryons: active
 nuclei drive gas out of haloes, which takes up to 15 % off ``P(k)`` at ``k \approx 5\,\mathrm{Mpc}^{-1}``, and stars add power at smaller
-scales. It is the form in section 6 of [Mead et al.](https://arxiv.org/abs/2009.01858), a function of the heating
+scales. It is the form in section 6 of [Mead et al.](@cite Mead:2020vgs), a function of the heating
 temperature alone, calibrated for 7.6 to 8.0, and equals CAMB's `mead2020_feedback` to three digits.
 
 The effective field theory of large-scale structure for the mildly nonlinear
@@ -40,8 +40,22 @@ variables chosen so the mode-coupling ridge is resolved), the effective
 sound-speed counterterm ``c_s^2`` exposed as the free parameter it is, and IR
 resummation of the BAO wiggle. The loop integrals match FAST-PT — an entirely
 independent FFTLog implementation — to better than 0.5% across
-``0.01 < k < 0.5\,h/\mathrm{Mpc}``, and each kernel is verified against its
-known analytic limits.
+``0.01 < k < 0.5\,h/\mathrm{Mpc}``, and for ``P\propto k^{-2}`` they give the exact ``55\pi^2/392``.
+
+```julia
+e = eft_power(P; cs2 = 1.5, rd = r_drag(r))       # c_s² in Mpc²
+power(e, 0.1)
+```
+
+Long wavelengths smear the wiggle by ``e^{-k^2\Sigma^2}``. The loops contain the first order of this already, so the
+resummed spectrum is ([Ivanov 2022](@cite Ivanov:2022mrd), eq. 110)
+
+```math
+P = P_s + (1+k^2\Sigma^2)\,e^{-k^2\Sigma^2}P_w + P_{\rm 1\text{-}loop}\big[P_s + e^{-k^2\Sigma^2}P_w\big] - 2c_s^2k^2(\dots).
+```
+
+Versions up to 0.6.0 left out the factor ``1+k^2\Sigma^2`` and used the undamped spectrum in the loops, which counted the smearing
+twice: up to 1.6 % of ``P`` at ``k = 0.07``/Mpc.
 
 ## Halos and the smallest structures
 
@@ -62,15 +76,11 @@ d = KineticDecoupling(c; m = 1e5, T_kd = 30.0)    # m and T_kd in MeV
 halo_mass_function(c, matter_power_spectrum(P, d), 1e-5)
 ```
 
-`relic_density` integrates the freeze-out of an annihilating particle with ``g_*(T)``, and
-`thermal_cross_section` gives the cross section that makes it all the dark matter. They agree
-with the tables of Saikawa & Shirai (2020) to 0.13%.
-
 ## Reference
 
 ```@autodocs
 Modules = [Cosmic]
 Pages   = ["observables.jl", "nonlinear.jl", "hmcode.jl", "eft.jl", "halos.jl",
-           "kinetic_decoupling.jl", "freeze_out.jl"]
+           "kinetic_decoupling.jl"]
 Private = false
 ```

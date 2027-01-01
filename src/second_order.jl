@@ -36,6 +36,22 @@ struct SecondOrderTriangle{T<:AbstractFloat}
     sin2::T
 end
 
+"""
+Cosines of the angles of the sides `a` and `b` of a triangle to its side `c`, and (4 × area)². Each difference is taken of the
+two sides that are close, so that a very short side keeps its direction.
+"""
+@inline function _triangle_angles(a, b, c)
+    o = one(a)
+    cosine(x, y) = clamp((x < c ? x^2 + (c - y) * (c + y) : c^2 + (x - y) * (x + y)) / (2c * x), -o, o)
+    hi, lo = max(a, b, c), min(a, b, c)
+    mid = max(min(a, b), min(max(a, b), c))
+    # sides that add up to the third within rounding make a flat triangle
+    height = lo - (hi - mid)
+    height = height > 4eps(typeof(_value(o))) * lo ? height : zero(o)
+    area = (hi + (mid + lo)) * height * (lo + (hi - mid)) * (hi + (mid - lo))
+    cosine(a, b), cosine(b, a), area
+end
+
 function SecondOrderTriangle(k1::Real, k2::Real, k::Real)
     T = promote_type(typeof(float(k1)), typeof(float(k2)), typeof(float(k)))
     a, b, c = T(k1), T(k2), T(k)
@@ -43,11 +59,8 @@ function SecondOrderTriangle(k1::Real, k2::Real, k::Real)
     tol = 64eps(T) * max(a, b, c)
     c <= a + b + tol || throw(DomainError((a, b, c), "k > k1+k2 violates triangle closure"))
     c + tol >= abs(a - b) || throw(DomainError((a, b, c), "k < |k1-k2| violates triangle closure"))
-    c1 = clamp((c * c + (a - b) * (a + b)) / (2c * a), -one(T), one(T))
-    c2 = clamp((c * c - (a - b) * (a + b)) / (2c * b), -one(T), one(T))
     # one transverse momentum for both legs, from the area of the triangle
-    area = max((a + b) + c, zero(T)) * max(c - (a - b), zero(T)) * max(c + (a - b), zero(T)) *
-           max((a + b) - c, zero(T))
+    c1, c2, area = _triangle_angles(a, b, c)
     kperp = sqrt(area) / 2c
     s1, s2 = min(kperp / a, one(T)), min(kperp / b, one(T))
     SecondOrderTriangle{T}(a, b, c, c1, s1, c2, s2)
@@ -313,7 +326,7 @@ function _flat_first_order_radiation_snapshot(p::PerturbationSolution, a::Real)
     iszero(spatial_curvature_K(p.cosmo)) || throw(ArgumentError(
         "curved second-order polarization requires the full curved spin hierarchy"))
     L = _layout(p)
-    u = p.sol(log(float(a)))
+    u = _state(p, float(a))
     I = [(2l+1)*u[L.iγ+l] for l in 0:L.lmax_γ]
     E = [l < 2 ? zero(u[1]) : -(2l+1)*u[L.iE+l]/sqrt(6) for l in 0:L.lmax_γ]
     N = [(2l+1)*u[L.iν+l] for l in 0:L.lmax_ν]
@@ -447,10 +460,9 @@ end
     _quadratic_matter_liouville(t, q1, q2, d1, d2)
 
 Quadratic Newtonian-gauge Liouville sources for a cold matter species in beta
-moments: density, all three velocity helicities, and the velocity-generated
-pressure and anisotropic stress. These are thesis sec. 4.6.2 and are used for
-both baryons and cold dark matter before their distinct collision forces are
-added. No perfect-fluid switch discards the generated rank-two moments.
+moments: density, all three velocity helicities, and the sources of the rank-two moments, which are
+the gravitational terms of the derivative of v₁v₂ (the moments themselves are -2k₁·k₂v₁v₂ and 15 t₁₂v₁v₂). These are
+thesis sec. 4.6.2, for baryons and cold dark matter before their collision forces are added.
 """
 function _quadratic_matter_liouville(t::SecondOrderTriangle,
     q1::FirstOrderMetricSnapshot, q2::FirstOrderMetricSnapshot,
@@ -608,34 +620,28 @@ end
 
 # --- Wigner 3j and exact flat line-of-sight projectors -----------------------
 
-"Integer Wigner 3j from the Racah sum, evaluated in scaled log-factorials."
-function _wigner3j(j1::Int, j2::Int, j3::Int, m1::Int, m2::Int, m3::Int)
-    any(x -> x < 0, (j1, j2, j3)) && return 0.0
-    m1 + m2 + m3 == 0 || return 0.0
+"""
+Integer Wigner 3j symbol. The Racah sum is a sum of products of three binomial coefficients, which alternate in sign and
+cancel, so it is done in integers. It stays below 2^(j1+j2+j3).
+"""
+_wigner3j(j1::Int, j2::Int, j3::Int, m1::Int, m2::Int, m3::Int) =
+    j1 + j2 + j3 <= 60 ? _racah(Int, j1, j2, j3, m1, m2, m3) : _racah(BigInt, j1, j2, j3, m1, m2, m3)
+
+function _racah(::Type{I}, j1, j2, j3, m1, m2, m3) where {I}
+    min(j1, j2, j3) >= 0 && m1 + m2 + m3 == 0 || return 0.0
     abs(m1) <= j1 && abs(m2) <= j2 && abs(m3) <= j3 || return 0.0
     abs(j1 - j2) <= j3 <= j1 + j2 || return 0.0
-    logdelta = _logfact(j1 + j2 - j3) + _logfact(j1 - j2 + j3) +
-               _logfact(-j1 + j2 + j3) - _logfact(j1 + j2 + j3 + 1)
-    lognorm = 0.5 * (logdelta +
-        _logfact(j1 + m1) + _logfact(j1 - m1) +
-        _logfact(j2 + m2) + _logfact(j2 - m2) +
-        _logfact(j3 + m3) + _logfact(j3 - m3))
-    zmin = max(0, j2 - j3 - m1, j1 - j3 + m2)
-    zmax = min(j1 + j2 - j3, j1 - m1, j2 + m2)
-    zmin <= zmax || return 0.0
-    logs = Float64[]
-    signs = Float64[]
-    for z in zmin:zmax
-        ld = _logfact(z) + _logfact(j1 + j2 - j3 - z) +
-             _logfact(j1 - m1 - z) + _logfact(j2 + m2 - z) +
-             _logfact(j3 - j2 + m1 + z) + _logfact(j3 - j1 - m2 + z)
-        push!(logs, -ld)
-        push!(signs, isodd(z) ? -1.0 : 1.0)
+    a, b, c = j1 + j2 - j3, j1 - j2 + j3, j2 + j3 - j1
+    total = zero(I)
+    for z in max(0, j2 - j3 - m1, j1 - j3 + m2):min(a, j1 - m1, j2 + m2)
+        term = binomial(I(a), I(z)) * binomial(I(b), I(j1 - m1 - z)) * binomial(I(c), I(j2 + m2 - z))
+        total += isodd(z) ? -term : term
     end
-    scale = maximum(logs)
-    s = sum(signs[i] * exp(logs[i] - scale) for i in eachindex(logs))
-    phase = isodd(j1 - j2 - m3) ? -1.0 : 1.0
-    phase * exp(lognorm + scale) * s
+    total == 0 && return 0.0
+    lognorm = (_logfact(j1 + m1) + _logfact(j1 - m1) + _logfact(j2 + m2) + _logfact(j2 - m2) + _logfact(j3 + m3) +
+               _logfact(j3 - m3) - _logfact(a) - _logfact(b) - _logfact(c) - _logfact(j1 + j2 + j3 + 1)) / 2
+    size_ = exp(lognorm + Float64(log(abs(I === Int ? float(total) : big(total)))))
+    xor(isodd(j1 - j2 - m3), total < 0) ? -size_ : size_
 end
 
 "Temperature/intensity projector J_{L,l,m}(x), thesis eq. (5.97)."
@@ -730,7 +736,7 @@ function _Q_hyrec(n_e, n_H, T_M, T_R, Hz, dω_cb, dω_bH, dNeff)
     n_H * Hz * dxlna
 end
 
-"Kompaneets coupling Λ_C = (4σ_T a_R k_B/m_e) n_e T_R⁴ (T_R − T_M) (STZ eq. 49),
+"Kompaneets coupling Λ_C = (4σ_T a_R k_B/m_e c) n_e T_R⁴ (T_R − T_M) (STZ eq. 49),
 in J m⁻³ s⁻¹."
 function _kompaneets_Λ(n_e, T_R, T_M)
     C = Constants
@@ -786,6 +792,7 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
         "second order does not include dark matter-baryon scattering"))
     _has_injection(rec.injection) && throw(ArgumentError(
         "second order does not include exotic energy injection"))
+    get_species(c, LightAxion) === nothing || throw(ArgumentError("second order does not include light axions"))
     # the ionization that recombination alone leaves; reionization is added at the end
     residual(z) = rec.x_rec_interp(log(1 + z))
     # hydrogen starts to recombine here; helium is done
@@ -804,10 +811,7 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
     end
 
     fHe_ = f_He(c)
-    T0fid3 = (2.7255 / c.Tcmb)^3
-    dω_cb = (_ω_cb_rec(c) - 0.14175) * T0fid3
-    dω_bH = (Ω_b(c) * c.h^2 * (1 - c.Yp) - 0.02242 * (1 - 0.246738546372)) * T0fid3
-    dNeff = _N_eff_of(c) - 3.046
+    dω_cb, dω_bH, dNeff = _swift_offsets(c)
     function rhs!(du, y, _, x)
         a = exp(x)
         z = 1 / a - 1
@@ -848,13 +852,12 @@ function _perturbed_recombination(c::Cosmology, rec::RecombinationSolution, k, i
 
         # STZ eq. 38 (divided by n_e), then to d/dx via 1/ℋ
         dδe_dη = δ̇_b + In.a * s_per_Mpc * ((In.ψ * Q0 + δQ) / th.n_e) - δ_e * aQ_ne
-        # STZ eq. 51, solved for the time derivative
+        # STZ eq. 51, solved for the time derivative, without its terms in Q: an electron that recombines takes its
+        # thermal energy along, and the temperature of the background is solved in the same way
         aont = In.a * s_per_Mpc / n_t0
-        dTM_dη = -2 * In.ℋ_ * δTM - (2 / 3) * th.T_M * In.θ_b -
-                 aont * Q0 * δTM + 2 * th.T_M * In.φ̇ -
-                 (2 / 3) * aont * (1.5 * th.T_M * Q0 - Λ0 / kB) *
-                 (In.ψ - (th.n_e * δ_e + n_n * In.δ_b) / n_t0) +
-                 (2 / 3) * aont * (δΛ / kB - 1.5 * th.T_M * δQ)
+        dTM_dη = -2 * In.ℋ_ * δTM - (2 / 3) * th.T_M * In.θ_b +
+                 2 * th.T_M * In.φ̇ +
+                 (2 / 3) * aont / kB * (Λ0 * (In.ψ - (th.n_e * δ_e + n_n * In.δ_b) / n_t0) + δΛ)
 
         du[1] = dδe_dη / In.ℋ_
         du[2] = dTM_dη / In.ℋ_

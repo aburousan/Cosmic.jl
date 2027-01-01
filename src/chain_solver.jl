@@ -72,7 +72,7 @@ end
 
 "An entry of the matrix in the number type `T` of the factorization, one derivative level down at most."
 @inline _entry(::Type{T}, a::T) where {T} = a
-@inline _entry(::Type{T}, a::Dual{<:Any,T}) where {T} = ForwardDiff.value(a)
+@inline _entry(::Type{T}, a::Dual) where {T} = a isa T ? a : _entry(T, ForwardDiff.value(a))
 @inline _entry(::Type{T}, a) where {T} = convert(T, a)
 
 function _factor!(F::ChainCache{T}, alg::ChainSolver, A) where {T}

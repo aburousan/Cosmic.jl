@@ -45,9 +45,14 @@ struct BackgroundCache{C,R,I1,I2,I3,I4,I5,I6,I7,T,D}
     drag::D       # x -> dark-matter drag rate [1/Mpc] and sound speed squared, or nothing
 end
 
+"Solvers take the species from `c` and the expansion from `bg`."
+_check_cache(c, bg) = _same_universe(c, bg.cosmo) || throw(ArgumentError(
+    "this BackgroundCache belongs to another cosmology: make one with BackgroundCache(c, rec)"))
+
 function BackgroundCache(c::Cosmology, rec::RecombinationSolution;
     x_min=log(1e-10), x_max=0.0, n=6000)
     n >= 5 || throw(ArgumentError("BackgroundCache requires n ≥ 5"))
+    _check_recombination(c, rec)
     xs = range(x_min, x_max; length=n)
     as = exp.(xs)
 
@@ -167,22 +172,48 @@ So the perturbation has to be tracked as a function of momentum -- a whole
 hierarchy per momentum bin -- which is why this is expensive and why it is the last
 thing to get implemented in any Boltzmann code.
 """
-struct MassiveNuGrid
+struct MassiveNuGrid{T<:Real}
     q::Vector{Float64}
     w::Vector{Float64}       # weights of ∫dq
-    f0::Vector{Float64}      # f₀(q)
-    dlnf0::Vector{Float64}   # dln f₀/dln q as the quadrature sees it, `_quadrature_slope`
+    f0::Vector{T}            # f₀(q)
+    dlnf0::Vector{T}         # dln f₀/dln q as the quadrature sees it, `_quadrature_slope`
 end
 
-function MassiveNuGrid(nq::Int; qmax=25.0, dist::NeutrinoDistribution=FermiDirac())
-    q, w, slope = lock(_NU_NODES_LOCK) do
-        get!(_NU_NODES, (nq, float(qmax), dist)) do
-            W(q) = q * nu_f0(dist, q)
+"The distribution without derivatives: it fixes the nodes."
+_plain(d::FermiDirac) = FermiDirac(_value(d.ξ))
+_plain(d::WarmRelic) = WarmRelic(_plain(d.dist))
+_plain(d::TabulatedNu) = TabulatedNu(q -> _value(d.f0(q)), q -> _value(d.dlnf0(q)))
+_plain(d) = d
+
+"""
+Momentum beyond which `dist` has less than 1e-7 of its energy, at least 25. The background density is an integral to
+infinity, and the perturbations must see the same particles.
+"""
+_momentum_reach(dist::NeutrinoDistribution) = lock(() -> get!(() -> _find_momentum_reach(dist), _NU_REACH, dist), _NU_NODES_LOCK)
+
+function _find_momentum_reach(dist)
+    energy(q) = quadgk(u -> (x = u / (1 - u); x^3 * nu_f0(dist, x) / (1 - u)^2), q / (1 + q), 1.0; rtol=1e-3)[1]
+    total, q = energy(0.0), 25.0
+    while energy(q) > 1e-7 * total
+        q *= 1.25
+        q < 1e4 || throw(ArgumentError("this momentum distribution has more than 1e-7 of its energy above q = 10⁴"))
+    end
+    q
+end
+
+function MassiveNuGrid(nq::Int; dist::NeutrinoDistribution=FermiDirac(), qmax=_momentum_reach(_plain(dist)))
+    plain = _plain(dist)
+    W(q) = q * nu_f0(plain, q)
+    slope(d, q, w) = _quadrature_slope(x -> nu_dlnf0(d, x), W, q, w, qmax)
+    q, w, plain_slope = lock(_NU_NODES_LOCK) do
+        get!(_NU_NODES, (nq, float(qmax), plain)) do
             q, w = QuadGK.gauss(W, nq, 0.0, qmax; rtol=1e-10)
-            (q, w ./ W.(q), _quadrature_slope(x -> nu_dlnf0(dist, x), W, q, w, qmax))
+            (q, w ./ W.(q), slope(plain, q, w))
         end
     end
-    MassiveNuGrid(q, w, [nu_f0(dist, x) for x in q], slope)
+    f0 = [nu_f0(dist, x) for x in q]
+    eltype(f0) === Float64 && return MassiveNuGrid(q, w, f0, plain_slope)
+    MassiveNuGrid(q, w, f0, convert(typeof(f0), slope(dist, q, w .* W.(q))))
 end
 
 """
@@ -206,6 +237,7 @@ function _quadrature_slope(g, W, q, w, qmax)
 end
 
 const _NU_NODES = Dict{Any,NTuple{3,Vector{Float64}}}()
+const _NU_REACH = Dict{Any,Float64}()
 const _NU_NODES_LOCK = ReentrantLock()
 
 @inline _nu_grid(G::MassiveNuGrid, _) = G
@@ -280,11 +312,15 @@ struct Layout
     # time derivative, dimensionless), for the second-order scalar EOM
     has_mg::Bool
     img::Int
+    # light axion, two slots at the very end: δφ/φ_start and (φ̇ perturbation)/(m φ_start)
+    # while the field is followed, δ and θ once it is averaged over its swings
+    has_axion::Bool
+    iax::Int
     n::Int
 end
 
 function Layout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, has_dcdm=false, lmax_dr=17,
-    has_fld=false, has_mg=false)
+    has_fld=false, has_mg=false, has_axion=false)
     iγ = 6
     iE = iγ + (lmax_γ + 1) - 2          # there is no E_0 and no E_1
     iν = iE + (lmax_γ + 1)
@@ -296,9 +332,11 @@ function Layout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, has_dcdm=false, lmax_d
     ifld = n_dc + 1
     n_fld = has_fld ? (ifld + 1) : n_dc
     img = n_fld + 1
-    n = has_mg ? img + 1 : n_fld
+    n_mg = has_mg ? img + 1 : n_fld
+    iax = n_mg + 1
+    n = has_axion ? iax + 1 : n_mg
     Layout(lmax_γ, lmax_ν, lmax_m, nq, nmν, iγ, iE, iν, iM,
-        has_dcdm, lmax_dr, idc, idr, has_fld, ifld, has_mg, img, n)
+        has_dcdm, lmax_dr, idc, idr, has_fld, ifld, has_mg, img, has_axion, iax, n)
 end
 
 "Index of Ψ_ℓ(q_iq) for massive species `s`."
@@ -333,7 +371,7 @@ _layout(p::PerturbationSolution) =
         # (fld = nothing). The reconstruction must match, or every index past
         # ifld (img, and the massive-ν tower) is off by one.
         has_fld=_fld_species(p.cosmo) !== nothing && p.mg === nothing,
-        has_mg=p.mg !== nothing)
+        has_mg=p.mg !== nothing, has_axion=get_species(p.cosmo, LightAxion) !== nothing)
 
 # Decaying-DM parameters threaded through the RHS: the decay rate and the two
 # background ln-density histories (needed at every step for the source terms).
@@ -486,9 +524,44 @@ end
 
 const _CONSTRAINT_DAMPING = 5.0
 
+_axion_background(::Nothing, a, averaged=nothing) = nothing
+# at the moment of the average both descriptions hold; `averaged` says which one the state is in
+function _axion_background(s::LightAxion, a, averaged=nothing)
+    am = a * s.m * 1.602176634e-19 / (Constants.ħ_SI * Constants.c_SI) * Constants.Mpc_SI
+    (averaged === nothing ? !_is_field(s, a) : averaged[]) && return (; field=false, am, B=s.B, f=zero(s.Ω), p=zero(s.Ω), ρ=s.Ω / a^3)
+    f, p = _field(s, a)
+    (; field=true, am, B=s.B, f, p, ρ=s.B * (f^2 + p^2))
+end
+
+"""
+δρ and (ρ+P)θ of a light axion, units of ρ_c0. While the field is followed, `y` = δφ/φ_start and `q` = δφ̇/(m φ_start) are those an observer
+falling with the cold dark matter sees, whose clock is ahead by T = `θ_c`/k². On large scales δφ = φ′T is a hundred times larger than what matters, and it drops out.
+"""
+@inline _axion_moments(y, q, θ_c, k, ℋ_, ax) = ax.field ?
+    (2 * ax.B * (ax.p * q + ax.f * y - 3ℋ_ * ax.p^2 * θ_c / k^2), 2 * ax.B * ax.p * (k^2 / ax.am * y + ax.p * θ_c)) :
+    (ax.ρ * y, ax.ρ * q)
+
+"Perturbed expansion 3(φ + ℋT)′ - θ_c for observers who fall with the cold dark matter."
+function _falling_expansion(u, k, K, a, ℋ_, H0, ψ, φ̇, b)
+    (; ργ, ρν, ρb, ρc, ρfld, wfld, ρPmν, ax) = b
+    slowing = 1.5 * H0^2 * a^2 * (4 / 3 * (ργ + ρν) + ρb + ρc + (1 + wfld) * ρfld + ρPmν + 2 * ax.B * ax.p^2) - K       # ℋ² - ℋ′
+    3 * (φ̇ + ℋ_ * ψ - slowing * u[2] / k^2) - u[2]
+end
+
+"""
+Newtonian δ and θ of a light axion averaged over its swings. The terms with ℋ and k² remove what swings at 2m in the density, to first order in
+H/m and (k/am)²; `E` is the perturbed expansion.
+"""
+function _axion_average(y, q, θ_c, k, ℋ_, E, ax)
+    (; am, f, p) = ax
+    ρ = f^2 + p^2 + 3ℋ_ / am * f * p
+    δρ = 2 * (p * q + f * y) + 3ℋ_ / am * (f * q + p * y) - E / am * f * p + (k / am)^2 * f * y
+    (δρ / ρ - 3ℋ_ * θ_c / k^2, k^2 / am * (p * y - f * q) / ρ + θ_c)
+end
+
 @inline function _metric(u, L, k, K, a, ℋ_, H0, ργ, ρν, ρb, ρc, G, mν,
     ρdc=0.0, ρdr=0.0, ρfld=0.0, wfld=-1.0, ppf=false, cs2f=1.0, Pmν=0.0,
-    mg=nothing)
+    mg=nothing, ax=nothing)
     δ_γ = u[L.iγ]
     θ_γ = 3k / 4 * u[L.iγ+1]
     s2 = _curvature_streaming(K, k, 2)
@@ -507,7 +580,7 @@ const _CONSTRAINT_DAMPING = 5.0
         dρ_m, ρPθ_m, ρPσ_m = _massive_ν_moments(u, L, G, k, a, mν)
         Δ += dρ_m
         Θtot += ρPθ_m
-        Σσ += ρPσ_m
+        Σσ += ρPσ_m / s2                    # Ψ₂ contains s₂ like F₂
     end
 
     if L.has_dcdm
@@ -518,6 +591,12 @@ const _CONSTRAINT_DAMPING = 5.0
         Δ += ρdc * u[L.idc] + u[L.idr] / a^4
         Θtot += ρdc * u[L.idc+1] + k * u[L.idr+1] / a^4
         Σσ += (2 / 3) * u[L.idr+2] / a^4
+    end
+
+    if ax !== nothing
+        δρ_ax, ρPθ_ax = _axion_moments(u[L.iax], u[L.iax+1], u[2], k, ℋ_, ax)
+        Δ += δρ_ax
+        Θtot += ρPθ_ax
     end
 
     γp = 0.0
@@ -535,11 +614,10 @@ const _CONSTRAINT_DAMPING = 5.0
             Γf = x > 1e3 ? 0.0 : u[L.ifld]
             S = pre * ρfld * (1 + wfld) * θt / ℋ_
             γp = x > 1e3 ? 0.0 : ℋ_ * (S / (1 + x) - (1 + x) * Γf)
-            Y = 4.5 * a^2 * H0^2 * ρpt / k^2
+            Y = 4.5 * a^2 * H0^2 * ρpt / (k^2 * s2^2)
             ρpθf = ρfld * (1 + wfld) * θt -
                    (2 / 3) * k^2 * ℋ_ / (a^2 * H0^2) / (1 + Y) *
                    (S - γp / ℋ_ - Γf)
-            s2 = _curvature_streaming(K, k, 2)
             δρf = -(2 / 3) * k^2 * s2^2 * Γf / (a^2 * H0^2) - 3 * ℋ_ * ρpθf / k^2
             Δ += δρf
             Θtot += ρpθf
@@ -559,22 +637,22 @@ const _CONSTRAINT_DAMPING = 5.0
         return (φ, ψ, φ̇, θ_γ, σ_γ, δ_γ, θ_ν, σ_ν, δ_ν, γp, Δ, Θtot)
     end
 
-    # Horndeski branch: B&S 1404.3713 eqs. 3.18-3.19 (α_T = 0), coordinate
+    # Horndeski branch: B&S 1404.3713 eqs. 3.18-3.19, coordinate
     # time. The scalar carries its own second-order EOM (evaluated in _rhs!
     # after the hierarchy derivatives are known); here everything is
     # algebraic in the state (φ, v_X, v̇_X):
-    #   ψ  from the anisotropy constraint, with the α_M·H·v_X shift and all
+    #   ψ  from the anisotropy constraint, with the (α_M−α_T)·H·v_X shift and all
     #      matter couplings divided by M*² (B&S tildes);
     #   Φ̇  from the momentum constraint 3.18, using v_m = −aθ_m/k² so that
     #      (ρ̃+p̃)v_m = −3H0²·a·Θtot/(k²M*²). Conformal φ' = a·Φ̇.
     # Evolving Φ from the momentum rather than the Hamiltonian constraint is
     # what keeps the system stable sub-horizon; the Hamiltonian constraint is
     # then a monitored invariant, not an equation of motion.
-    αB, αK, αM, M2, dlnH, hm = mg
+    αB, αK, αM, M2, dlnH, hm, αT = mg
     H = ℋ_ / a
     vX = u[L.img] / H0
     vdX = u[L.img+1]
-    ψ = φ + αM * H * vX - 3 * pre * Σσ / M2
+    ψ = (1 + αT) * φ + (αM - αT) * H * vX - 3 * pre * Σσ / M2
     Vm = -3 * H0^2 * a * Θtot / (k^2 * M2)
     Φ̇ = (-(2 - αB) * H * ψ + αB * H * vdX +
          (2 * dlnH + hm) * H^2 * vX - Vm) / 2
@@ -588,7 +666,7 @@ Every background number [`_metric`](@ref) needs at x = ln a, in units of ρ_c0. 
 right-hand side and all the after-the-fact evaluations (line-of-sight sources, `Ψ`,
 second order) go through here, so they cannot disagree about which species exist.
 """
-@inline function _metric_background(bg, dcdm, fld, mgf, x)
+@inline function _metric_background(bg, dcdm, fld, mgf, x, averaged=nothing)
     c = bg.cosmo
     a = exp(x)
     ℋ_ = bg.ℋ(x)
@@ -603,8 +681,9 @@ second order) go through here, so they cannot disagree about which species exist
     ppf = fld !== nothing && fld.ppf
     cs2f = fld === nothing ? 1.0 : fld.cs2
     # background (ρ+P) of the massive neutrinos, needed by the PPF S-term and
-    # by the Horndeski matter-enthalpy sum (zero without massive neutrinos)
-    ρPmν = (ppf || mgf !== nothing) ? bg.rhoP_mν(x) : 0.0
+    # by the Horndeski matter-enthalpy sum and a light axion (zero without massive neutrinos)
+    ax = _axion_background(get_species(c, LightAxion), a, averaged)
+    ρPmν = (ppf || mgf !== nothing || ax !== nothing) ? bg.rhoP_mν(x) : 0.0
 
     mg = nothing
     if mgf !== nothing && x >= mgf.x_on
@@ -619,14 +698,14 @@ second order) go through here, so they cannot disagree about which species exist
         H0 = Constants.H0_in_invMpc(c.h)
         dlnH = -1.5 * (rpm + rpde) / (ℋ_ / (a * H0))^2
         hm = 3 * H0^2 * a^2 * rpm / (ℋ_^2 * M2)
-        mg = (mgf.α_B(x), mgf.α_K(x), mgf.α_M(x), M2, dlnH, hm)
+        mg = (mgf.α_B(x), mgf.α_K(x), mgf.α_M(x), M2, dlnH, hm, mgf.α_T(x))
     end
-    (; a, ℋ_, ργ, ρν, ρb, ρc, ρdc, ρdr, ρfld, wfld, ppf, cs2f, ρPmν, mg)
+    (; a, ℋ_, ργ, ρν, ρb, ρc, ρdc, ρdr, ρfld, wfld, ppf, cs2f, ρPmν, mg, ax)
 end
 
 @inline _metric(u, L, k, K, H0, G, mν, b::NamedTuple) =
     _metric(u, L, k, K, b.a, b.ℋ_, H0, b.ργ, b.ρν, b.ρb, b.ρc, G, mν, b.ρdc, b.ρdr,
-        b.ρfld, b.wfld, b.ppf, b.cs2f, b.ρPmν, b.mg)
+        b.ρfld, b.wfld, b.ppf, b.cs2f, b.ρPmν, b.mg, b.ax)
 
 """
     energy_constraint_residual(p, a)
@@ -727,14 +806,14 @@ at the top, and the absorbing layer. `drain` is cot_K(η) in the units of `rate`
 end
 
 function _rhs!(du, u, p, x)
-    bg, k, K, L, G, mν, dcdm, fld, mgf, tw, te = p
+    bg, k, K, L, G, mν, dcdm, fld, mgf, tw, te, averaged = p
     sv = tw.s
     c = bg.cosmo
     H0 = Constants.H0_in_invMpc(c.h)
     η = bg.η(x)
     κ̇ = bg.κ̇(x)
     c_s2 = bg.c_s2(x)
-    b = _metric_background(bg, dcdm, fld, mgf, x)
+    b = _metric_background(bg, dcdm, fld, mgf, x, averaged)
     (; a, ℋ_, ργ, ρν, ρb, ρc, ρdc, ρdr, ρfld, wfld, cs2f, mg) = b
     use_ppf = b.ppf
 
@@ -864,11 +943,29 @@ function _rhs!(du, u, p, x)
         end
     end
 
+    # ---- Light axion ---------------------------------------------------------
+    # Klein-Gordon for an observer who falls with the cold dark matter. After the average, a
+    # pressureless fluid whose waves beat at √(m² + k²/a²) - m, the exact frequency of the field above m.
+    if b.ax !== nothing
+        iax = L.iax
+        (; field, am, f, p) = b.ax
+        y, q = u[iax], u[iax+1]
+        if field
+            du[iax] = inv * am * q
+            du[iax+1] = inv * (-3ℋ_ * q - (k^2 / am + am) * y + p * _falling_expansion(u, k, K, a, ℋ_, H0, ψ, φ̇, b))
+        else
+            r = k / am
+            cs2 = (r / (1 + sqrt(1 + r^2)))^2
+            du[iax] = inv * (-q + 3φ̇ - 3ℋ_ * cs2 * y - 9ℋ_^2 * cs2 * q / k^2)
+            du[iax+1] = inv * (-(1 - 3cs2) * ℋ_ * q + k^2 * (cs2 * y + ψ))
+        end
+    end
+
     # ---- Horndeski scalar: second-order EOM for v_X -------------------------
     # Reduced from B&S 1404.3713 eqs. 3.20+3.21 by algebraic elimination of Φ̈
-    # (combo = eq321 − (3α_B H/2)·eq320); coefficients and their verification
-    # (v̈ coefficient = H²D_kin, coupled high-k dispersion = c_s²k² of B&S
-    # 3.13 exactly) in derivations/horndeski_vx_eom.wl. Coordinate time
+    # (combo = eq321 − (3α_B H/2)·eq320) with computer algebra. Checked there: the
+    # v̈ coefficient is H²D_kin, the coupled high-k dispersion is c_s²k² of B&S
+    # 3.13 exactly, and the energy constraint is conserved. Coordinate time
     # throughout; sits after the hierarchy blocks because the Ψ̇-derived
     # source needs the total-shear derivative, i.e. the ℓ = 2 du entries.
     if L.has_mg
@@ -876,7 +973,7 @@ function _rhs!(du, u, p, x)
             du[L.img] = 0.0
             du[L.img+1] = 0.0
         else
-            αB, αK, αM, M2, dlnH, hm = mg
+            αB, αK, αM, M2, dlnH, hm, αT = mg
             H = ℋ_ / a
             Hsq = H^2
             Hd = dlnH * Hsq
@@ -896,6 +993,9 @@ function _rhs!(du, u, p, x)
             αBd = H * mgf.α_Bx(x)                      # coordinate-time α̇
             αKd = H * mgf.α_Kx(x)
             αMd = H * mgf.α_Mx(x)
+            αTd = H * mgf.α_Tx(x)
+            cT2 = 1 + αT                                # speed of gravitational waves, squared
+            αMT = αM - αT
 
             # sources: Pπ = p̃_mπ_m (the GR-matched −3·pre·Σσ shear sum), its
             # coordinate-time derivative via the ℓ=2 hierarchy entries, the
@@ -942,26 +1042,24 @@ function _rhs!(du, u, p, x)
             Vm = -3 * H0^2 * a * Θt / (k^2 * M2)
 
             cA = (3αB^2 + 2αK) * Hsq / 2               # = H² D_kin
-            cB = H * (3αB^3 * Hsq + 2αB * H * (6αBd + αK * H) +
-                      6αB^2 * ((3 + 2αM) * Hsq + 2Hd) +
-                      4 * (αKd * H + αK * ((3 + 2αM) * Hsq + 2Hd))) / 4
-            cC0 = (4αKd * αM * H^3 + 3αB^3 * αM * Hsq^2 +
+            cB = H * (3αB^3 * cT2 * Hsq + 2αB * H * (6αBd + αK * cT2 * H) +
+                      6αB^2 * ((3 + 2αM - αT) * Hsq + 2Hd) +
+                      4 * (αKd * H + αK * ((3 + 2αM - αT) * Hsq + 2Hd))) / 4
+            drift = 2 * (αMd - αTd) * H + (4αMT + 2αMT^2) * Hsq + 2Hd + (6αM - 4αT) * Hd + cT2 * rm
+            cC0 = (4αKd * αMT * H^3 + 3αB^3 * αMT * cT2 * Hsq^2 +
                    6 * (αBd * H - 2Hd - rm) * rm +
-                   3αB^2 * Hsq * (2αMd * H + 2αM^2 * Hsq + 2Hd +
-                                  αM * (4Hsq + 6Hd) + rm) +
-                   2αK * Hsq * (2αMd * H + 2αM^2 * Hsq + 2Hd +
-                                αM * (4Hsq + 6Hd) + rm) +
-                   2αB * (6αBd * αM * H^3 + αK * αM * Hsq^2 +
+                   (3αB^2 + 2αK) * Hsq * drift +
+                   2αB * (6αBd * αMT * H^3 + αK * αMT * cT2 * Hsq^2 +
                           3 * (-αM * Hsq * rhom + H * ptd + αM * Hsq * rm +
                                Hd * rm))) / 4
-            cCkk = αBd * H + 2αM * Hsq - 2Hd + αB * (Hsq + Hd) - rm
-            cPh0 = H * (3αB^3 * Hsq + 2αB * H * (6αBd + αK * H) +
-                        6αB^2 * ((2 + αM) * Hsq + 2Hd) +
-                        4 * (αKd * H + αK * ((2 + αM) * Hsq + 2Hd))) / 4
-            cPhkk = -(αB + 2αM) * H
-            cPp = cPh0
+            cCkk = αBd * H + 2αMT * Hsq - 2Hd + αB * (cT2 * Hsq + Hd) - rm
+            cPp = H * (3αB^3 * cT2 * Hsq + 2αB * H * (6αBd + αK * cT2 * H) +
+                       6αB^2 * ((2 + αMT) * Hsq + 2Hd) +
+                       4 * (αKd * H + αK * ((2 + αMT) * Hsq + 2Hd))) / 4
+            cPh0 = cT2 * cPp + cA * αTd
+            cPhkk = -(αB * cT2 + 2αMT) * H
             cdp = 3αB * H / 2
-            cVm = (-6αBd * H - 3αB^2 * Hsq - 2αK * Hsq + 12Hd - 6αB * Hd +
+            cVm = (-6αBd * H - (3αB^2 + 2αK) * cT2 * Hsq + 12Hd - 6αB * Hd +
                    6rm) / 4
 
             v̈X = -(cB * vdX + (cC0 + cCkk * kk) * vX +
@@ -1011,6 +1109,10 @@ function _hierarchy_pattern(L::Layout)
         append!(gravitating, (L.ifld, L.ifld + 1))
         append!(responding, (L.ifld, L.ifld + 1))
     end
+    if L.has_axion
+        append!(gravitating, (L.iax, L.iax + 1))
+        append!(responding, (L.iax, L.iax + 1))
+    end
     if L.has_mg
         append!(gravitating, (L.img, L.img + 1))
         append!(responding, (L.img, L.img + 1))
@@ -1019,6 +1121,7 @@ function _hierarchy_pattern(L::Layout)
         for (i0, _, _) in towers
             block((L.img + 1,), i0:(i0+3))
         end
+        block((L.img + 1,), (L.iE + 2,))         # drives ℓ = 2 of the photons
     end
     block(responding, gravitating)
     sparse(vcat(rows, 1:L.n), vcat(cols, 1:L.n), 1.0, L.n, L.n)
@@ -1170,9 +1273,10 @@ function _isocurvature_ic!(u, c::Cosmology, bg::BackgroundCache, k, L::Layout, x
         δcdm = -(9 / 64) * fnu * fb / fg * k * η * ot
         δur = -k * η * (1 + (3 / 16) * fb * fnu / fg * ot)
         θur = 0.75 * k * (1 - (1 / 6) * kt2 * (4fnu + 9) / (4fnu + 5))
-        shear_ur = k * η / (4fnu + 15) * (1 + 3 * ot * fnu / (4fnu + 15))
+        # σ' = 4θ/15 + 4η'/5 = k/(4f_ν+5); CLASS 3.3.4 has 1/(4f_ν+15) here
+        shear_ur = k * η / (4fnu + 5) * (1 + 3 * ot * fnu / (4fnu + 15))
         eta = fnu * k * η *
-              (-1 / (4fnu + 5) + (-(3 / 64) * fb / fg + (15 / 4) / (4fnu + 15) / (4fnu + 5) * ot))
+              (-1 / (4fnu + 5) + (-(3 / 64) * fb / fg + (15 / 4) / (4fnu + 15) / (4fnu + 5)) * ot)
     else
         error("unknown isocurvature mode: $mode (expected :cdi, :bi, :nid, or :niv)")
     end
@@ -1221,7 +1325,7 @@ Derived in `docs/src/perturbation_equations.md`. With f_ν = ρ_ν/(ρ_γ+ρ_ν)
     σ_ν = (1/15) k² η² ψ
 """
 function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
-    G, mν; ic::Symbol=:adiabatic, fld_ppf::Bool=false)
+    G, mν; ic::Symbol=:adiabatic, fld_ppf::Bool=false, mg::Union{Nothing,HorndeskiFunctions}=nothing)
     η = bg.η(x0)
     a = exp(x0)
 
@@ -1233,7 +1337,9 @@ function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
     f_ν = Ων / (Ωγ + Ων)
 
     # every parameter the right-hand side depends on decides the number type
-    u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * k * f_ν), L.n)
+    mg_probe = mg === nothing ? 1.0 :
+               one(mg.α_B(x0) * mg.α_K(x0) * mg.α_M(x0) * mg.M_star2(x0))
+    u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * k * f_ν * mg_probe), L.n)
     K = spatial_curvature_K(c)
     if ic !== :adiabatic
         _isocurvature_ic!(u, c, bg, k, L, x0, mν, ic)
@@ -1253,43 +1359,27 @@ function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
         u[L.iν+1] = (4 / (3k)) * θ
         u[L.iν+2] = 2 * σ_ν
     else
-        # Regular adiabatic solution in curved FRW, derived in synchronous
-        # gauge and transformed to conformal Newtonian gauge.  These are the
-        # leading non-vanishing terms in k*eta; moving x0 earlier is the
-        # controlled convergence parameter, just as in CLASS.
-        s2 = _curvature_streaming(K, k, 2)
-        s2sq = s2^2
-        kt2 = (k * η)^2
-        kt3 = (k * η)^3
-        fg = 1 - f_ν
-        δγs = -kt2 * s2sq / 3
-        θγs = -k * kt3 * s2sq / 36
-        θνs = -k * kt3 * (4f_ν + 11 + 12s2sq) * s2sq /
-            (36 * (4f_ν + 15))
-        σν = kt2 * (3s2sq - 1) / (45 + 12f_ν)
-        Fν3 = 2kt3 / (7 * (12f_ν + 45))
-        ηsyn = 1 - kt2 * (5 + 4s2sq * f_ν) / (12 * (15 + 4f_ν))
-        Hconf = bg.ℋ(x0)
-        δtot = δγs
-        θtot = (4 / 3) * (fg * θγs + f_ν * θνs)
-        α = (ηsyn + 1.5 * Hconf^2 / (k^2 * s2sq) *
-             (δtot + 3Hconf * θtot / k^2)) / Hconf
-
-        δγ = δγs - 4Hconf * α
-        θγ = θγs + k^2 * α
-        δν = δγs - 4Hconf * α
-        θν = θνs + k^2 * α
-        δm = 0.75δγs - 3Hconf * α
-        θm = k^2 * α
-        u[1] = δm; u[2] = θm
-        u[3] = δm; u[4] = θγ
-        u[5] = ηsyn - Hconf * α
+        # regular adiabatic mode with curvature in the radiation era, from a series in η of the equations of this file,
+        # normalised to ℛ = 1; the shear does not feel K to leading order
+        s2, s3 = _curvature_streaming(K, k, 2), _curvature_streaming(K, k, 3)
+        f, k2, η2 = f_ν, k^2, η^2
+        n1 = 15 + 4f
+        n2 = 63 * (25 + 2f) * n1
+        φ = (10 + 4f) / n1 + η2 * (12 * (525 + 235f + 14f^2) * K - (525 + 580f + 56f^2) * k2) / n2
+        δγ = -20 / n1 + η2 * (48 * (525 + 235f + 14f^2) * K - 2 * (3675 + 1370f + 112f^2) * k2) / n2
+        θm = 5k2 * η / n1
+        θγ = θm + 1.5k2 * η * η2 * (80 * (35 + f) * K - 75 * (7 + 2f) * k2) / n2
+        θν = θm + 0.5k2 * η * η2 * (12 * (875 + 34f) * K - (2275 + 506f) * k2) / n2
+        σν = 2k2 * η2 / 3n1 + k2 * η2^2 * (6 * (265 + 14f) * K - (295 + 56f) * k2) / 3n2
+        u[1] = 0.75δγ; u[2] = θm
+        u[3] = 0.75δγ; u[4] = θγ
+        u[5] = φ
         u[L.iγ] = δγ
-        u[L.iγ+1] = 4θγ / (3k)
-        u[L.iν] = δν
-        u[L.iν+1] = 4θν / (3k)
+        u[L.iγ+1] = 4θγ / 3k
+        u[L.iν] = δγ
+        u[L.iν+1] = 4θν / 3k
         u[L.iν+2] = 2s2 * σν
-        L.lmax_ν >= 3 && (u[L.iν+3] = Fν3)
+        L.lmax_ν >= 3 && (u[L.iν+3] = 4 * s2 * s3 * (k * η)^3 / 21n1)
     end
 
     δ_ν = u[L.iν]
@@ -1328,7 +1418,7 @@ function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
         u[L.idc+1] = u[2]
         u[L.idr] = u[L.iν] * f
         u[L.idr+1] = u[L.iν+1] * f
-        u[L.idr+2] = u[L.iν+2] * f
+        u[L.idr+2] = u[L.iν+2] * f / _curvature_streaming(K, k, 2)
     end
 
     if L.has_fld && !fld_ppf
@@ -1338,14 +1428,26 @@ function initial_conditions(c::Cosmology, bg::BackgroundCache, k, L::Layout, x0,
         # slots stay at their zero default — same as CLASS.)
         de = _fld_species(c)
         wi = w(de, a)
-        u[L.ifld] = (1 + wi) * u[1]
+        u[L.ifld] = (1 + wi) * 3 / 4 * u[L.iγ]           # no entropy of its own, whatever the CDM has
         u[L.ifld+1] = (1 + wi) * u[2]
+    end
+
+    if L.has_axion
+        ax = _axion_background(get_species(c, LightAxion), a)
+        # the field runs on the same clock as the rest, so its own two variables start at zero
+        ax.field || ((u[L.iax], u[L.iax+1]) = (3 / 4 * u[L.iγ], u[2]))
     end
 
     u
 end
 
 # --- Driver -----------------------------------------------------------------
+
+function _check_hierarchy(ic, lmax_γ, lmax_ν)
+    ic in (:adiabatic, :cdi, :bi, :nid, :niv) ||
+        throw(ArgumentError("unknown initial condition $ic: use :adiabatic, :cdi, :bi, :nid or :niv"))
+    min(lmax_γ, lmax_ν) >= 4 || throw(ArgumentError("lmax_γ and lmax_ν must be at least 4"))
+end
 
 """
     solve_perturbations(c, bg, k; lmax_γ = 25, lmax_ν = 50)
@@ -1369,7 +1471,7 @@ pay for an implicit solver, which is slower but has no extra approximation to
 get wrong.
 
 Pass `mg = stable_basis_solve(c, spec)` to evolve linear Horndeski gravity
-(α_T = 0) alongside the matter hierarchy: the scalar's velocity potential
+alongside the matter hierarchy: the scalar's velocity potential
 v_X gets its own second-order equation of motion (Bellini & Sawicki
 1404.3713, reduced), and the modified Einstein constraints feed the altered
 metric potentials φ, ψ back into every species. Omit it (the default) and
@@ -1388,7 +1490,13 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     de_scheme::Symbol=:auto, mg::Union{Nothing,HorndeskiFunctions}=nothing,
     stiff_ratio=10.0, a_start=1e-8, saveat=nothing)
 
+    _check_range("k", k, 0, Inf; open=true, hint="in 1/Mpc")
+    _check_hierarchy(ic, lmax_γ, lmax_ν)
+    _check_cache(c, bg)
     K = spatial_curvature_K(c)
+    if _value(K) > 0 && !(_value(k)^2 > 3 * _value(K))
+        throw(ArgumentError("scalar perturbation in closed space requires k² > 3K (got k = $k, √(3K) = $(sqrt(3 * _value(K))))"))
+    end
     if mg !== nothing
         K == 0 || throw(ArgumentError(
             "Horndeski perturbations are implemented for flat space only"))
@@ -1408,6 +1516,8 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     fld = if de === nothing || mg !== nothing
         nothing
     else
+        de_scheme in (:auto, :ppf, :fluid) || throw(ArgumentError(
+            "de_scheme must be :auto, :ppf, or :fluid, got :$de_scheme"))
         ppf = if de_scheme === :ppf
             true
         elseif de_scheme === :fluid
@@ -1420,8 +1530,12 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
         end
         (; de, cs2=float(cs2_de), ppf)
     end
+    axion = get_species(c, LightAxion)
+    axion !== nothing && bg.drag !== nothing && throw(ArgumentError("a light axion together with dark matter that scatters is not supported"))
+    axion !== nothing && (mg !== nothing || (fld !== nothing && fld.ppf)) && throw(ArgumentError(
+        "a light axion together with Horndeski gravity or dark energy that crosses w = -1 is not supported"))
     L = Layout(lmax_γ, lmax_ν; lmax_m, nq, nmν, has_dcdm=dcdm !== nothing,
-        has_fld=fld !== nothing, has_mg=mg !== nothing)
+        has_fld=fld !== nothing, has_mg=mg !== nothing, has_axion=axion !== nothing)
     k = float(k)
 
     # The initial conditions demand *both* that the mode is outside the horizon
@@ -1442,17 +1556,40 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
         x_horizon = x
     end
     x0 = min(x_horizon, log(a_start))
+    # a light axion is still at rest then, or the start is so early that it does not matter
+    axion === nothing || (x0 = min(x0, _axion_epoch(_value(axion.m) * 1.602176634e-19 / (Constants.ħ_SI * Constants.c_SI) * Constants.Mpc_SI, 0.03,
+        a -> _value(H_Mpc(c, a))^2)))
     x0 = max(x0, log(1e-10))
 
     u0 = initial_conditions(c, bg, k, L, x0, G, mν; ic,
-        fld_ppf=fld !== nothing && fld.ppf)
+        fld_ppf=fld !== nothing && fld.ppf, mg)
     tw = _tower_coefficients(K, k, max(lmax_γ, lmax_ν, lmax_m, L.lmax_dr))
     te = _tower_coefficients(K, k, lmax_γ, 0, 2)
-    par = (bg, k, K, L, G, mν, dcdm, fld, mg, tw, te)
+    averaged = Ref(axion !== nothing && x0 >= axion.x_fluid)
+    par = (bg, k, K, L, G, mν, dcdm, fld, mg, tw, te, averaged)
     prob = ODEProblem(ODEFunction(_rhs!; jac=_hierarchy_jacobian(L)), u0,
         (x0, log(a_end)), par)
     cb = nothing
+    stops = Float64[]
+    if axion !== nothing && x0 < axion.x_fluid < log(a_end)
+        stops = [axion.x_fluid]
+        H0c = Constants.H0_in_invMpc(c.h)
+        function average!(integ)
+            # the moment moves with the parameters: for derivatives the state goes there and back
+            δx = axion.shift
+            shift!(sign) = δx isa AbstractFloat || (du = similar(integ.u); _rhs!(du, integ.u, par, integ.t); integ.u .+= (sign * δx) .* du)
+            shift!(1)
+            b = _metric_background(bg, dcdm, fld, nothing, integ.t + δx, averaged)
+            m = _metric(integ.u, L, k, K, H0c, G, mν, b)
+            E = _falling_expansion(integ.u, k, K, b.a, b.ℋ_, H0c, m[2], m[3], b)
+            integ.u[L.iax], integ.u[L.iax+1] = _axion_average(integ.u[L.iax], integ.u[L.iax+1], integ.u[2], k, b.ℋ_, E, b.ax)
+            averaged[] = true
+            shift!(-1)
+        end
+        cb = DiscreteCallback((u, t, integ) -> t == axion.x_fluid, average!; save_positions=(true, true))
+    end
     if mg !== nothing && mg.x_on > x0
+        stops = [mg.x_on]
         # Adiabatic activation: before x_on the scalar is frozen at zero; the
         # physical adiabatic mode is the shared time shift, on which every
         # velocity potential is equal and its rate is pure time dilation:
@@ -1494,7 +1631,7 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     internalnorm = _mode_norm(bg, k, K, mg === nothing ? stiff_ratio : 0.0)
     sol = cb === nothing ? solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm, keep...) :
           solve(prob, alg; reltol, abstol, maxiters=10^7, internalnorm, callback=cb,
-        tstops=[mg.x_on], keep...)
+        tstops=stops, keep...)
     _finished(sol, "perturbations at k = $k")
 
     PerturbationSolution(c, bg.rec, k, sol, lmax_γ, lmax_ν, lmax_m, nq, nmν, mg, bg, fld)
@@ -1535,12 +1672,20 @@ end
 
 # --- Accessors --------------------------------------------------------------
 
-δ_cdm(p::PerturbationSolution, a) = p.sol(log(a))[1]
-θ_cdm(p::PerturbationSolution, a) = p.sol(log(a))[2]
-δ_baryon(p::PerturbationSolution, a) = p.sol(log(a))[3]
-θ_baryon(p::PerturbationSolution, a) = p.sol(log(a))[4]
-δ_photon(p::PerturbationSolution, a) = p.sol(log(a))[_layout(p).iγ]
-δ_neutrino(p::PerturbationSolution, a) = p.sol(log(a))[_layout(p).iν]
+"The state at scale factor `a`. Outside the solved interval the interpolant would continue as a polynomial."
+_state(p, a) = (_check_solved(p, log(_value(a)), log(_value(a))); p.sol(log(a)))
+function _check_solved(p, x_lo, x_hi)
+    lo, hi = _value(first(p.sol.t)), _value(last(p.sol.t))
+    x_lo >= lo - 1e-9 && x_hi <= hi + 1e-9 || throw(ArgumentError(
+        "the mode was solved from a = $(exp(lo)) to $(exp(hi)), and a = $(exp(x_lo < lo - 1e-9 ? x_lo : x_hi)) is asked for"))
+end
+
+δ_cdm(p::PerturbationSolution, a) = _state(p, a)[1]
+θ_cdm(p::PerturbationSolution, a) = _state(p, a)[2]
+δ_baryon(p::PerturbationSolution, a) = _state(p, a)[3]
+θ_baryon(p::PerturbationSolution, a) = _state(p, a)[4]
+δ_photon(p::PerturbationSolution, a) = _state(p, a)[_layout(p).iγ]
+δ_neutrino(p::PerturbationSolution, a) = _state(p, a)[_layout(p).iν]
 
 """
     Φ(p, a)
@@ -1549,7 +1694,7 @@ Spatial curvature perturbation. Constant outside the horizon in both radiation
 and matter domination, and famously drops by a factor 9/10 across the transition
 between them.
 """
-Φ(p::PerturbationSolution, a) = p.sol(log(a))[5]
+Φ(p::PerturbationSolution, a) = _state(p, a)[5]
 
 """
     Ψ(p, a)
@@ -1557,10 +1702,13 @@ between them.
 Newtonian potential. Equal to Φ up to the anisotropic stress, which is carried by
 free-streaming neutrinos and, after decoupling, photons.
 """
-Ψ(p::PerturbationSolution, a) = _metric_evaluator(p)(p.sol(log(a)), log(a))[2]
+Ψ(p::PerturbationSolution, a) = _metric_evaluator(p)(_state(p, a), log(a))[2]
 
 "Photon temperature multipole Θ_ℓ = F_γℓ/4."
-Θ(p::PerturbationSolution, ℓ::Int, a) = p.sol(log(a))[_layout(p).iγ+ℓ] / 4
+function Θ(p::PerturbationSolution, ℓ::Int, a)
+    0 <= ℓ <= p.lmax_γ || throw(ArgumentError("the photon hierarchy of this mode has ℓ = 0 to $(p.lmax_γ), not $ℓ"))
+    _state(p, a)[_layout(p).iγ+ℓ] / 4
+end
 
 """
     δ_matter(p, a)
@@ -1574,7 +1722,7 @@ For the matter power spectrum you almost certainly want
 """
 function δ_matter(p::PerturbationSolution, a)
     c = p.cosmo
-    u = p.sol(log(a))
+    u = _state(p, a)
     ρδ, ρ = _cold_matter(p, u, a)
     ρδ / ρ
 end
@@ -1596,15 +1744,16 @@ function _massive_matter(p::PerturbationSolution, u, a, which)
 end
 
 """
-(Σρδ, Σρ, Σρθ, -Σρ′/ℋ) in the Newtonian gauge over the dark matter and baryons: CDM, baryons
+(Σρδ, Σρ, Σ(ρ+P)θ, -Σρ′/ℋ, Σ(ρ+P)) in the Newtonian gauge over the dark matter and baryons: CDM, baryons
 and, when present, decaying CDM and warm dark matter -- everything but the neutrinos.
-Units of ρ_c0. The last, 3(ρ+P) and what decays, shifts δρ between gauges.
+Units of ρ_c0. The fourth, 3(ρ+P) and what decays, shifts δρ between gauges.
 """
 function _cold_matter(p::PerturbationSolution, u, a)
     c = p.cosmo
     ρb, ρc = Ω_b(c) / a^3, Ω_c(c) / a^3
     ρδ, ρ, ρθ = ρc * u[1] + ρb * u[3], ρc + ρb, ρc * u[2] + ρb * u[4]
     loss = 3ρ
+    P_field = 0.0                     # of a light axion that does not swing yet
     dcdm = _dcdm_params(c)
     if dcdm !== nothing
         ρd, idc = exp(dcdm.lnρd(log(a))), _layout(p).idc
@@ -1613,8 +1762,15 @@ function _cold_matter(p::PerturbationSolution, u, a)
         ρ += ρd
         loss += (3 + a * dcdm.Γ / ℋ(c, a)) * ρd
     end
+    axion = get_species(c, LightAxion)
+    if axion !== nothing && _is_matter(axion)
+        ax = _axion_background(axion, a)
+        δρ, ρPθ = _axion_moments(u[_layout(p).iax], u[_layout(p).iax+1], u[2], p.k, ℋ(c, a), ax)
+        ρP = ax.field ? 2 * ax.B * ax.p^2 : ax.ρ
+        ρδ, ρ, ρθ, loss, P_field = ρδ + δρ, ρ + ax.ρ, ρθ + ρPθ, loss + 3ρP, ρP - ax.ρ
+    end
     δρw, ρw, ρPw, ρPθw = _massive_matter(p, u, a, _is_warm)
-    (ρδ + δρw, ρ + ρw, ρθ + ρPθw, loss + 3ρPw)
+    (ρδ + δρw, ρ + ρw, ρθ + ρPθw, loss + 3ρPw, ρ + P_field + ρPw)
 end
 
 """
@@ -1636,11 +1792,12 @@ looks fine at k ≳ 0.01 and is quietly, badly wrong on the largest scales -- th
 ones surveys are increasingly trying to measure.
 
 The synchronous gauge is defined by CDM being at rest, which is why the correction
-is built from θ_c specifically.
+is built from θ_c specifically. Dark matter that scatters is pushed and no free observer moves with it; this is then the density
+in its rest frame.
 """
 function δ_matter_comoving(p::PerturbationSolution, a)
     c = p.cosmo
-    u = p.sol(log(a))
+    u = _state(p, a)
     ρδ, ρ, _, loss = _cold_matter(p, u, a)
     (ρδ + loss * ℋ(c, a) * u[2] / p.k^2) / ρ
 end
@@ -1661,7 +1818,7 @@ function and σ(R); this total version is what the HMcode two-halo term wants.
 """
 function δ_matter_total_comoving(p::PerturbationSolution, a)
     c = p.cosmo
-    u = p.sol(log(a))
+    u = _state(p, a)
     ρδ, ρ, _, loss = _cold_matter(p, u, a)
     δρ_ν, ρ_ν, ρP_ν = _massive_matter(p, u, a, !_is_warm)
     (ρδ + δρ_ν + (loss + 3ρP_ν) * ℋ(c, a) * u[2] / p.k^2) / (ρ + ρ_ν)

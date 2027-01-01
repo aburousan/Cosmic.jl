@@ -23,7 +23,7 @@ The linear component of the smoothed density contrast has variance
 
 with W̃ the top-hat window and T the linear radiation-era transfer function,
 and the peak-scale moment μ² carries an extra k². The collapsing fraction at
-one horizon scale is the ν-integral of eq. (30) of the paper, and the total
+one horizon scale is the ν-integral of eq. (30) of the paper, with its normalisation corrected (see [`pbh_β`](@ref)), and the total
 present-day abundance integrates over horizon masses with the (M_eq/M_H)^{1/2}
 growth weight. Everything takes an arbitrary 𝒫_ζ callable — including an
 `InflatonSpectrum` — so the same primordial object feeds the CMB, the induced
@@ -43,21 +43,28 @@ using QuadGK: quadgk
 @inline _pbh_Ws(x) = x == 0 ? 1.0 : sin(x) / x
 
 """
-    pbh_moments(Pζ, r_m; rtol = 1e-6) -> (σ², μ²)
+Integration limits in ln k for the scale `r_m`: pieces of unit width, which find a peak that is not much narrower, and the
+wavenumbers `breaks`.
+"""
+function _pbh_segments(r_m, breaks)
+    lo, hi = log(1e-4 / r_m), log(40.0 / r_m)
+    inside = [log(k) for k in breaks if lo < log(k) < hi]
+    sort!(unique!(vcat(range(lo, hi; length=ceil(Int, hi - lo) + 1), inside)))
+end
+
+"""
+    pbh_moments(Pζ, r_m; breaks = (), rtol = 1e-6) -> (σ², μ²)
 
 The variance σ² and peak-scale moment μ² of the linear top-hat-smoothed density
 contrast at horizon scale `r_m` (Mpc), for dimensionless primordial spectrum
 `Pζ(k)` (paper eqs. 20 and 28). The integrand support is k r_m ~ O(1); the
 window+transfer product cuts it off well before k r_m ~ 40.
+
+A peak much narrower than Δln k = 0.1 can fall between the points of the quadrature, which then returns zero. Give the
+wavenumbers of its edges as `breaks`; all functions for black holes take them.
 """
-function pbh_moments(Pζ, r_m; rtol=1e-6)
-    # Integrate in ln k over unit-width segments: primordial spectra in the PBH
-    # context are often sharply peaked (USR features), and a wide adaptive
-    # interval can straddle such a peak with its first quadrature nodes and
-    # silently miss it. Unit segments in ln k bound the structure any segment
-    # can hide.
-    lo, hi = log(1e-4 / r_m), log(40.0 / r_m)
-    segs = collect(range(lo, hi; length=ceil(Int, hi - lo) + 1))
+function pbh_moments(Pζ, r_m; breaks=(), rtol=1e-6)
+    segs = _pbh_segments(r_m, breaks)
     fσ(u) = (k = exp(u); x = k * r_m; x^4 * _pbh_W(x)^2 * _pbh_T(x)^2 * Pζ(k))
     fμ(u) = (k = exp(u); fσ(u) * k^2)
     σ2 = (16 / 81) * quadgk(fσ, segs...; rtol)[1]
@@ -66,33 +73,48 @@ function pbh_moments(Pζ, r_m; rtol=1e-6)
 end
 
 """
-    pbh_β(Pζ, r_m; δc = 0.55, K = 4.0, γ = 0.36, rtol = 1e-6)
+    pbh_β(Pζ, r_m; δc = 0.55, K = 4.0, γ = 0.36, breaks = (), rtol = 1e-6)
 
 The mass fraction of the universe collapsing to black holes at horizon scale
-`r_m`, weighted by the critical-collapse mass ratio (paper eq. 30):
+`r_m`, weighted by the critical-collapse mass ratio:
 
-    β = ∫ dν (𝒦/3π) (νσ − (3/8)(νσ)² − δ_c)^γ (μ r_m/σ)³ ν³ e^{−ν²/2}
+    β = ∫ dν (𝒦/3π) (νσ − (3/8)(νσ)² − δ_c)^γ (μ r_m/√3σ)³ (ν³ − 3ν) e^{−ν²/2}
 
-between ν_c = δ_{c,l−}/σ (the critical linear amplitude, eq. 23) and 4/(3σ)
+between ν_c = δ_{c,l−}/σ (the critical linear amplitude, eq. 23 of the paper) and 4/(3σ)
 (the type-I upper bound). Returns 0 when the threshold is unreachable.
+
+Eq. 30 of the paper lacks the 1/√3: μ² is the variance of the whole gradient, and each of its three components has a
+third of it (Bardeen et al. 1986). The paper's β is 3√3 = 5.2 times too large. ν³ − 3ν counts the maxima in
+random fields to 5% from ν = 3, where the leading term ν³ is 30% high.
 """
-function pbh_β(Pζ, r_m; δc=0.55, K=4.0, γ=0.36, rtol=1e-6)
-    σ2, μ2 = pbh_moments(Pζ, r_m; rtol)
-    σ = sqrt(σ2)
-    # critical linear amplitude, type-I branch (eq. 23)
+function pbh_β(Pζ, r_m; δc=0.55, K=4.0, γ=0.36, breaks=(), rtol=1e-6)
     δc < 2 / 3 || throw(ArgumentError("δc must be < 2/3 (the type-I maximum)"))
-    δcl = (4 / 3) * (1 - sqrt((2 - 3 * δc) / 2))
-    νc = δcl / σ
-    νmax = 4 / (3σ)
-    νc ≥ νmax && return 0.0
-    # (μ/(aH σ))³ with aH = 1/r_m
-    peakcube = (sqrt(μ2) * r_m / σ)^3
-    integrand(ν) = begin
-        δm = ν * σ - (3 / 8) * (ν * σ)^2
-        δm ≤ δc && return 0.0
-        (K / (3π)) * (δm - δc)^γ * peakcube * ν^3 * exp(-ν^2 / 2)
+    _pbh_fraction(_pbh_peaks(Pζ, r_m; breaks, rtol), δc, K, γ; rtol)
+end
+
+"Peaks per unit linear amplitude l = νσ at the horizon scale `r_m`, such that β = ∫ dl M(l)/M_H · this."
+function _pbh_peaks(Pζ, r_m; breaks=(), rtol=1e-6)
+    σ2, μ2 = pbh_moments(Pζ, r_m; breaks, rtol)
+    σ2 >= 0 || throw(ArgumentError("the primordial spectrum is negative"))
+    σ2 == 0 && return l -> zero(σ2 * l)
+    σ = sqrt(σ2)
+    # (μ/(aH √3σ))³ with aH = 1/r_m
+    norm = (μ2 * r_m^2 / 3σ2)^(3 / 2) / (3π * σ)
+    l -> (ν = l / σ; norm * max(ν^3 - 3ν, 0) * exp(-ν^2 / 2))
+end
+
+"""
+∫ dl (M/M_H)^`power` count(l) over the type-I branch, for black holes of mass M = 𝒦 M_H (δ - δ_c)^γ above `mmin`·M_H, with
+δ = l - l²/4Φ. `power = 1` is the collapsed fraction β, 2 over 1 the mean of M/M_H in it.
+"""
+function _pbh_fraction(count, δc, K, γ; Φ=2 / 3, mmin=0.0, power=1, rtol=1e-6)
+    δmin = δc + (mmin / K)^(1 / γ)
+    δmin < Φ || return zero(count(Φ) * K * δc)
+    lmin = 2Φ * (1 - sqrt(1 - δmin / Φ))
+    _integral(lmin, 2Φ; rtol) do l
+        over = l - l^2 / 4Φ - δc
+        over > 0 ? (K * over^γ)^power * count(l) : zero(K * count(l))
     end
-    _integral(integrand, νc, νmax; rtol)
 end
 
 # --- local non-Gaussianity: threshold statistics on the compaction function --
@@ -125,7 +147,7 @@ end
 end
 
 """
-    pbh_compaction_variances(Pζ, r_m; Φ = 2/3, rtol = 1e-6) -> (σ_c², σ_cr², σ_r²)
+    pbh_compaction_variances(Pζ, r_m; Φ = 2/3, breaks = (), rtol = 1e-6) -> (σ_c², σ_cr², σ_r²)
 
 The three second moments of the compaction/curvature pair at horizon scale
 `r_m` (Mpc), for dimensionless primordial spectrum `Pζ(k)` — Ferrante et al.
@@ -139,9 +161,8 @@ with `W` the top-hat window, `Wₛ` the sinc (volume-average) window, `T` the RD
 transfer function, and `Φ = 2/3` in radiation. `σ_c²` is by construction the
 same integral as the σ² returned by [`pbh_moments`](@ref).
 """
-function pbh_compaction_variances(Pζ, r_m; Φ=2 / 3, rtol=1e-6)
-    lo, hi = log(1e-4 / r_m), log(40.0 / r_m)
-    segs = collect(range(lo, hi; length=ceil(Int, hi - lo) + 1))
+function pbh_compaction_variances(Pζ, r_m; Φ=2 / 3, breaks=(), rtol=1e-6)
+    segs = _pbh_segments(r_m, breaks)
     fc(u) = (k = exp(u); x = k * r_m; x^4 * _pbh_W(x)^2 * _pbh_T(x)^2 * Pζ(k))
     fcr(u) = (k = exp(u); x = k * r_m; x^2 * _pbh_W(x) * _pbh_Ws(x) * _pbh_T(x)^2 * Pζ(k))
     fr(u) = (k = exp(u); x = k * r_m; _pbh_Ws(x)^2 * _pbh_T(x)^2 * Pζ(k))
@@ -158,15 +179,15 @@ end
 
 """
     pbh_β_ng(Pζ, r_m; f_NL = 0, g_NL = 0, dFdζ = nothing, δc = 0.55, K = 4.0,
-             γ = 0.36, Φ = 2/3, ζmax = 12.0, rtol = 1e-6)
+             γ = 0.36, Φ = 2/3, ζmax = 12.0, breaks = (), rtol = 1e-6)
 
 The PBH mass fraction at horizon scale `r_m` (Mpc) for a spectrum `Pζ(k)` with
 local non-Gaussianity, via threshold statistics on the compaction function
 (Ferrante et al. eq. 56). The curvature map ζ = F(ζ_G) enters only through its
 derivative: pass a callable `dFdζ(ζ_G)` for the exact form (e.g. the curvaton
 `F` of their eq. 4), or leave it `nothing` to use the `f_NL`/`g_NL` power
-series. `δc` is the compaction threshold 𝒞_th (< Φ = 2/3), `ζmax` the ζ_G
-integration half-width in units of σ_r.
+series. `δc` is the compaction threshold 𝒞_th (< Φ = 2/3), `ζmax` the smallest half-width of the
+ζ_G integration in units of σ_r.
 
 Reduces to the Gaussian compaction-threshold abundance when `f_NL = g_NL = 0`
 (or `dFdζ ≡ 1`). Returns 0 when the threshold cannot be reached.
@@ -179,30 +200,41 @@ shape→threshold relation. That drift is not modelled here; pass an NG-appropri
 `δc` if you want to fold it in.
 """
 function pbh_β_ng(Pζ, r_m; f_NL=0.0, g_NL=0.0, dFdζ=nothing, δc=0.55, K=4.0,
-    γ=0.36, Φ=2 / 3, ζmax=12.0, rtol=1e-6)
+    γ=0.36, Φ=2 / 3, ζmax=12.0, breaks=(), rtol=1e-6)
     δc < Φ || throw(ArgumentError("δc (= 𝒞_th) must be < Φ = $(Φ), the maximum compaction"))
-    σc2, σcr2, σr2 = pbh_compaction_variances(Pζ, r_m; Φ, rtol)
-    (σc2 ≤ 0 || σr2 ≤ 0) && return 0.0
+    _pbh_fraction(_pbh_compactions(Pζ, r_m; f_NL, g_NL, dFdζ, Φ, ζmax, breaks, rtol), δc, K, γ; Φ, rtol)
+end
+
+"""
+Integration limits in ζ_G/σ_r. 𝒞_G and ζ_G are correlated, almost completely for a narrow spectrum, and the integrand is then a
+narrow ridge at the roots of `offset`, as far out as 𝒞₁/σ_c = `reach` and beyond. The ridges get limits of their own.
+"""
+function _pbh_ridge_edges(offset, reach, γcr, ζmax)
+    top = max(ζmax, 2abs(reach))
+    x = range(-top, top; length=2ceil(Int, 2top) + 1)
+    edges = collect(range(-ζmax, ζmax; length=17))
+    for i in 1:length(x)-1
+        a, b = offset(x[i]), offset(x[i+1])
+        isfinite(a) && isfinite(b) && a * b <= 0 || continue
+        r = _bisect(offset, x[i], x[i+1]; tol=1e-12)
+        slope = (offset(r + 1e-5) - offset(r - 1e-5)) / 2e-5
+        isfinite(slope) && slope != 0 || continue
+        append!(edges, r .+ min(sqrt(1 - γcr^2) / abs(slope), 1.0) .* (-12, -4, 0, 4, 12))
+    end
+    sort!(unique!(edges))
+end
+
+"Probability density of the linear compaction 𝒞₁ = 𝒞_G F'(ζ_G), to be used like [`_pbh_peaks`](@ref)."
+function _pbh_compactions(Pζ, r_m; f_NL=0.0, g_NL=0.0, dFdζ=nothing, Φ=2 / 3, ζmax=12.0, breaks=(), rtol=1e-6)
+    σc2, σcr2, σr2 = pbh_compaction_variances(Pζ, r_m; Φ, breaks, rtol)
+    (σc2 ≤ 0 || σr2 ≤ 0) && return l -> zero(σc2 * l)
     σc, σr = sqrt(σc2), sqrt(σr2)
     γcr = σcr2 / (σc * σr)
     dF(ζG) = dFdζ === nothing ? _pbh_dF(ζG, f_NL, g_NL) : dFdζ(ζG)
-
-    # the type-I 𝒞₁ window: from the lower threshold root up to the parabola's
-    # apex at 2Φ (eqs. 44, 58). Integrating in 𝒞₁ keeps the limits fixed for
-    # every ζ_G — the 1/|F'| Jacobian and P_G(𝒞₁/F', ζ_G) carry the NG.
-    C1lo = 2Φ * (1 - sqrt(1 - δc / Φ))
-    C1hi = 2Φ
-    Φ4 = 1 / (4Φ)
-    inner(ζG) = begin
+    C1 -> quadgk(_pbh_ridge_edges(x -> _value(C1 / (dF(x * σr) * σc) - γcr * x), _value(C1 / σc), _value(γcr), ζmax) .* _value(σr)...; rtol) do ζG
         d = dF(ζG)
-        d == 0 && return 0.0
-        _integral(C1 -> begin
-                C = C1 - Φ4 * C1^2
-                C ≤ δc && return 0.0
-                K * (C - δc)^γ / abs(d) * _pbh_pg(C1 / d, ζG, σc, σr, γcr)
-            end, C1lo, C1hi; rtol)
-    end
-    _integral(inner, -ζmax * σr, ζmax * σr; rtol)
+        d == 0 ? zero(C1 * σc * d) : _pbh_pg(C1 / d, ζG, σc, σr, γcr) / abs(d)
+    end[1]
 end
 
 const _M_sun_g = 1.98841e33
@@ -212,8 +244,9 @@ const _M_evap_g = 5e14                 # evaporated by today below this
     PBHAbundance
 
 Present-day primordial-black-hole abundance: horizon wavenumbers `k` (1/Mpc),
-horizon masses `M_H` and black-hole masses `M` (solar masses), the formation
-fraction `β(M_H)`, the mass function `f(M) = dΩ_PBH/dln M / Ω_cdm`, and the
+horizon masses `M_H` (solar masses), the formation
+fraction `β(M_H)`, the mean mass `M` of the black holes that form at each of them, weighted by mass, the mass function
+`f[i] = dΩ_PBH/dln M / Ω_cdm` at the black-hole mass `M_H[i]`, zero where it has evaporated, and the
 total `f_pbh = Ω_PBH/Ω_cdm` (counting only non-evaporated masses).
 """
 struct PBHAbundance{T<:Real}
@@ -233,7 +266,7 @@ end
 
 """
     pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk = 80, δc = 0.55, K = 4.0,
-                  γ = 0.36)
+                  γ = 0.36, breaks = ())
 
 Present-day PBH abundance for primordial spectrum `Pζ` over horizon scales
 `kmin..kmax` (1/Mpc). A mode enters when k = aH in a Standard Model plasma of temperature
@@ -244,10 +277,10 @@ dilute as matter while the plasma keeps its entropy, so
 
 With constant g_* this is the familiar M_H ∝ k⁻² and ∫ dln M_H (M_eq/M_H)^{1/2} β.
 
-The mass function is reported against the *black-hole* mass
-M = 𝒦 M_H (δ_peak − δ_c)^γ evaluated at the β-weighted mean overdensity.
+One horizon mass makes black holes of many masses, M = 𝒦 M_H (δ − δ_c)^γ. The mass function sums over all horizon
+masses between `kmin` and `kmax`, so the range should extend well above the masses of interest.
 Masses below the evaporation floor (5×10¹⁴ g ≈ 2.5×10⁻¹⁹ M_⊙) never enter
-`f_pbh`; their formation fraction is reported separately as `f_evaporated`.
+`f_pbh`; what they would contribute is reported separately as `f_evaporated`.
 
 `δc`, `K` and `γ` may be functions of the temperature T (MeV). The defaults are values for
 pure radiation. Collapse gets easier while the plasma softens in the QCD transition, which
@@ -259,7 +292,7 @@ local non-Gaussianity; the formation fractions then come from [`pbh_β_ng`](@ref
 (compaction-threshold statistics) instead of the Gaussian peaks-theory `pbh_β`.
 """
 function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
-    γ=0.36, f_NL=0.0, g_NL=0.0, dFdζ=nothing, rtol=1e-6)
+    γ=0.36, f_NL=0.0, g_NL=0.0, dFdζ=nothing, breaks=(), rtol=1e-6)
     ks = exp.(range(log(kmin), log(kmax); length=nk))
     Ts = [horizon_temperature(c, k) for k in ks]
     as = [_a_of_T(c, T) for T in Ts]
@@ -273,33 +306,26 @@ function pbh_abundance(Pζ, c::Cosmology; kmin, kmax, nk=80, δc=0.55, K=4.0,
     # any primordial NG routes through the compaction-threshold integral; the
     # Gaussian case keeps the lighter peaks-theory β
     ng = f_NL != 0 || g_NL != 0 || dFdζ !== nothing
-    βs = ng ?
-         [pbh_β_ng(Pζ, 1 / k; f_NL, g_NL, dFdζ, δc=d, K=q, γ=g, rtol) for (k, d, q, g) in zip(ks, δcs, Kc, γs)] :
-         [pbh_β(Pζ, 1 / k; δc=d, K=q, γ=g, rtol) for (k, d, q, g) in zip(ks, δcs, Kc, γs)]
-
-    # representative black-hole mass per horizon scale: critical collapse at the
-    # typical forming amplitude (δ_m one σ above threshold, capped at type-I max)
-    Ms = map(enumerate(ks)) do (i, k)
-        σ = sqrt(pbh_moments(Pζ, 1 / k; rtol)[1])
-        δtyp = min(δcs[i] + σ, 2 / 3)
-        Kc[i] * MH[i] * (δtyp - δcs[i])^γs[i]
-    end
+    counts = [ng ? _pbh_compactions(Pζ, 1 / k; f_NL, g_NL, dFdζ, breaks, rtol) : _pbh_peaks(Pζ, 1 / k; breaks, rtol) for k in ks]
+    fraction(i; kws...) = _pbh_fraction(counts[i], δcs[i], Kc[i], γs[i]; rtol, kws...)
+    βs = [fraction(i) for i in 1:nk]
+    Ms = [βs[i] > 0 ? MH[i] * fraction(i; power=2) / βs[i] : zero(MH[i] * βs[i]) for i in 1:nk]
 
     # Ω_PBH today (eq. 31), splitting evaporated from surviving masses
     M_floor = _M_evap_g / _M_sun_g
-    Ω = 0.0
-    Ωev = 0.0
+    alive = [fraction(i; mmin=M_floor / MH[i]) for i in 1:nk]
     lnMH = log.(MH)
-    for i in 1:(nk-1)
-        w = 0.5 * (dilution[i] * βs[i] + dilution[i+1] * βs[i+1]) *
-            abs(lnMH[i+1] - lnMH[i])
-        if Ms[i] > M_floor
-            Ω += w
-        else
-            Ωev += w
-        end
+    w = [abs(lnMH[min(i + 1, nk)] - lnMH[max(i - 1, 1)]) / 2 for i in 1:nk]
+    Ω, Ωev = sum(w .* dilution .* alive), sum(w .* dilution .* (βs .- alive))
+
+    # dβ/dln M at the mass M, from l(δ) with δ - δ_c = (M/𝒦M_H)^{1/γ}
+    function per_lnM(i, M)
+        over = (M / (Kc[i] * MH[i]))^(1 / γs[i])
+        x = 1 - 3 * (δcs[i] + over) / 2
+        x > 0 || return zero(βs[i])
+        M / MH[i] * counts[i](4 / 3 * (1 - sqrt(x))) * over / (γs[i] * sqrt(x))
     end
     Ωcdm = Ω_c(c)
-    f = dilution .* βs ./ Ωcdm
+    f = [M > M_floor ? sum(w[i] * dilution[i] * per_lnM(i, M) for i in 1:nk) / Ωcdm : zero(Ω / Ωcdm) for M in MH]
     PBHAbundance(ks, MH, βs, Ms, f; f_pbh=Ω / Ωcdm, f_evaporated=Ωev / Ωcdm)
 end

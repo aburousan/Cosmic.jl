@@ -1,6 +1,6 @@
 name = "Cosmic"
 uuid = "a3ac4969-c0e8-4fca-9196-8113a875001f"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["Kazi Abu Rousan"]
 
 [deps]
@@ -21,19 +21,27 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
 [weakdeps]
+AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
 
 [extensions]
 CosmicGPUExt = "KernelAbstractions"
+CosmicHMCExt = ["AdvancedHMC", "MCMCDiagnosticTools"]
+CosmicLogDensityExt = "LogDensityProblems"
 
 [compat]
 ADTypes = "1.22.2"
+AdvancedHMC = "0.9"
 DelimitedFiles = "1.9.1"
 ForwardDiff = "1"
 Interpolations = "0.15, 0.16"
 KernelAbstractions = "0.9"
 LinearAlgebra = "1.12.0"
 LinearSolve = "3"
+LogDensityProblems = "2"
+MCMCDiagnosticTools = "0.3"
 OrdinaryDiffEq = "6"
 PrecompileTools = "1"
 QuadGK = "2"
@@ -46,9 +54,12 @@ Statistics = "1"
 julia = "1.12"
 
 [extras]
+AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+MCMCDiagnosticTools = "be115224-59cd-429b-ad48-344e309966f0"
 QuadGK = "1fd47b50-473d-5c70-9696-f719f8f3bcdc"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["KernelAbstractions", "QuadGK", "Test"]
+test = ["AdvancedHMC", "KernelAbstractions", "LogDensityProblems", "MCMCDiagnosticTools", "QuadGK", "Test"]

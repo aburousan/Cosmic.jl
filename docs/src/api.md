@@ -11,8 +11,8 @@ here together with everything not covered by a physics page.
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["distortions.jl", "thermalization.jl", "compton_kernel.jl",
-           "constants.jl", "Cosmic.jl"]
+Pages   = ["distortions.jl", "thermalization.jl", "photon_injection.jl", "large_distortions.jl", "compton_kernel.jl",
+           "constants.jl", "standard.jl", "Cosmic.jl"]
 Private = false
 ```
 

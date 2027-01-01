@@ -47,7 +47,7 @@ function NeutrinoNodes(c::Cosmology, nq::Int)
         grid = MassiveNuGrid(nq; dist)
         # (q d/dq)²f₀/f₀, integrated in the same way as the slope
         curvature = _quadrature_slope(x -> nu_dlnf0(dist, x)^2 + x * ForwardDiff.derivative(z -> nu_dlnf0(dist, z), x),
-            x -> x * nu_f0(dist, x), grid.q, grid.w .* grid.q .* grid.f0, 25.0)
+            x -> x * nu_f0(dist, x), grid.q, grid.w .* grid.q .* grid.f0, _momentum_reach(dist))
         for (q, w, f0, slope, curv) in zip(grid.q, grid.w, grid.f0, grid.dlnf0, curvature)
             push!(out.q, q)
             push!(out.y, y)

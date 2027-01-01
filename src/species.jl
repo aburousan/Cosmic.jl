@@ -71,7 +71,7 @@ w(::Baryons, a) = 0
     Photons(Ω_γ)
 
 The CMB. ρ ∝ a⁻⁴, w = 1/3. Construct from the CMB temperature with
-[`photons_from_Tcmb`](@ref) rather than guessing Ω_γ.
+`photons_from_Tcmb` rather than guessing Ω_γ.
 """
 struct Photons{T<:Real} <: Species
     Ω::T
@@ -142,14 +142,14 @@ struct FermiDirac{T<:Real} <: NeutrinoDistribution
     ξ::T
 end
 FermiDirac() = FermiDirac(0.0)
+# 1/(eᵘ + 1) without the overflow of eᵘ, whose derivative would be NaN
+@inline _fermi(u) = u > 0 ? exp(-u) / (1 + exp(-u)) : 1 / (1 + exp(u))
 @inline function nu_f0(d::FermiDirac, q)
-    fp = 1 / (exp(q - d.ξ) + 1)
-    fm = 1 / (exp(q + d.ξ) + 1)
+    fp, fm = _fermi(q - d.ξ), _fermi(q + d.ξ)
     (fp + fm) / 2
 end
 @inline function nu_dlnf0(d::FermiDirac, q)
-    fp = 1 / (exp(q - d.ξ) + 1)
-    fm = 1 / (exp(q + d.ξ) + 1)
+    fp, fm = _fermi(q - d.ξ), _fermi(q + d.ξ)
     den = fp + fm
     iszero(den) && return -q  # exact exponential-tail limit, avoids 0/0
     -q * (fp * (1 - fp) + fm * (1 - fm)) / den
@@ -197,31 +197,37 @@ component that crosses between the two,
 so no ρ ∝ a⁻ⁿ power law describes them. A generic `dist` (degenerate or tabulated)
 just replaces f₀.
 """
-function nu_ρ_integral(y, dist::NeutrinoDistribution=FermiDirac())
-    # x = u/(1-u) maps [0,∞) onto [0,1); quadgk then hits machine precision fast.
-    f(u) = begin
-        x = u / (1 - u)
-        jac = 1 / (1 - u)^2
-        x^2 * sqrt(x^2 + y^2) * nu_f0(dist, x) * jac
-    end
-    quadgk(f, 0.0, 1.0; rtol=1e-12)[1]
-end
+nu_ρ_integral(y, dist::NeutrinoDistribution=FermiDirac()) = _energy_integral((x², y²) -> sqrt(x² + y²), y, dist)
 
 "Same integral with √(x²+y²) → x²/√(x²+y²): gives the pressure."
-function nu_P_integral(y, dist::NeutrinoDistribution=FermiDirac())
-    f(u) = begin
-        x = u / (1 - u)
-        jac = 1 / (1 - u)^2
-        x^4 / sqrt(x^2 + y^2) * nu_f0(dist, x) * jac
-    end
-    quadgk(f, 0.0, 1.0; rtol=1e-12)[1] / 3
+nu_P_integral(y, dist::NeutrinoDistribution=FermiDirac()) = _energy_integral((x², y²) -> x² / sqrt(x² + y²), y, dist) / 3
+
+"∫₀^∞ dx x² g(x², y²) f₀(x)"
+function _energy_integral(g::G, y, dist) where {G}
+    f(u) = (x = u / (1 - u); x^2 * g(x^2, y^2) * nu_f0(dist, x) / (1 - u)^2)
+    quadgk(f, 0.0, 1.0; rtol=1e-12)[1]
 end
+_energy_integral(g::G, y, d::WarmRelic) where {G} = _energy_integral(g, y, d.dist)
+
+# For a Fermi-Dirac spectrum the sum over equal steps h of ln x converges as h^(-9/2) exp(-2πδ/h), where δ is the distance
+# of the nearest singularity from the real axis: π/2 for √(x²+y²) at any y, atan(π/|ξ|) for f₀. Here the error is 1e-15.
+_fermi_nodes(d::FermiDirac, h) = (x = exp.(-12.5:h:log(45 + 2abs(_value(d.ξ)))); (x .^ 2, h .* x .^ 3 .* nu_f0.(Ref(d), x)))
+const _FERMI_NODES = _fermi_nodes(FermiDirac(), 0.2)
+function _energy_integral(g::G, y, d::FermiDirac) where {G}
+    ξ, y² = _value(d.ξ), y^2
+    X², W = d.ξ isa Float64 && iszero(ξ) ? _FERMI_NODES : _fermi_nodes(d, 0.4 / π * atan(π, abs(ξ)))
+    s = zero(eltype(W)) * zero(g(one(y²), y²))
+    @inbounds @simd for i in eachindex(X², W)
+        s += W[i] * g(X²[i], y²)
+    end
+    s
+end
+
+const F_massless = 7 * π^4 / 120   # nu_ρ_integral(0, FermiDirac(0)), exactly
 
 # thin backward-compatible wrappers (standard Fermi–Dirac)
 fermi_dirac_ρ(y) = nu_ρ_integral(y, FermiDirac())
 fermi_dirac_P(y) = nu_P_integral(y, FermiDirac())
-
-const F_massless = 7 * π^4 / 120   # nu_ρ_integral(0, FermiDirac(0)), exactly
 
 """
     degenerate_Neff_factor(ξ)
@@ -330,6 +336,36 @@ function warm_dark_matter(m_keV, Ω_wdm, Tcmb, h; T_ratio=nothing, dist::Neutrin
 end
 
 # --- Decaying dark matter ----------------------------------------------------
+
+"""
+    LightAxion
+
+A scalar field of mass `m` (eV) in the potential m²φ²/2, as `cosmology(Ω_axion = ..., m_axion = ...)` builds it. The field stands still while H > m. Later it swings, and its density
+falls as a⁻³ like that of cold matter, but it does not gather on scales below its Jeans length. The Klein-Gordon equation is solved until m = 100 H, for the background and
+for the perturbations; from there on both are averaged over the swings.
+"""
+struct LightAxion{T<:Real,I1,I2} <: Species
+    m::T            # eV
+    Ω::T            # today
+    B::T            # (ρ/ρ_c0)/(f² + p²), with f = φ/φ_start and p = φ̇/(m φ_start)
+    x_fluid::Float64    # ln a at m = 100 H; Inf if this has not happened yet
+    shift::T        # zero; carries the derivative of that moment
+    f::I1           # ln a -> f
+    p::I2
+end
+_is_field(s::LightAxion, a) = log(_value(a)) < s.x_fluid
+_field(s::LightAxion, a) = (x = log(a); (s.f(x), s.p(x)))
+function ρ_over_ρc0(s::LightAxion, a)
+    _is_field(s, a) || return s.Ω / a^3
+    f, p = _field(s, a)
+    s.B * (f^2 + p^2)
+end
+function w(s::LightAxion, a)
+    _is_field(s, a) || return zero(s.Ω)
+    f, p = _field(s, a)
+    (p^2 - f^2) / (p^2 + f^2)
+end
+_is_matter(s::LightAxion) = s.x_fluid < 0
 
 """
     DecayingCDM(Γ, lnρ) / DecayRadiation(lnρ)

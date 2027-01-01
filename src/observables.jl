@@ -36,9 +36,9 @@ _primordial_power(p, c::Cosmology, k) = p(k)
 Tabulated transfer function δ_m(k) at one redshift, ready to be turned into P(k).
 Built by [`matter_power_spectrum`](@ref).
 """
-struct MatterPowerSpectrum{C,T<:Real,I}
+struct MatterPowerSpectrum{C,Z<:Real,T<:Real,I}
     cosmo::C
-    z::Float64
+    z::Z
     logk::Vector{Float64}
     δm::Vector{T}      # transfer function, ℛ = 1 normalisation
     interp::I
@@ -46,7 +46,7 @@ end
 
 """
     bao_k_grid(rec, kmin, kmax; per_decade = 10, per_decade_bao = 70,
-               bao_center = 3.0, bao_width = 4.0)
+               bao_center = 3.0, bao_width = 6.0)
 
 Wavenumber grid with the sampling density boosted across the BAO region.
 
@@ -59,14 +59,17 @@ spectrum comes out visibly kinked -- the wiggles get aliased, not smoothed.
 CLASS solves this by varying the density (`perturbations.c`, and the defaults in
 `precisions.h`): 10 points per decade in general, rising to 70 per decade inside a
 window centred on 3·k_rec with logarithmic width 4, where k_rec = 2π/r_s(z_*). That
-window is exactly where the oscillations live, so the cost is paid only where it
-buys something.
+window is where the oscillations live. It is wider here, 6: with 4 the last wiggles near k = 0.4 are sampled too thinly and
+P(k) is off by up to 1.4e-4 between the nodes, with 6 by 3e-5.
 
-    dln k = ln10 / [ n_pk + (n_bao - n_pk)·(1 - tanh( ((ln k - ln(3 k_rec))/ln 4)^4 )) ]
+    dln k = ln10 / [ n_pk + (n_bao - n_pk)·(1 - tanh( ((ln k - ln(3 k_rec))/ln 6)^4 )) ]
 """
 function bao_k_grid(rec::RecombinationSolution, kmin, kmax;
-    per_decade=10.0, per_decade_bao=70.0, bao_center=3.0, bao_width=4.0)
+    per_decade=10.0, per_decade_bao=70.0, bao_center=3.0, bao_width=6.0)
 
+    _check_k_range(kmin, kmax)
+    _check_range("per_decade", per_decade, 0.1, 1e5)
+    _check_range("per_decade_bao", per_decade_bao, 0.1, 1e5)
     k_rec = _value(2π / sound_horizon(rec.cosmo, z_star(rec)))
     lnc = log(bao_center * k_rec)
     lnw = log(bao_width)
@@ -105,10 +108,11 @@ One Boltzmann solve per mode: this is the expensive step, and it is embarrassing
 parallel, so the modes are threaded.
 """
 function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
-    z=0.0, kmin=1e-4, kmax=10.0, nk=nothing, lmax_γ=25, lmax_ν=50,
+    z=0.0, kmin=nothing, kmax=10.0, nk=nothing, lmax_γ=25, lmax_ν=50,
     total::Bool=false,
     mg::Union{Nothing,HorndeskiFunctions}=nothing)
 
+    kmin = something(kmin, max(1e-4, sqrt(8 * max(_value(spatial_curvature_K(c)), 0.0))))
     # `total=true` sums cdm+baryon+massive-ν (total matter); the default cold
     # (cdm+baryon) spectrum is what the halo mass function and σ(R) want, while
     # HMcode's two-halo term wants the total. For massless ν the two coincide.
@@ -117,12 +121,18 @@ function matter_power_spectrum(c::Cosmology, rec::RecombinationSolution;
     z isa Real ? P[1] : P[:, 1]
 end
 
+_check_k_range(kmin, kmax) = 0 < kmin < kmax < Inf ||
+    throw(ArgumentError("need 0 < kmin < kmax, not kmin = $kmin and kmax = $kmax"))
+
 "Spectra `[z, kind]` at the redshifts `zs` of the density contrasts `kinds`, from one set of modes."
 function _matter_spectra(c, rec, zs, kinds; kmin, kmax, nk=nothing, lmax_γ=25, lmax_ν=50, mg=nothing)
+    _check_k_range(kmin, kmax)
+    nk === nothing || nk >= 2 || throw(ArgumentError("nk must be at least 2"))
     bg = BackgroundCache(c, rec)
     logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax)) :
            collect(range(log(kmin), log(kmax); length=nk))
-    δm = zeros(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), length(logk), length(zs), length(kinds))
+    δm = zeros(promote_type(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), eltype(zs), typeof(_mg_one(mg))),
+        length(logk), length(zs), length(kinds))
     as = scale_factor.(zs)
     saveat = sort!(unique!(vcat(log.(as) .- 0.01, log.(as))))
     _with_serial_blas() do
@@ -205,7 +215,7 @@ Fourier transform of a real-space spherical top hat,
 W(x) = 3(sin x - x cos x)/x³, with W(0) = 1.
 """
 function top_hat_window(x)
-    x < 1e-4 && return 1 - x^2 / 10          # the naive form loses all precision here
+    abs(x) < 1e-4 && return 1 - x^2 / 10          # the naive form loses all precision here
     3 * (sin(x) - x * cos(x)) / x^3
 end
 
@@ -223,14 +233,24 @@ function σ_R(P::MatterPowerSpectrum, R; rtol=1e-6)
     end
     # `transfer` is a different polynomial between any two nodes in ln(k). Give every node to the adaptive
     # integrator, so that it never fits one polynomial across a break in the derivatives.
-    sqrt(quadgk(integrand, _filter_nodes(P, R)...; rtol)[1])
+    σ² = quadgk(integrand, _filter_nodes(P, R)...; rtol)[1]
+    # below the grid δ ∝ k², so that Δ² ∝ k^(3+n_s) and the missing piece is about Δ²/4
+    missing_part = integrand(first(P.logk)) / 4
+    missing_part < 1e-3 * σ² || throw(ArgumentError(
+        "the spectrum starts at k = $(exp(first(P.logk))) per Mpc, too late for a radius of $(_value(R)) Mpc: lower kmin"))
+    sqrt(σ²)
 end
 
 """
 The nodes of `P` in ln k, continued to kR = 30 where the grid ends below that. The spectrum continues
 as δ ∝ ln k + const, unless it is cut off as that of warm dark matter, where δ falls at the end of the grid.
+Before k ≈ 1/Mpc it is not yet of that form, so a grid that ends there must itself reach kR = 3: σ₈ is then good to 1e-4,
+and off by up to 6% below.
 """
 function _filter_nodes(P::MatterPowerSpectrum, R)
+    _check_range("R", R, 0, Inf; open=true, hint="in Mpc")
+    exp(last(P.logk)) * 1.0001 >= min(3 / _value(R), 1.0) || throw(ArgumentError(
+        "the spectrum ends at k = $(exp(last(P.logk))) per Mpc, too early for a radius of $(_value(R)) Mpc: raise kmax to $(3 / _value(R))"))
     top, reach = last(P.logk), log(30 / _value(R))
     reach > top && abs(P.δm[end]) > abs(P.δm[end-1]) ? vcat(P.logk, range(top, reach; step=0.5)[2:end], reach) : P.logk
 end

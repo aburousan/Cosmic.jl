@@ -91,7 +91,7 @@ end
 5 log₁₀[(1+z_hel) D_M(z)/Mpc] + 25 + M.
 """
 function supernova_χ²(d::SupernovaData, c::Cosmology)
-    μ = map((z, zh) -> 5 * log10((1 + zh) * transverse_comoving_distance(c, z)) + 25, d.z, d.z_hel)
+    μ = @. 5 * log10((1 + d.z_hel) * $(transverse_comoving_distance(c, d.z))) + 25
     r = d.invL * (d.m .- μ)
     M = sum(r .* d.one) / sum(abs2, d.one)
     (χ²=sum(abs2, r .- M .* d.one), M=M)

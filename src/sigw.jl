@@ -118,6 +118,7 @@ For another particle content pass `g_factor(k)`, which multiplies today's radiat
 function sigw_spectrum(Pζ, c::Cosmology; kmin, kmax, nk=60,
     ks=exp.(range(log(kmin), log(kmax); length=nk)), g_factor=nothing, rtol=1e-4,
     plasma=nothing, kwargs...)
+    all(k -> Pζ(k) >= 0, ks) || throw(ArgumentError("the spectrum Pζ(k) must not be negative"))
     H = _sigw_plasma(plasma, c, kmax, g_factor)
     supp = _sigw_reach(Pζ, kmin, kmax)
     Ω = map(ks) do k
@@ -148,8 +149,9 @@ radiation, so that the expansion, BBN and the CMB all feel it.
 """
 sigw_ΔNeff(s::SIGWSpectrum, c::Cosmology) = _extra_Neff(s, Ω_γ(c), c.h)
 function _extra_Neff(s::SIGWSpectrum, Ωγ, h)
-    lnk = log.(s.k)
-    Ω = s.Ωh² ./ h^2
+    order = sortperm(s.k)
+    lnk = log.(s.k[order])
+    Ω = s.Ωh²[order] ./ h^2
     acc = 0.0
     for i in 1:(length(lnk)-1)
         acc += 0.5 * (Ω[i] + Ω[i+1]) * (lnk[i+1] - lnk[i])
@@ -170,10 +172,10 @@ end
 # spectrum by the curvature variance), and the *complete* f_NL² correction — the
 # disconnected "hybrid" (eq. 28) plus the two connected diagrams "Z" (eq. 30) and
 # "C" (eq. 37), the latter two by importance-sampled Monte Carlo. The total f_NL²
-# induced background is `sigw_hybrid + sigw_Z_connected + sigw_C_connected`. The
-# entire *disconnected* NG sector is also closed: the reducible f_NL⁴ term
-# (`sigw_f4_reducible`, eq. 42) and the loop g_NL tower (`sigw_gnl_reducible`,
-# eqs. 50/54/66). Still remaining: the *connected* higher-order diagrams —
+# induced background is `sigw_hybrid + sigw_Z_connected + sigw_C_connected`. Of the
+# higher orders it has the reducible f_NL⁴ term
+# (`sigw_f4_reducible`, eq. 42) and the g_NL loops on the legs (`sigw_gnl_reducible`,
+# eqs. 50/54/66). Still remaining: the other higher-order diagrams —
 # f_NL⁴ planar/non-planar (eqs. 44, 48) and g_NL² tri/ring, g_NL³ ring3
 # (eqs. 56–68) — each a 6–8D integral; their expressions live in the same
 # reference and reuse `_sigw_II` below.
@@ -224,8 +226,15 @@ function _sigw_support(Pζ, kmin, kmax; rel=1e-8, n=400)
     ps = _value.(Pζ.(ks))
     pmax = maximum(ps)
     pmax <= 0 && return (kmin, kmax)
-    idx = findall(≥(rel * pmax), ps)
-    isempty(idx) ? (kmin, kmax) : (ks[first(idx)], ks[last(idx)])
+    i, j = findfirst(≥(rel * pmax), ps), findlast(≥(rel * pmax), ps)
+    # the edges lie between two samples
+    inside(k) = _value(Pζ(k)) >= rel * pmax
+    edge(out, in_) = (for _ in 1:40
+            mid = sqrt(out * in_)
+            inside(mid) ? (in_ = mid) : (out = mid)
+        end;
+        in_)
+    i == 1 ? kmin : edge(ks[i-1], ks[i]), j == n ? kmax : edge(ks[j+1], ks[j])
 end
 
 """
@@ -304,7 +313,7 @@ with F_NL = 3/5 f_NL and 𝒞 the phase-space convolution above. Because the ter
 shares the Gaussian kernel, it is evaluated through the same fast (t,s)
 integrator (`_sigw_omega_ts`) rather than the stiff (u,v) form. `ksupp =
 (kmin, kmax)` is the curvature-spectrum support; pass a prebuilt `conv` closure
-(from [`_sigw_conv_table`](@ref)) to reuse the tabulation across wavenumbers.
+(from `_sigw_conv_table`) to reuse the tabulation across wavenumbers.
 This is the disconnected part of the f_NL² correction; the connected pieces are
 [`sigw_Z_connected`](@ref) and [`sigw_C_connected`](@ref) — the three sum to the
 full f_NL² term.
@@ -341,25 +350,29 @@ end
 end
 
 # Mean of `sample(rng)` over `N` draws on all threads, and its standard error. Rejected samples
-# are zero, and so are the rare ones that are not finite.
+# are zero, and so is one that is not finite, which may happen once in a while on the resonance.
 function _sigw_mean(sample, N, seed)
+    N > 0 || throw(ArgumentError("N is the number of samples, not $N"))
     nt = max(Threads.nthreads(), 1)
+    per = cld(N, nt)
     sums = fetch.(map(1:nt) do t
         Threads.@spawn begin
             rng = MersenneTwister(seed + t)
             s = s2 = zero(sample(copy(rng)))
-            for _ in 1:(N ÷ nt)
+            bad = 0
+            for _ in 1:per
                 val = sample(rng)
-                isfinite(_value(val)) || continue
+                isfinite(_value(val)) || (bad += 1; continue)
                 s += val
                 s2 += val^2
             end
-            s, s2
+            s, s2, bad
         end
     end)
-    n = nt * (N ÷ nt)
-    n == 0 && return (0.0, 0.0)
-    m, m2 = sum(first, sums) / n, sum(last, sums) / n
+    n = nt * per
+    bad = sum(last, sums)
+    bad <= 1e-5n || error("$bad of $n samples of the induced waves are not finite")
+    m, m2 = sum(first, sums) / n, sum(s -> s[2], sums) / n
     m, sqrt(max(_value(m2 - m^2), 0.0) / n)
 end
 @inline _sigw_cth(u, v) = clamp((1 + u^2 - v^2) / (2u), -1.0, 1.0)
@@ -417,15 +430,13 @@ The connected "C" contribution to the f_NL² induced-GW density during RD
 
     Ω_C = (2/3π)F_NL² ∫du dv du' dv' dφ₁ cos2φ₁ · I(u,v)I(u',v') · uv/(u'²v'²w³) · 𝒫_ζ(u'k)𝒫_ζ(v'k)𝒫_ζ(wk),
 
-with w = w₁₂ = |q−q'|/k (their eq. 38). Here the free momentum q = uk carries no
-direct spectrum leg, so the spectrum-leg importance sampling used for
-[`sigw_Z_connected`](@ref) is not enough; instead the third leg w is drawn ∝ 𝒫_ζ
-and the azimuth φ₁ is *solved* from its definition (|cosφ₁| ≤ 1 gates the sample),
-using |dw/dφ₁| = uu'sθsθ'|sinφ₁|/w. Sampling u', v', w ∝ 𝒫_ζ and u, v uniformly,
+with w = w₁₂ = |q−q'|/k (their eq. 38). The momentum q carries no spectrum of its own, but u v du dv dφ₁ = d³q/k³ is the
+volume element of q, and of q − q' at fixed q'. In the length w and the direction of q − q' all singular factors cancel. With
+u', v', w drawn ∝ 𝒫_ζ and the direction uniform on the sphere,
 
-    Ω_C = (4/3π)F_NL² A³ · E[cos2φ₁ · I(u,v)I(u',v') · v W_u W_v / (u'²v' w sθ sθ' |sinφ₁|)],
+    Ω_C = (8/3)F_NL² A³ · E[cos2φ₁ · I(u,v)I(u',v') / (u'v')],
 
-the expectation over all trials (rejected samples count as 0). Returns the
+with zero where k, q' and k − q' do not form a triangle. Returns the
 estimate and its 1σ Monte-Carlo error. Validated against the monochromatic
 collapse (independent 2D quadrature) as the spectrum narrows.
 """
@@ -434,29 +445,23 @@ function sigw_C_connected(Pζ, k; f_NL, ksupp, N=32_000_000, seed=4242, II=_sigw
     es = _sigw_support(Pζ, ksupp[1], ksupp[2])
     lnk, cdf, A = _sigw_lnk_cdf(Pζ, es[1], es[2])
     A > 0 || return (0.0, 0.0)
-    ulo = (es[1] / k) * 0.3
-    uhi = (es[2] / k) * 3.0
-    Wu = uhi - ulo
     m, err = _sigw_mean(N, seed) do rng
         q1, P1 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
         q2, P2 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
         q3, P3 = _sigw_draw(Pζ, lnk, cdf, rand(rng))
         up, vp, w = q1 / k, q2 / k, q3 / k
-        u = ulo + Wu * rand(rng)
-        Wv = (1 + u) - abs(1 - u)
-        v = abs(1 - u) + Wv * rand(rng)
-        ct = _sigw_cth(u, v)
-        st = sqrt(1 - ct^2)
+        cθ, φ = 2rand(rng) - 1, 2π * rand(rng)
+        sθ = sqrt(1 - cθ^2)
+        weight = P1 * P2 * P3
+        abs(1 - up) < vp < 1 + up || return zero(weight)
         ctp = _sigw_cth(up, vp)
-        stp = sqrt(1 - ctp^2)
-        cφ = (u^2 + up^2 - w^2 - 2u * up * ct * ctp) / (2u * up * st * stp)
-        # outside, no azimuth connects the three wavenumbers
-        inside = abs(cφ) < 1
-        sφ = sqrt(max(1 - cφ^2, 0.0))
-        val = II(u, v, up, vp) * v * Wu * Wv * P1 * P2 * P3 / (up^2 * vp * w * st * stp)
-        inside ? (2cφ^2 - 1) / sφ * val : zero(val)
+        # q with k along z and q' in the x-z plane
+        x, y, z = up * sqrt(1 - ctp^2) + w * sθ * cos(φ), w * sθ * sin(φ), up * ctp + w * cθ
+        across = x^2 + y^2
+        u, v = sqrt(across + z^2), sqrt(across + (1 - z)^2)
+        (x^2 - y^2) / across * II(u, v, up, vp) / (up * vp) * weight
     end
-    pref = (4 / (3π)) * F^2
+    pref = (8 / 3) * F^2
     (pref * m, _value(pref) * err)
 end
 
@@ -484,10 +489,12 @@ end
 """
     sigw_gnl_reducible(Pζ; kmin, kmax, g_NL, rtol = 1e-6)
 
-The full reducible (loop) g_NL rescaling of the Gaussian spectrum, summing the
-closed-form disconnected g_NL diagrams (arXiv:2308.07155 eqs. 50, 54, 66):
+Change of the Gaussian spectrum by the g_NL loops on its legs. With ζ³ = :ζ³: + 3Aζ every leg is multiplied
+by 1 + 3GA, which gives
 
-    Ω_g_NL,red(k) = (12 G A + 54 G²A² + 108 G³A³) · Ω_g(k),
+    Ω_g_NL,red(k) = [(1 + 3GA)⁴ - 1] · Ω_g(k),
+
+the closed-form diagrams of arXiv:2308.07155 (12GA + 54G²A² + 108G³A³, eqs. 50, 54, 66) and the next order,
 
 with G = 9/25 g_NL and A = ∫𝒫_ζ dln k. Returns that multiplicative factor. The
 linear term alone is [`sigw_gnl_factor`](@ref) (what `sigw_spectrum_ng` uses); the
@@ -497,7 +504,7 @@ function sigw_gnl_reducible(Pζ; kmin, kmax, g_NL, rtol=1e-6)
     A = quadgk(lnp -> Pζ(exp(lnp)), log(kmin), log(kmax); rtol)[1]
     G = (9 / 25) * g_NL
     GA = G * A
-    12 * GA + 54 * GA^2 + 108 * GA^3
+    (1 + 3GA)^4 - 1
 end
 
 """
@@ -527,7 +534,7 @@ the linear-g_NL rescaling. The flags add the further validated contributions:
     completing the full f_NL² correction;
   * `f4` — the disconnected f_NL⁴ [`sigw_f4_reducible`](@ref);
   * `gnl_loops` — the full loop g_NL tower [`sigw_gnl_reducible`](@ref)
-    (12GA+54G²A²+108G³A³) in place of the linear rescaling.
+    in place of the linear rescaling.
 
 `kmin`/`kmax` are the curvature-spectrum support. Still not included: the
 connected higher-order diagrams (f_NL⁴ planar/non-planar, g_NL² tri/ring,
@@ -551,6 +558,7 @@ function sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk=40,
         (1 + gfac) * a * b + F² * (ca * b + cb * a) + (f4 ? F²^2 * ca * cb : 0.0)
     end
     connected = connected && f_NL != 0
+    all(k -> Pζ(k) >= 0, ks) || throw(ArgumentError("the spectrum Pζ(k) must not be negative"))
     H = _sigw_plasma(plasma, c, kmax, g_factor)
     supp = _sigw_reach(Pζ, kmin, kmax)
     Ω = map(ks) do k
@@ -560,7 +568,8 @@ function sigw_spectrum_ng(Pζ, c::Cosmology; kmin, kmax, nk=40,
                                 sigw_C_connected(Pζ, k; f_NL, ksupp, N)[1])
             return Ωk * _gw_dilution(c, k, g_factor)
         end
-        lo, hi = max(supp[1], 1e-3k), min(supp[2], 80k)
+        # a leg 𝒞 is the sum of two wavevectors of the spectrum: anything up to twice the largest
+        lo, hi = f_NL == 0 ? (max(supp[1], 1e-3k), min(supp[2], 80k)) : (1e-3k, min(2supp[2], 80k))
         reach = connected ? (1e-3k, max(hi, 3ksupp[2] + k)) : (lo, hi)
         reach[2] > reach[1] || return 0.0
         K = sigw_kernel(H, k, reach; kwargs...)

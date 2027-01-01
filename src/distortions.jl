@@ -17,7 +17,7 @@ redshift-dependent branching ratios J_T(z), J_y(z), J_μ(z) and the residual PCA
 eigenvectors E_k(z) -- the projection of G_th onto the orthonormalised
 (G, M, Y_SZ) spectral basis (Chluba & Jeong 2014, App. A) -- are shipped in
 `data/FIRAS_branching_ratios.dat`, and the matching spectral shapes in
-`data/FIRAS_distortions_shapes.dat`. These are cosmology-independent.
+`data/FIRAS_distortions_shapes.dat`. They were computed for a standard baryon density and expansion history.
 
 The heating history is computed here from first principles: Silk damping of
 acoustic modes (reproducing CLASS's `noninjection_rate_acoustic_diss` integrand
@@ -27,8 +27,8 @@ The distortion amplitudes are then
 
     X = ∫ dz  J_X(z)  (dQ/dz)/ργ,    X ∈ {g, y, μ, residual_k}
 
-Validated against CLASS 3.3.4 (`sd_branching_approx = exact`) for the Planck 2018
-cosmology: μ = 2.09e-8 vs 1.94e-8 (8%), y = 3.38e-9 vs 3.47e-9 (3%). The
+CLASS 3.3.4 (`sd_branching_approx = exact`) gives the same μ and y to 0.03% and the same residual
+amplitudes to 0.3%. The
 temperature shift g is UV-sensitive (it draws on the thermalization-era heating
 above z ≈ 1e6, where CLASS switches to a separate WKB treatment) and is reproduced
 only approximately; it is a monopole shift, absorbed into the definition of T_CMB,
@@ -54,6 +54,9 @@ end
 """
 Branching ratios J_T(z), J_y(z), J_μ(z) and residual eigenvectors E_k(z), as
 interpolants over log(1+z). Columns of the data file: z, J_T, J_y, J_μ, E_1..E_6.
+
+The eigenvectors of the file are unit vectors over its rows, and the signals S_k contain the step Δln z of
+these rows. As functions under an integral over ln z the eigenvectors are therefore E_k/Δln z.
 """
 function _branching()
     if _BRANCHING[] === nothing
@@ -61,6 +64,7 @@ function _branching()
         lnz = log.(M[:, 1] .+ 1)
         itp(col) = interpolate((lnz,), M[:, col], Gridded(Linear()))
         nE = size(M, 2) - 4
+        M[:, 5:end] ./= log(M[2, 1] / M[1, 1])
         _BRANCHING[] = (
             z=M[:, 1], zmin=M[1, 1], zmax=M[end, 1],
             J_T=itp(2), J_y=itp(3), J_mu=itp(4),
@@ -71,20 +75,29 @@ function _branching()
 end
 
 """
-Spectral shapes G_T(ν), Y_SZ(ν), M_μ(ν) and residual signals S_k(ν), as
+Change of the intensity 2hν³/c² n(x) in 10⁻²⁶ W/(m² Hz sr), x = hν/kT, for a unit temperature shift g, distortion y and
+chemical potential μ. μ is at fixed photon number, which takes the 1/2.1923 = π²/18ζ(3).
+"""
+function _distortion_shapes(ν_GHz, Tcmb)
+    K = Constants
+    x = 2π * K.ħ_SI * ν_GHz * 1e9 / (K.k_B_SI * Tcmb)
+    G = 1e26 * 4π * K.ħ_SI * (ν_GHz * 1e9)^3 / K.c_SI^2 * x * exp(-x) / expm1(-x)^2
+    (G=G, Y=G * (x * coth(x / 2) - 4), M=G * (π^2 / (18 * K.ζ3) - 1 / x))
+end
+
+"Temperature (K) of the CMB for which the residual signals are tabulated."
+const _SHAPES_TCMB = 2.7255
+
+"""
+Residual signals S_k(ν) for the CMB of temperature `_SHAPES_TCMB`, as
 interpolants over frequency in GHz. Units: 10⁻¹⁸ W/(m² Hz sr).
 """
 function _shapes()
     if _SHAPES[] === nothing
         M = _read_class_dat(joinpath(_DATA_DIR, "FIRAS_distortions_shapes.dat"))
         ν = M[:, 1]
-        itp(col) = interpolate((ν,), M[:, col], Gridded(Linear()))
         nS = size(M, 2) - 4
-        _SHAPES[] = (
-            ν=ν, νmin=ν[1], νmax=ν[end],
-            G_T=itp(2), Y_SZ=itp(3), M_mu=itp(4),
-            S=[itp(4 + k) for k in 1:nS], nS=nS,
-        )
+        _SHAPES[] = (νmin=ν[1], νmax=ν[end], S=[_smooth_table(ν, M[:, 4+k]) for k in 1:nS], nS=nS)
     end
     _SHAPES[]
 end
@@ -113,12 +126,16 @@ reproducing CLASS's `noninjection_rate_acoustic_diss` integrand exactly
     Δ²_ℛ = A_s (k/k_pivot)^(n_s-1)                  dimensionless primordial spectrum
     𝒟(z) = 1/(H κ̇) · [16/15 + R²/(1+R)] / [6(1+R)]   how fast the damping scale sweeps
 
-k_D grows as the diffusion length, so the heating at redshift z probes P(k) at
+k_D falls as the diffusion length grows, so the heating at redshift z probes P(k) at
 k ≈ k_D(z). In the μ era that is k ~ 10²–10⁴ /Mpc -- scales no other observable
 reaches, which is why a μ measurement constrains inflation.
+
+The baryons that move with the light make the waves slower, and the energy of a wave, like its frequency times its conserved
+action, falls as (1+R)^(-1/2). This factor is left out in CLASS; `baryon_loading = false` leaves it out here too.
 """
 function silk_heating_rate(c::Cosmology, rec::RecombinationSolution, z;
-    kmin=0.12, kmax=1.0e6)
+    kmin=0.12, kmax=1.0e6, baryon_loading=true)
+    _check_recombination(c, rec)
     a = scale_factor(z)
     R = R_baryon(c, a)
     Hz = H_Mpc(c, a)                       # proper H in 1/Mpc
@@ -143,7 +160,7 @@ function silk_heating_rate(c::Cosmology, rec::RecombinationSolution, z;
     # cap u = 10 is where e^{-2u²} ≈ 1e-87; nothing physical lives beyond it.
     integrand(u) = begin
         k = u * kD
-        4 * A^2 * k * primordial_power(c, k) * exp(-2 * u^2) * 𝒟 * kD
+        4 * A^2 * k * primordial_power(c, k) * exp(-2 * u^2) * 𝒟 * kD / (baryon_loading ? sqrt(1 + R) : 1)
     end
     lo = kmin / kD
     hi = min(kmax / kD, 10.0)
@@ -162,6 +179,7 @@ Photon diffusion (Silk) wavenumber k_D, in CLASS's k_D = 2π/r_d normalisation
 Checked against CLASS's `r_d` (index_th_r_d): agrees to <0.5% across 10³ < z < 10⁶.
 """
 function damping_scale(c::Cosmology, rec::RecombinationSolution, a; rtol=1e-6)
+    _check_recombination(c, rec)
     integrand(a′) = begin
         z′ = redshift(a′)
         R = R_baryon(c, a′)
@@ -181,13 +199,22 @@ baryons cool adiabatically as (1+z)² and, while Compton coupling holds, drain h
 from the photons: the one guaranteed source of the opposite sign to Silk damping.
 
     (dQ/dz)/ργ = -(3/2) N_tot k_B T_γ / ργ · 1/(1+z),   N_tot = nₑ + n_H + n_He
+
+Dark matter that scatters on the gas takes heat from it in the same way, for each particle 2T_χ - dT_χ/dln(1+z) in place of T_γ.
 """
 function adiabatic_cooling_rate(c::Cosmology, rec::RecombinationSolution, z)
+    _check_recombination(c, rec)
     T_γ = c.Tcmb * (1 + z)
     ργ_SI = Constants.a_rad_SI * T_γ^4
     nH = n_H_of_z(c, z)
     N_tot = nH * (1 + f_He(c) + x_e(rec, z))
-    -(3 / 2) * N_tot * Constants.k_B_SI * T_γ / ργ_SI / (1 + z)
+    heat = N_tot * T_γ
+    if rec.dm !== nothing
+        l = log(1 + z)
+        heat += Ω_c(c) * Constants.ρ_crit_SI(c.h) * (1 + z)^3 * Constants.c_SI^2 / (rec.dm.model.m * _GeV_SI) *
+                (2 * T_dark_matter(rec, z) - ForwardDiff.derivative(l -> T_dark_matter(rec, expm1(l)), l))
+    end
+    -(3 / 2) * heat * Constants.k_B_SI / ργ_SI / (1 + z)
 end
 
 """
@@ -198,6 +225,7 @@ While the gas is ionized all the deposited energy ends in the photons; later onl
 that heats the gas, (1 + 2x_e)/3, is counted.
 """
 function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z)
+    _check_recombination(c, rec)
     inj = rec.injection
     _has_injection(inj) || return 0.0
     # the barrier keeps the compiler from unrolling nested adaptive integrals, which takes minutes
@@ -209,15 +237,15 @@ function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z)
 end
 
 """
-    heating_rate(c, rec, z; silk = true, cooling = true, nuclear = true, injection = true)
+    heating_rate(c, rec, z; silk = true, cooling = true, nuclear = true, injection = true, baryon_loading = true)
 
 Total fractional heating rate (dQ/dz)/ρ_γ: the guaranteed sources and the energy injection
 of `rec`.
 """
 function heating_rate(c::Cosmology, rec::RecombinationSolution, z;
-    silk=true, cooling=true, nuclear=true, injection=true, nuclear_history=nothing)
+    silk=true, cooling=true, nuclear=true, injection=true, nuclear_history=nothing, baryon_loading=true)
     q = injection ? injection_heating_rate(c, rec, z) : 0.0
-    silk && (q += silk_heating_rate(c, rec, z))
+    silk && (q += silk_heating_rate(c, rec, z; baryon_loading))
     cooling && (q += adiabatic_cooling_rate(c, rec, z))
     nuclear && (q += nuclear_heating_rate(c, rec, z; history=nuclear_history))
     q
@@ -226,7 +254,7 @@ end
 # --- Distortion amplitudes --------------------------------------------------
 
 """
-    distortion_amplitudes(c, rec; silk = true, cooling = true, nuclear = true, injection = true)
+    distortion_amplitudes(c, rec; silk = true, cooling = true, nuclear = true, injection = true, baryon_loading = true)
 
 Compute all spectral-distortion amplitudes at once by convolving the heating
 history with the exact branching ratios:
@@ -240,7 +268,7 @@ linear between the rows of the table, so each interval gets its own Gauss rule o
 points, shared by all the components.
 """
 function distortion_amplitudes(c::Cosmology, rec::RecombinationSolution;
-    silk=true, cooling=true, nuclear=true, injection=true, order=3)
+    silk=true, cooling=true, nuclear=true, injection=true, baryon_loading=true, order=3)
     br = _branching()
     nh = nuclear ? trace_nuclear_history(c, rec) : nothing
     l = log.(br.z .+ 1)
@@ -248,11 +276,11 @@ function distortion_amplitudes(c::Cosmology, rec::RecombinationSolution;
     lz = [(l[i] + l[i+1] + (l[i+1] - l[i]) * t) / 2 for i in 1:length(l)-1 for t in x]
     wz = [(l[i+1] - l[i]) / 2 * t for i in 1:length(l)-1 for t in w]
     q = zeros(typeof(first(wz) * heating_rate(c, rec, exp(lz[1]) - 1; silk, cooling, nuclear, injection,
-        nuclear_history=nh)), length(lz))
+        baryon_loading, nuclear_history=nh)), length(lz))
     Threads.@threads for i in eachindex(lz)
         z = exp(lz[i]) - 1
         q[i] = wz[i] * (z + 1) * heating_rate(c, rec, z; silk, cooling, nuclear, injection,
-            nuclear_history=nh)
+            baryon_loading, nuclear_history=nh)
     end
     conv(J) = sum(J(lz[i]) * q[i] for i in eachindex(lz))
     (g=conv(br.J_T), y=conv(br.J_y), μ=conv(br.J_mu), residual=[conv(Ek) for Ek in br.E])
@@ -281,16 +309,23 @@ The spectral distortion ΔI(ν) in 10⁻²⁶ W/(m² Hz sr), summing every compo
 
 The residual sum Σ μ_k S_k is the r-type distortion -- the part of the signal that
 is neither a pure μ, y, nor temperature shift, and which distinguishes energy-
-release *histories* rather than just totals. `ν_GHz` may be a scalar or array.
+release *histories* rather than just totals. Its signals S_k are tabulated for 68 to 639 GHz at 2.7255 K, and in
+hν/kT for another temperature; other frequencies are an error. `ν_GHz` may be a scalar or array.
 `y_late` adds the distortion by hot gas in the late universe, from [`late_y_distortion`](@ref),
 for non-relativistic electrons.
 """
 function distortion_spectrum(c::Cosmology, rec::RecombinationSolution, ν_GHz; y_late=0.0, kws...)
     amp = distortion_amplitudes(c, rec; kws...)
     sh = _shapes()
-    # Shapes are in 1e-18 W/m²/Hz/sr; convert to the 1e-26 units of ΔI (×1e8).
-    _one(ν) = 1e8 * (amp.g * sh.G_T(ν) + (amp.y + y_late) * sh.Y_SZ(ν) + amp.μ * sh.M_mu(ν) +
-                     sum(amp.residual[k] * sh.S[k](ν) for k in 1:sh.nS))
+    t = c.Tcmb / _SHAPES_TCMB
+    function _one(ν)
+        s = _distortion_shapes(ν, c.Tcmb)
+        sh.νmin <= ν / t <= sh.νmax || throw(ArgumentError(
+            "the residual distortion is tabulated from $(sh.νmin * t) to $(sh.νmax * t) GHz, not at $ν"))
+        # the table is in 1e-18 W/m²/Hz/sr
+        amp.g * s.G + (amp.y + y_late) * s.Y + amp.μ * s.M +
+        1e8 * t^3 * sum(amp.residual[k] * sh.S[k](ν / t) for k in 1:sh.nS)
+    end
     ν_GHz isa Number ? _one(ν_GHz) : _one.(ν_GHz)
 end
 
@@ -299,15 +334,17 @@ end
 """
     firas_chi2(c, rec; kws...)
 
-χ² of the predicted distortion against the COBE/FIRAS null result (Fixsen et al.
-1996): Σ_i [ΔI(ν_i)/σ_i]². A ΛCDM distortion is ~4 orders of magnitude below the
+Size of the predicted distortion in units of the COBE/FIRAS errors (Fixsen et al.
+1996): Σ_i [ΔI(ν_i)/σ_i]², at the best temperature of the blackbody, which is fitted to the same data. The
+correlations between the channels and the Galactic foreground, also fitted there, are not included. A ΛCDM distortion is ~4 orders of magnitude below the
 FIRAS noise, so this is ≪ 1 -- FIRAS does not constrain standard cosmology, which
 is exactly why a next-generation spectrometer (PIXIE) is the goal.
 """
 function firas_chi2(c::Cosmology, rec::RecombinationSolution; kws...)
     f = _firas()
-    ΔI = distortion_spectrum(c, rec, f.ν; kws...)
-    sum((ΔI ./ f.σ) .^ 2)
+    G = [_distortion_shapes(ν, c.Tcmb).G for ν in f.ν] ./ f.σ
+    ΔI = distortion_spectrum(c, rec, f.ν; kws...) ./ f.σ
+    sum(abs2, ΔI .- G .* (sum(ΔI .* G) / sum(abs2, G)))
 end
 
 # Observational limits, for convenience.

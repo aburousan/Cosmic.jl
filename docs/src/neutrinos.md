@@ -17,21 +17,21 @@ with neutrino oscillations in vacuum and in the plasma, and the complete two-bod
 electrons and positrons, annihilation, and scattering among neutrinos, with the full flavour structure and
 Pauli blocking. The plasma has its QED pressure to ``O(e^3)`` (`qed_pressure`). The oscillations are far faster
 than expansion and collisions and are averaged, which Froustey, Pitrou & Volpe
-([arXiv:2008.01074](https://arxiv.org/abs/2008.01074)) found to change ``N_{\rm eff}`` by ``10^{-6}``.
+([arXiv:2008.01074](@cite Froustey:2020mcq)) found to change ``N_{\rm eff}`` by ``10^{-6}``.
 
 | | ``N_{\rm eff}``, no oscillations | with oscillations |
 |---|---|---|
 | Cosmic.jl, parameters of Froustey et al. | 3.0433 | 3.0439 |
 | Froustey et al. (2020), table 1 | 3.0434 | 3.0440 |
 | Cosmic.jl, default parameters | | 3.04393 |
-| Bennett et al. ([arXiv:2012.02726](https://arxiv.org/abs/2012.02726)) | 3.04341 | 3.04398 |
+| Bennett et al. ([arXiv:2012.02726](@cite Bennett:2020zkv)) | 3.04341 | 3.04398 |
 
 The effective temperatures of the three flavours agree with Froustey et al. to all five digits they print. The
 result changes by ``10^{-6}`` with the number of momenta, the quadrature, the tolerance and the initial temperature.
 QED corrections to the weak rates themselves are not included. They were once estimated at ``-0.001``. Two later calculations
 find much less: ``+8\times10^{-5}`` with all diagrams and massless electrons
-([arXiv:2412.03958](https://arxiv.org/abs/2412.03958)), and ``-3\times10^{-5}`` or smaller for the largest class of diagrams with the electron mass
-([arXiv:2402.18481](https://arxiv.org/abs/2402.18481)).
+([arXiv:2412.03958](@cite Jackson:2024gtr)), and ``-3\times10^{-5}`` or smaller for the largest class of diagrams with the electron mass
+([arXiv:2402.18481](@cite Drewes:2024wbw)).
 
 The solution for the default parameters is shipped (`standard_qke_history`). Nucleosynthesis takes its expansion rate,
 its clock and the spectrum of ``\nu_e`` from it, and so does ``g_*(T)`` below 10 MeV. Versions up to 0.4.1 used
@@ -46,6 +46,38 @@ h = neutrino_decoupling(Δm²31 = -2.45e-3)
 qke_neff(h)
 bbn(ω_b = 0.02242, qke_history = h)
 ```
+
+### Fewer neutrinos than three
+
+A particle that gives its energy to electrons or photons after the neutrinos have left them lowers ``N_{\rm eff}``. `neutrino_decoupling` takes two
+kinds. A `ThermalRelic(m, g)` stays in equilibrium with the plasma while it disappears; a `DecayingRelic(mY, τ)` is out of
+equilibrium and decays:
+
+```julia
+h = neutrino_decoupling(relics = (ThermalRelic(6.0, 2),))             # a complex scalar of 6 MeV
+qke_neff(h)
+bbn(ω_b = 0.02242, qke_history = h)
+```
+
+Nucleosynthesis then has the distorted neutrino spectra, the energy of the particle and the dilution of the baryons. Codes that give the neutrinos a
+temperature find less helium for particles of a few MeV, and so does this one if the spectra are replaced by thermal ones
+with the same energy. For a complex scalar of 2, 3, 4, 6 and 8 MeV together with a vector 2.01 times as heavy the change of ``Y_p`` is then
+-0.0013, -0.0011, -0.0007, -0.0002 and 0.0000, and PRyMordial has -0.0014, -0.0012, -0.0007, -0.0002 and 0.0000. With the
+spectra as they are solved it is -0.0003, +0.0004, +0.0012, +0.0018 and +0.0017.
+
+The reason is the shape of the spectra. Electrons and positrons at the higher temperature of the plasma refill the energetic neutrinos first, and
+these turn protons into neutrons. A separate calculation confirms it. It takes the solved spectra and integrates the
+weak rates and the neutron fraction on its own. For a scalar of 4, 6 and 8 MeV alone:
+
+| change of ``Y_p`` | 4 MeV | 6 MeV | 8 MeV |
+|---|---|---|---|
+| solved minus thermal spectra, here | 0.00119 | 0.00147 | 0.00145 |
+| the same, separate calculation | 0.00122 | 0.00150 | 0.00148 |
+| with the scalar minus without, here | -0.0004 | +0.0006 | +0.0010 |
+| the same, separate calculation | -0.0008 | +0.0003 | +0.0008 |
+
+The separate calculation has recoil and weak magnetism of the nucleons but no radiative corrections, and ends at a fixed temperature of 0.073 MeV. The last two rows
+need weak magnetism: without it the separate calculation is lower by 0.0015 in place of 0.0002 to 0.0004. The spectra themselves are those of this package in both.
 
 `load_flavor_density_history` reads the output of FortEPiaNO into the same form, for example for sterile neutrinos.
 

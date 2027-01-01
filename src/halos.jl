@@ -103,7 +103,7 @@ function halo_mass_function(c::Cosmology, P::MatterPowerSpectrum, M;
     model::Symbol=:sheth_tormen, δc=1.686, Δ=200.0)
     f = model === :tinker ? _tinker(P.z, Δ) : ν -> _multiplicity(ν, model)
     σ, slope = _σ_and_slope(P, _R_of_M(c, M))
-    _ρ_halo(c) / M * f(δc / σ) * slope / 3
+    _ρ_halo(c) / M * f(δc / σ) * abs(slope) / 3
 end
 
 function _multiplicity(ν, model::Symbol)
@@ -122,6 +122,14 @@ const _TINKER = [0.589 0.585 0.544 0.543 0.564 0.623 0.637 0.673 0.702
     -0.729 -0.789 -0.910 -1.05 -1.20 -1.26 -1.45 -1.50 -1.49
     -0.243 -0.261 -0.261 -0.273 -0.278 -0.301 -0.301 -0.319 -0.336]
 
+"Bias of halos of peak height ν, Tinker et al. (2010), eq. 6 and table 2."
+function _tinker_bias(Δ)
+    y = log10(Δ)
+    e = exp(-(4 / y)^4)
+    A, p, C = 1 + 0.24y * e, 0.44y - 0.88, 0.019 + 0.107y + 0.19e
+    ν -> 1 - A * ν^p / (ν^p + 1.686^p) + 0.183 * ν^1.5 + C * ν^2.4
+end
+
 """
 ν f(ν) of Tinker et al. (2010), eqs. 8-12. The amplitude makes matter unbiased against itself,
 ∫ b f dν = 1 with the bias of their eq. 6. The redshift dependence stops at z = 3, as they advise.
@@ -134,10 +142,10 @@ function _tinker(z, Δ)
     a = 1 + min(z, 3.0)
     β, γ, φ, η = ((1 - t) * _TINKER[j, i] + t * _TINKER[j, i+1] for j in 1:4) .* (a^0.20, a^-0.01, a^-0.08, a^0.27)
     f(ν) = (1 + (β * ν)^(-2φ)) * ν^(2η) * exp(-γ * ν^2 / 2)
-    e = exp(-(4 / y)^4)
-    A, p, C = 1 + 0.24y * e, 0.44y - 0.88, 0.019 + 0.107y + 0.19e
-    b(ν) = 1 - A * ν^p / (ν^p + 1.686^p) + 0.183 * ν^1.5 + C * ν^2.4
-    norm = _integral(x -> (ν = exp(x); ν * b(ν) * f(ν)), -60.0, 3.0; rtol=1e-8)
+    b = _tinker_bias(Δ)
+    # below the lower limit b f = ν^{2η}, which at large z and Δ falls off very slowly
+    lo = -60.0
+    norm = _integral(x -> (ν = exp(x); ν * b(ν) * f(ν)), lo, 3.0; rtol=1e-8) + exp((1 + 2η) * lo) / (1 + 2η)
     ν -> ν * f(ν) / norm
 end
 
@@ -147,8 +155,8 @@ end
 _nfw_mass(x) = log1p(x) - x / (1 + x)
 
 """
-Thermal energy of the electrons in a halo of mass `M` (M⊙, inside 200 times the critical density),
-4π ∫ P_e r² dr in J, out to `r_out` virial radii. Pressure of Battaglia et al. (2012, arXiv:1109.3711),
+Volume integral of the electron pressure in a halo of mass `M` (M⊙, inside 200 times the critical density),
+4π ∫ P_e r² dr in J (2/3 of their thermal energy), out to `r_out` virial radii. Pressure of Battaglia et al. (2012, arXiv:1109.3711),
 eqs. 10-11 and table 1; virial radius of Bryan & Norman through an NFW halo with the concentration
 of Duffy et al. (2008, arXiv:0804.2486), table 1.
 """
@@ -213,7 +221,7 @@ function late_y_distortion(c::Cosmology, rec::RecombinationSolution; zmax=6.0, M
         density = sum(eachindex(m)) do j
             M = Mmin * exp(S * (1 + m[j]) / 2)
             σ, slope = _σ_and_slope(P, _R_of_M(c, M))
-            wm[j] * S / 2 * _ρ_halo(c) / M * multiplicity(1.686 / σ) * slope / 3 * _halo_pressure(c, M, z; r_out)
+            wm[j] * S / 2 * _ρ_halo(c) / M * multiplicity(1.686 / σ) * abs(slope) / 3 * _halo_pressure(c, M, z; r_out)
         end
         w[i] * L / 2 * f(z) * density * (1 + z)^3 / K.Mpc_SI^3
     end

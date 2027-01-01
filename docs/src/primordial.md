@@ -36,7 +36,9 @@ truncation anywhere, so any feature the potential imprints appears in
 ``\Delta^2_\mathcal{R}(k)`` with its true shape. Tensors are evolved the same
 way for ``\Delta^2_t(k)`` and ``r``. For the workhorse ``m^2\phi^2`` test the
 exact evolution lands on the slow-roll attractor predictions to 0.03% in
-``n_s``.
+``n_s``. Power-law inflation, which has an exact solution, is reproduced to ``10^{-4}`` for any constant speed of sound.
+Up to version 0.6.0 modes with ``c_s<1`` started too late, and amplitudes at high ``k`` fell below the tolerance of the
+integrator; spectra computed with them should be recomputed.
 
 An effective sound speed ``c_s(N)`` (the EFT-of-inflation quadratic action,
 ``z = a\sqrt{2\varepsilon}/c_s``) can be supplied for models with non-trivial

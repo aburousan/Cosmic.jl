@@ -251,8 +251,11 @@ sections 6.1 and 6.3 of Mead et al. (2020): active nuclei expel gas from haloes,
 k ~ 1 to 10 h/Mpc, and stars raise it at smaller scales. Without it the matter only feels gravity.
 """
 function hmcode_power(P::MatterPowerSpectrum; P_total::MatterPowerSpectrum=P, logT_AGN=nothing)
+    logT_AGN === nothing || _check_range("logT_AGN", logT_AGN, 7, 9; hint="it is log₁₀ of a temperature in kelvin, fitted from 7.6 to 8.0")
     c = P.cosmo
     z = P.z
+    P_total.z == z && _same_universe(P_total.cosmo, c) || throw(ArgumentError(
+        "P and P_total must be the spectra of one cosmology at one redshift"))
     a = scale_factor(z)
     Ω_mν = sum(ρ_over_ρc0(s, 1.0) - 3P_over_ρc0(s, 1.0)
         for s in c.species if s isa MassiveNeutrinos && !_is_warm(s); init=0.0)

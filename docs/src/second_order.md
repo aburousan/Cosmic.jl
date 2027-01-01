@@ -28,7 +28,7 @@ Every quantity is expanded as ``X = \bar X + X^{(1)} + X^{(2)}/2``. A second-ord
 source quadratic in the first-order solutions. The metric (scalars, vectors and tensors), photon
 intensity and polarization, neutrinos, baryons, cold dark matter and the free electrons are
 evolved together from the radiation era to today. The equations are those of
-[Pettinari's thesis](https://arxiv.org/abs/1405.2280). There is no tight-coupling, streaming or
+[Pettinari's thesis](@cite Pettinari:2013ieg). There is no tight-coupling, streaming or
 fluid approximation: the implicit solver is stable without them.
 
 Massive neutrinos are not in the thesis. Their distribution ``f = \bar f + F + G/2`` is followed at
@@ -51,12 +51,12 @@ differenced between nodes.
 
 The electron density has its own perturbation, computed with the hydrogen model of the
 background recombination, following
-[Senatore, Tassev & Zaldarriaga](https://arxiv.org/abs/0812.3652).
+[Senatore, Tassev & Zaldarriaga](@cite Senatore:2008vi).
 
 The observed temperature is
 
 - the second-order sources along unperturbed paths, in the variable ``\ln(1+\Delta)`` of
-  [Huang & Vernizzi](https://arxiv.org/abs/1212.3573),
+  [Huang & Vernizzi](@cite Huang:2012ub),
 - **time delay**: ``\Phi+\Psi`` along the way moves the points of emission along the ray,
 - **lensing**: it also moves them across the ray, and turns the direction of emission.
 
@@ -68,7 +68,7 @@ usually treated as a separate signal.
 At second order the temperature needs a definition, because scattering distorts the spectrum. Here it is
 the bolometric one: ``\Delta T/T`` is the change of the fourth root of the total brightness, and E belongs to the
 matrix ``\Theta_{ab}`` whose fourth power ``(1+\Theta)^4`` is the polarized brightness
-([Fidler et al.](https://arxiv.org/abs/1401.3296), section 3.2). A region that looks hotter by ``\Delta T/T`` then has
+([Fidler et al.](@cite Fidler:2014oda), section 3.2). A region that looks hotter by ``\Delta T/T`` then has
 its T and E patterns enhanced by the same factor. Versions 0.4.0 and 0.4.1 used brightness units for E and
 temperature units for T; their bispectra and ``f_{\rm NL}`` with E must be recomputed.
 
@@ -95,12 +95,12 @@ limit is used.
   separately and largely cancel, for example ``1.734-1.892=-0.158`` at ``\ell=100``, where the exact
   answer is ``-0.158``.
 * **Squeezed triangles.** For ``\ell_1\ll\ell_2,\ell_3`` the long mode rescales angles and temperatures, and the bispectrum is
-  known from the power spectrum ([Lewis](https://arxiv.org/abs/1204.5018)). A fit of
+  known from the power spectrum ([Lewis](@cite Lewis:2012tc)). A fit of
   ``a\,C_{\ell_1}^{TT}\,2C_\ell + b\,C^{T\zeta}_{\ell_1}\,\mathrm d(\ell^2C_\ell)/(\ell\,\mathrm d\ell)`` to
   ``b_{\ell_1\ell\ell}`` for ``100\le\ell\le1900`` gives ``a=1.05, 1.07, 1.09`` and ``b=0.99, 0.99, 1.00`` for ``\ell_1=4,6,10``,
   where the formula has ``a=b=1`` up to corrections that grow with ``\ell_1``. This includes the displacement of the sources by the time
   delay. Without it ``a`` is 2.0, so the straight-path bispectrum alone does not have the right limit, as
-  [Huang & Vernizzi](https://arxiv.org/abs/1311.6105) also found. TEE follows the same formula to about 0.01 of
+  [Huang & Vernizzi](@cite Huang:2013qua) also found. TEE follows the same formula to about 0.01 of
   the local shape with ``f_{\rm NL}=5`` for ``\ell\le200``, and to 0.03 up to 280.
 * **Momentum constraint.** It is not used by the solver and holds to
   ``2\times10^{-5}`` for the triangle of the tests.
@@ -124,14 +124,14 @@ limit is used.
   |---|---|---|
   | *Straight paths, scalar second-order modes* | | |
   | Cosmic.jl | 0.53 | 0.46 |
-  | Pettinari's thesis ([arXiv:1405.2280](https://arxiv.org/abs/1405.2280), eq. 6.85) | 0.51 | 0.47 |
+  | Pettinari's thesis ([arXiv:1405.2280](@cite Pettinari:2013ieg), eq. 6.85) | 0.51 | 0.47 |
   | *Straight paths, with vectors and tensors* | | |
   | Cosmic.jl | 0.53 | 0.46 |
   | Pettinari's thesis | 0.44 | 0.50 |
   | *Time delay and lensing of the sources, without the products with the observed sky* | | |
   | Cosmic.jl | 0.74 | 0.47 |
   | Cosmic.jl, time delay only | 0.71 | 0.47 |
-  | Huang & Vernizzi ([arXiv:1311.6105](https://arxiv.org/abs/1311.6105)) | 0.73 | |
+  | Huang & Vernizzi ([arXiv:1311.6105](@cite Huang:2013qua)) | 0.73 | |
   | *Complete time delay* | | |
   | Cosmic.jl | 0.64 | 0.44 |
 
@@ -139,35 +139,60 @@ limit is used.
   is a potential times the derivative of the observed temperature, which they treat as lensing or
   neglect as a small time delay. The third block is this split, applied to the bispectrum computed here with
   parameters close to theirs. Neglecting the product changes the bias by 0.07. An earlier paper by the same authors
-  ([arXiv:1212.3573](https://arxiv.org/abs/1212.3573)) gave 0.82, without any displacement and without the
+  ([arXiv:1212.3573](@cite Huang:2012ub)) gave 0.82, without any displacement and without the
   late second-order effects; they later attributed a difference of 10 % mainly to its binning.
 
-  Vectors and tensors change the bias by less than 0.001 here and by 0.07 in the thesis, which gives its
-  non-scalar part an accuracy of 10 %. The separation into helicities is not the same, because products of two
-  first-order fields are taken on the sky here and then contain all of them, but this does not affect the total.
-  The later paper of the same group ([arXiv:1406.2981](https://arxiv.org/abs/1406.2981)) gives 3 % of the signal
-  for the non-scalar modes.
-* **Polarization.** [arXiv:1406.2981](https://arxiv.org/abs/1406.2981) gives the bispectra of T and E for ``\ell_{\max}=3000``
+  The fall from 0.51 to 0.44 in the thesis, where vectors and tensors are added, most likely comes from a sign. With the
+  parameters of the thesis the public version of SONG (v1.0-beta3, 5 % precision file, sources of recombination only) gives
+
+  | ``\ell_{\max}=2000`` | bias | signal to noise |
+  |---|---|---|
+  | SONG, scalars | 0.541 | 0.484 |
+  | SONG, with vectors and tensors | 0.484 | 0.511 |
+  | SONG, the same with the sign of the vectors reversed | 0.565 | 0.463 |
+
+  The formula of the thesis, eq. 6.36, is right: for a product of two fields, whose bispectrum is known without helicities, it returns
+  the known value exactly (checked with exact arithmetic for five triples of multipoles). It has the factor ``i^{L_1+\ell_2+L_3}``. `bispectra2.c` has
+  ``i^{\ell_3+L_3-\ell_1-L_1}`` in its place, and since ``\ell_1+L_1+m`` is even this differs by ``(-1)^m``, apart from a phase that does not depend on
+  ``m``. With the factor of the code the same product comes out wrong, and with one more ``(-1)^m`` it is exact. So the vectors enter with the wrong sign. The code behind the thesis itself is not public, and the thesis gives its non-scalar part
+  an accuracy of 10 %. In the same version the integrated Sachs-Wolfe term of the tensors in `perturbations2.c` sits in a branch that is never reached.
+
+  "Scalars" does not mean the same in the two codes. SONG cuts the products of first-order fields at a
+  multipole ``L`` and splits them into helicities. Here they are taken on the sky, which includes every ``L`` and ``m``, so the number hardly changes when
+  the rest of the vectors and tensors is added. Treated as in SONG, with ``L\le8``, they give 0.185 for ``\ell_{\max}=1000`` with scalars, 0.224 with vectors and
+  0.206 with tensors; the complete products give 0.204.
+* **Polarization.** [arXiv:1406.2981](@cite Pettinari:2014iha) gives the bispectra of T and E for ``\ell_{\max}=3000``
   without noise, with reionization and straight paths. With its parameters (scalar second-order modes here), and with the
   lensed spectra in the Gaussian covariance, as in the paper, or the unlensed ones:
 
   | ``\ell_{\max}=3000`` | T | E | T and E | signal to noise, T and E |
   |---|---|---|---|---|
-  | Cosmic.jl, lensed spectra in the covariance | 1.18 | 1.48 | 1.46 | 3.5 |
+  | *Lensed spectra in the covariance* | | | | |
+  | Cosmic.jl | 1.18 | 1.48 | 1.39 | 3.5 |
+  | SONG of June 2014, 10 % file, scalar modes | | | 1.29 | 3.4 |
+  | SONG of June 2014, 5 % file, scalar modes | | | 1.45 | 3.5 |
   | arXiv:1406.2981 | 1.33 | 1.50 | 1.51 | 3.8 |
-  | Cosmic.jl, unlensed spectra | 1.21 | 1.51 | 1.43 | 3.6 |
-  | SONG v1.0-beta3, scalar modes, unlensed spectra | 1.23 | 1.55 | | |
+  | *With the lensing variance* | | | | |
+  | Cosmic.jl | 0.82 | 0.59 | 0.54 | 2.63 |
+  | SONG of June 2014, 10 % file, scalar modes | | | 0.49 | 2.64 |
+  | SONG of June 2014, 5 % file, scalar modes | | | 0.60 | 2.72 |
+  | arXiv:1406.2981 | 0.95 | 0.61 | 0.66 | 2.7 |
+  | *Unlensed spectra* | | | | |
+  | Cosmic.jl | 1.23 | 1.51 | 1.44 | 3.7 |
+  | SONG of June 2014, 10 % file, scalar modes | 1.21 | | | |
+  | SONG v1.0-beta3, scalar modes | 1.23 | 1.55 | | |
 
-  The time delay is not in these numbers, nor is the lensing variance, the non-Gaussian part of the covariance that comes from
-  lensing; the paper finds that it lowers the bias to 0.95, 0.61 and 0.66. T and E together agree with the paper to 3 %, E alone
-  to 2 %. T is 11 % below the printed number. The public version of SONG, run for this comparison, does not give the
-  printed number for T either but a value within 2 % of the one here. What differed in the published run is not known.
+  The time delay is not in these numbers. The lensing variance is the non-Gaussian part of the covariance that comes from lensing
+  ([arXiv:1101.2234](@cite Lewis:2011fk), section 5). The rows of SONG were run for this comparison with the parameters of the paper and the two
+  finest precision files of the public code of June 2014, the month of the paper. Its result still moves with the resolution: from 1.29 to 1.45, and from 0.49 to 0.60 with lensing variance.
+  The finer run is 4 and 9 % below the printed 1.51 and 0.66, and Cosmic.jl, which lies between the two runs, 8 and 18 %. The signal to noise of the finer run agrees with the one here
+  to 1 % without and to 3 % with lensing variance.
   For ``\ell_{\max}=2000`` the three precision files that come with SONG give 0.550, 0.576 and 0.552 for T, in order of increasing
   resolution. They cut the line-of-sight sources at multipoles 6, 8 and 10. With sources up to 17 and first- and second-order hierarchies
   to match, the 5 % file gives 0.529 in place of 0.576, and the value here is 0.535. Finer hierarchies alone leave 0.576 as it is. The cut acts on the shortest scales: ``a`` in the
   fit to squeezed triangles above, which should not depend on ``\ell``, falls to 0.66 at ``\ell>1400`` with it and is
   0.94 without it, against 1.04 here.
-* **The first SONG paper.** [arXiv:1302.0832](https://arxiv.org/abs/1302.0832), table 1, has 0.50 for the bias in T at ``\ell_{\max}=2000``
+* **The first SONG paper.** [arXiv:1302.0832](@cite Pettinari:2013he), table 1, has 0.50 for the bias in T at ``\ell_{\max}=2000``
   with WMAP7 parameters, without lensing and time delay, and signal to noise 0.47 for the bispectrum and 0.24 for the local shape. With the
   same parameters and the scalar sources of recombination, 0.53, 0.45 and 0.243 here.
 * **Convergence.** For ``\ell_{\max}=2000`` the biases are 0.535 in T, 0.342 in E and 0.556 in T and E. A grid of wavenumbers

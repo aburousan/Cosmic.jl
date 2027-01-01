@@ -60,7 +60,7 @@ amplitudes from any injection history.
 
 ## Installation
 
-Cosmic requires Julia 1.9+:
+Cosmic requires Julia 1.12 or newer:
 
 ```
 pkg> add https://github.com/aburousan/Cosmic.jl
@@ -78,6 +78,17 @@ len = lensed_cmb_spectra(c, rec)           # lensed spectra + Cℓ^φφ
 P   = matter_power_spectrum(c, rec; z = 0) # linear P(k)
 hm  = hmcode_power(P)                      # nonlinear P(k)
 ```
+
+The results for the default cosmology come with the package. They load at once, on any computer:
+
+```julia
+s = standard_results()
+D_ℓ(s.lensed, :TT)                         # lensed spectra up to ℓ = 2500
+power(s.matter_power, 0.1)                 # linear P(k)
+```
+
+They are the output of the functions above, and the tests compare the two. Other parameters need the functions themselves. Start Julia
+with threads, `julia -t auto`: every wavenumber is solved on its own, so the time falls almost in proportion.
 
 A feature spectrum from an inflaton potential, and its induced gravitational
 waves:

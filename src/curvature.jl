@@ -85,45 +85,60 @@ function _hyperspherical_bessels(K::Real, q::Real, lmax::Int, r::Real)
     # that exact termination explicit for the derivative arrays as well.
     dPhi, d2Phi = zero(Phi), zero(Phi)
 
-    if iszero(K)
-        for ell in 0:lmax
-            z = b * x
-            Phi[ell+1] = sphericalbesselj(ell, z)
-            if z == 0
-                dPhi[ell+1] = ell == 1 ? b / 3 : 0.0
-                d2Phi[ell+1] = ell == 0 ? -b^2 / 3 : ell == 2 ? 2b^2 / 15 : 0.0
-            else
-                dPhi[ell+1] = b * (ell * sphericalbesselj(ell, z) / z -
-                                          sphericalbesselj(ell + 1, z))
-                d2Phi[ell+1] = -2dPhi[ell+1] / x -
-                    (b^2 - ell * (ell + 1) / x^2) * Phi[ell+1]
+    closed = _closed(K)
+    beta = closed ? _mode_number(K, q) : 0.0
+    if closed
+        abs(beta - round(beta)) <= 2e-10 * max(beta, 1) && round(beta) >= 1 || throw(ArgumentError(
+            "closed hyperspherical modes require integer beta; got beta=$beta"))
+        # every mode is even or odd about the equator, and the recurrences are for the near side
+        across = π / sqrt(K) - x
+        if across < x
+            across >= -1e-12 * x || throw(ArgumentError("the distance $r is beyond the antipode of a closed space"))
+            Phi, dPhi, d2Phi = _hyperspherical_bessels(K, q, lmax, max(across, zero(across)))
+            for ell in 0:lmax
+                sign = iseven(round(Int, beta) - 1 - ell) ? 1 : -1
+                Phi[ell+1] *= sign
+                dPhi[ell+1] *= -sign
+                d2Phi[ell+1] *= sign
             end
+            return Phi, dPhi, d2Phi
         end
-        return Phi, dPhi, d2Phi
-    end
-
-    if x == 0
-        Phi[1] = 1.0
-        lmax >= 1 && (dPhi[2] = _mode_root(K, b, 1) / 3)
-        d2Phi[1] = -(b^2 - K) / 3
-        lmax >= 2 && (d2Phi[3] = 2 * _mode_root(K, b, 1) *
-            _mode_root(K, b, 2) / 15)
-        return Phi, dPhi, d2Phi
     end
 
     # Frobenius solution at the regular origin.  Recurrences determine a tiny
     # Phi_l by cancellation when beta*chi << 1; the spin-2 projectors then divide
-    # by sin_K(chi)^2 and magnify that roundoff catastrophically.  Keeping the
-    # first curvature-dependent correction gives relative error O((beta*chi)^4)
-    # and joins smoothly onto the recurrence well before the turning point.
+    # by sin_K(chi)^2 and magnify that roundoff catastrophically.
+    # Phi_l = u/sin_K(x) with u'' = (l(l+1)/sin_K² - b²) u; the series of u and of x/sin_K up to x⁶.
     if abs(b * x) < 0.1 && abs(K) * x^2 < 0.01
-        lead = one(x)               # leading term, a product so that x^ell cannot underflow alone
+        # the leading term x^ℓ Π √(b²-Kj²)/(2j+1) and the same divided by x and x², products that hold at x = 0
+        lead, lead1, lead2 = one(x), zero(x), zero(x)
         for ell in 0:lmax
-            ell > 0 && (lead *= _mode_root(K, b, ell) * x / (2ell + 1))
-            a2 = -(b^2 - K * (ell^2 + 3ell + 3) / 3) / (2 * (2ell + 3)) * x^2
-            Phi[ell+1] = lead * (1 + a2)
-            dPhi[ell+1] = lead / x * (ell + a2 * (ell + 2))
-            d2Phi[ell+1] = lead / x^2 * (ell * (ell - 1) + a2 * (ell + 2) * (ell + 1))
+            if ell > 0
+                f = _mode_root(K, b, ell) / (2ell + 1)
+                lead2, lead1, lead = lead1 * f, lead * f, lead * f * x
+            end
+            L = ell * (ell + 1)
+            s = b^2 - L * K / 3
+            c2 = -s / (2 * (2ell + 3))
+            c4 = (L * K^2 / 15 - s * c2) / (4 * (2ell + 5))
+            c6 = (2L * K^3 / 189 + L * K^2 / 15 * c2 - s * c4) / (6 * (2ell + 7))
+            a2 = c2 + K / 6
+            a4 = (c4 + c2 * K / 6 + 7K^2 / 360) * x^2
+            a6 = (c6 + c4 * K / 6 + 7K^2 / 360 * c2 + 31K^3 / 15120) * x^4
+            Phi[ell+1] = lead * (1 + (a2 + a4 + a6) * x^2)
+            dPhi[ell+1] = ell * lead1 + lead * x * (a2 * (ell + 2) + a4 * (ell + 4) + a6 * (ell + 6))
+            d2Phi[ell+1] = ell * (ell - 1) * lead2 + lead * (a2 * (ell + 2) * (ell + 1) + a4 * (ell + 4) * (ell + 3) +
+                                                             a6 * (ell + 6) * (ell + 5))
+        end
+        return Phi, dPhi, d2Phi
+    end
+
+    if iszero(K)
+        for ell in 0:lmax
+            z = b * x
+            Phi[ell+1] = sphericalbesselj(ell, z)
+            dPhi[ell+1] = b * (ell * Phi[ell+1] / z - sphericalbesselj(ell + 1, z))
+            d2Phi[ell+1] = -2dPhi[ell+1] / x - (b^2 - ell * (ell + 1) / x^2) * Phi[ell+1]
         end
         return Phi, dPhi, d2Phi
     end
@@ -132,13 +147,7 @@ function _hyperspherical_bessels(K::Real, q::Real, lmax::Int, r::Real)
     cotx = _cotK(K, x)
     # sinc(y)=sin(pi*y)/(pi*y), hence this ratio is stable at the origin.
     phi0 = (x / sinx) * sinc(b * x / pi)
-    closed = _closed(K)
-    beta = closed ? _mode_number(K, q) : 0.0
     max_nonzero = closed ? min(lmax, max(round(Int, beta) - 1, 0)) : lmax
-    if closed
-        abs(beta - round(beta)) <= 2e-10 * max(beta, 1) || throw(ArgumentError(
-            "closed hyperspherical modes require integer beta; got beta=$beta"))
-    end
 
     # phi0·b/tan(bx) = cos(bx)/sin_K(x). Written with the tangent it is 0·∞ at
     # the nodes of the monopole, where it returned a whole tower of zeros.
@@ -184,7 +193,7 @@ function _hyperspherical_bessels(K::Real, q::Real, lmax::Int, r::Real)
     # Use the lowering identity for derivatives.  Unlike the equivalent
     # raising identity it does not require an unreturned Phi_(lmax+1), and it
     # remains valid at the finite endpoint of a closed eigenmode.
-    dPhi[1] = abs(b * x) < 1e-3 ? -(b^2 - K) * x / 3 :
+    dPhi[1] = abs(b * x) < 1e-3 && abs(K) * x^2 < 1e-6 ? -(b^2 - K) * x / 3 :
         cos(b * x) / sinx - cotx * Phi[1]
     for ell in 1:max_nonzero
         dPhi[ell+1] = _mode_root(K, b, ell) * Phi[ell] -

@@ -12,3 +12,9 @@ derivations/
 Examples/Manifest.toml
 *.log
 *.tsv
+
+.DS_Store
+LocalPreferences.toml
+/paper/
+!/data/**/*.tsv
+/docs/manual/out/

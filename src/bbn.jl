@@ -45,7 +45,7 @@ Three pieces:
         λ_rev / λ_fwd = α · T9^β · exp(γ/T9),    γ = -Q/(k·10⁹K)
 
     which *is* derivable: `detailed_balance` computes (α, β, γ) from AME masses and
-    ground-state spins, and all 63 stored coefficient sets are checked against it.
+    ground-state spins, and all 62 stored coefficient sets are checked against it.
     β = (3/2)·Δn: 3/2 for radiative capture, 0 for 2→2 rearrangements, -3/2 and
     beyond for the breakup channels.
 
@@ -212,6 +212,62 @@ function _load_rate(name; ξ=0.0, subdir="", γ=0.0)
     end
 end
 
+"""
+    rate_from_S_factor(name, S; T9 = (1e-3, 10)) -> λ(T9)
+
+The rate N_A⟨σv⟩ (cm³/mol/s) of the two-body reaction `name`, for instance `"d_d__He3_n"`, from its S-factor: `S(E)` in
+MeV b with the energy E in the centre of mass in MeV,
+
+    N_A⟨σv⟩ = N_A √(8/πμ) (kT)^(-3/2) ∫ S(E) exp(-E/kT - 2πη) dE .
+
+For a neutron S = σE. Give the result to `bbn(reactions = Dict(name => λ))`. Screening by electrons is not included.
+"""
+function rate_from_S_factor(name, S; T9=(1e-3, 10.0))
+    r = _network(:full)[_reaction_index(name, _network(:full))]
+    length(r.reactants) == 2 || throw(ArgumentError("$name does not have two reactants"))
+    i, j = r.reactants
+    μ = NUC_M_U[i] * NUC_M_U[j] / (NUC_M_U[i] + NUC_M_U[j]) * 931.49410242               # MeV
+    b = 2π * NUC_Z[i] * NUC_Z[j] * _ALPHA_FS * sqrt(μ / 2)                                   # √MeV
+    lnT = range(log(T9[1]), log(T9[2]); length=400)
+    lnλ = map(lnT) do t
+        kT = exp(t) * _T9_MEV
+        peak = (b * kT / 2)^(2 / 3)                     # the Gamow peak
+        top = 3peak / kT                                # the exponent there
+        # E = kT s²: smooth at zero energy
+        f(s) = s == 0 ? 0.0 : (E = kT * s^2; 2s * S(E) * exp(top - s^2 - b / sqrt(E)))
+        s0 = sqrt(peak / kT)
+        I = quadgk(f, 0.0, max(s0, 0.5), s0 + 3, s0 + 9; rtol=1e-9)[1]
+        I > 0 || throw(ArgumentError("the S-factor of $name gives a rate that is not positive at T9 = $(exp(t))"))
+        # c, barn in cm² and Avogadro's number
+        log(I) - top + log(2.99792458e10 * 1e-24 * 6.02214076e23 * sqrt(8 / (π * μ * kT)))
+    end
+    table = _smooth_table(lnT, lnλ)
+    T -> exp(table(log(T)))
+end
+
+function _reaction_index(name, net)
+    j = findfirst(r -> r.name == name, net)
+    j === nothing && throw(ArgumentError("no reaction $name in the network; the names are $(join((r.name for r in net), ", "))"))
+    j
+end
+
+"The network with some rates replaced by those of the user: functions of T9, or (function, 1σ factor) pairs."
+function _with_reactions(net, reactions; ξ=nothing)
+    isempty(reactions) && return net
+    net = Reaction[net...]
+    for (name, given) in reactions
+        j = _reaction_index(string(name), net)
+        rate, σ = given isa Tuple ? given : (given, 1.0)
+        shift = ξ === nothing ? 0.0 : ξ[j]
+        spread = σ isa Real ? (_ -> float(σ)) : σ
+        r = net[j]
+        # the tables end at T9 = 0.001 and 10 and are held constant beyond
+        λ(T) = (t = clamp(T, 1e-3, 10.0); rate(t) * spread(t)^shift)
+        net[j] = Reaction(r.name, r.reactants, r.products, λ, r.α, r.β, r.γ, r.radiative)
+    end
+    net
+end
+
 function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
     db = readdlm(joinpath(_BBN_DIR, "detailed_balance.csv"), ','; header=true)[1]
     coef = Dict(string(db[i, 1]) => (Float64(db[i, 3]), Float64(db[i, 4]), Float64(db[i, 5]))
@@ -271,9 +327,6 @@ function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
         ("He3_n__a_g", [:He3, :n], [:He4], true),
         ("He3_t__a_d", [:He3, :t], [:He4, :d], false),
         ("He3_t__a_n_p", [:He3, :t], [:He4, :n, :p], false),
-        # Two independent determinations of Li7(t,2n)2α ship in the compilation
-        # (as for Be7+He3 below); both enter, exactly as in PRyMordial's network.
-        ("Li7_t__a_a_n_n_alt", [:Li7, :t], [:He4, :He4, :n, :n], false),
         ("Li7_He3__a_a_n_p", [:Li7, :He3], [:He4, :He4, :n, :p], false),
         ("Li8_d__Li7_t", [:Li8, :d], [:Li7, :t], false),
         ("Be7_t__a_a_n_p", [:Be7, :t], [:He4, :He4, :n, :p], false),
@@ -293,7 +346,7 @@ function _network(which::Symbol=:full; rates::Symbol=:primat, ξ=nothing)
         ("Li7_p__a_a_g", [:Li7, :p], [:He4, :He4], true),
     ]
 
-    # One compilation for the whole chain. The 51 auxiliary reactions exist only in
+    # One compilation for the whole chain. The 50 auxiliary reactions exist only in
     # the PRIMAT compilation, so `rates = :primat` (default) takes the 12 core
     # reactions from PRIMAT as well -- a consistent chain, and the configuration in
     # which this network reproduces PRyMordial to 0.04% (Y_p), 0.03% (D/H) and
@@ -325,7 +378,7 @@ end
 # per mole at T9 = 1. Nothing else survives: the photon carries no chemical
 # potential, and every power of density cancels against the N_A^{n-1} convention of
 # the rate tables. `detailed_balance` derives (α, β, γ) from nuclear masses and
-# ground-state spins alone, and the test suite checks all 63 stored coefficient
+# ground-state spins alone, and the test suite checks all 62 stored coefficient
 # sets against it -- which is as much verification as the *reverse* half of a rate
 # file can ever get from theory. (The forward halves are measured cross-sections;
 # no amount of QFT reproduces an R-matrix fit.)
@@ -561,7 +614,7 @@ const _FN_RAD = quadgk(E -> begin
 const _FN_FM = quadgk(pe -> begin
         E = sqrt(pe^2 + 1)
         b = pe / E
-        mn_me = _MN_MEV / _ME_MEV
+        mn_me = _MP_MEV / _ME_MEV          # the recoiling nucleon, as in the thermal rate
         f1, f2, f3 = _fm_couplings(1)
         d = E - _q_np
         χ = (f1 * d^2 * (pe^2 / (mn_me * E)) - f2 / mn_me * d^3 +
@@ -603,23 +656,25 @@ function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, disto
         Eν^2 * fν * _fd(-E, x)
     end
 
-    # Gauss-Legendre on p ∈ [0, pmax]. The integrand is cut off by the Fermi factors
-    # at a few × T/m_e, so pmax = 50 + 50·(T/m_e) is generous at every temperature
-    # that matters and the rule converges to machine precision.
-    pmax = 50 * (1 + max(T_γ, T_ν) / _ME_MEV)
-    nodes, weights = _gauss_rule(200)
-    half = pmax / 2
+    # Gauss-Legendre on both sides of the momentum where the energy of the neutrino changes sign, which is the end of the
+    # spectrum of the free decay. Above it the Fermi factors cut the integrand off at a few × T/m_e.
+    p0 = sqrt(_q_np^2 - 1)
+    p1 = p0 + 50 * max(T_γ, T_ν) / _ME_MEV
     acc = 0.0
-    @inbounds for i in eachindex(nodes)
-        p = half * (nodes[i] + 1)
-        E = sqrt(p^2 + 1)
-        b = p / E
-        cp = _weak_correction(b, E, abs(s * _q_np - E), s, 1)
-        cm = _weak_correction(b, E, abs(s * _q_np + E), s, -1)
-        # Born + finite-nucleon-mass, each carrying the Coulomb and radiative factors.
-        acc += half * weights[i] * p^2 * (
-            (χ(E) + _chi_fm(E, p, x, xν, s, ξ_ν)) * cp +
-            (χ(-E) + _chi_fm(-E, p, x, xν, s, ξ_ν)) * cm)
+    for (lo, hi, n) in ((0.0, p0, 64), (p0, p1, 160))
+        nodes, weights = _gauss_rule(n)
+        half = (hi - lo) / 2
+        @inbounds for i in eachindex(nodes)
+            p = lo + half * (nodes[i] + 1)
+            E = sqrt(p^2 + 1)
+            b = p / E
+            cp = _weak_correction(b, E, abs(s * _q_np - E), s, 1)
+            cm = _weak_correction(b, E, abs(s * _q_np + E), s, -1)
+            # Born + finite-nucleon-mass, each carrying the Coulomb and radiative factors.
+            acc += half * weights[i] * p^2 * (
+                (χ(E) + _chi_fm(E, p, x, xν, s, ξ_ν)) * cp +
+                (χ(-E) + _chi_fm(-E, p, x, xν, s, ξ_ν)) * cm)
+        end
     end
     # Finite-temperature (plasma) QED correction. It vanishes at T = 0, so it does not
     # enter F_n -- it changes the rates without changing the decay they are normalised
@@ -686,7 +741,7 @@ _zero_ρ(_T_γ) = 0.0
 """
     BBNSolution
 
-Primordial abundances. `Y` holds n_i/n_b for each of [`NUCLIDES`](@ref).
+Primordial abundances. `Y` holds n_i/n_b for each of `NUCLIDES`.
 """
 struct BBNSolution{T<:Real}
     ω_b::T
@@ -738,6 +793,10 @@ the network responds to, is ω_b/Tcmb³ up to constants.
 
 `ρ_extra(T_γ)` adds any further energy density (MeV⁴, photon temperature in MeV), and
 `friedmann(ρ)` replaces the map from total density (g/cm³) to H (1/s).
+
+`reactions` replaces nuclear rates, for instance `Dict("d_d__He3_n" => λ)` with λ(T9) in the units of the tables
+(N_A⟨σv⟩, cm³/mol/s); [`rate_from_S_factor`](@ref) makes one from a cross-section. The reverse rates follow by detailed balance.
+The names are those of the files in `data/bbn/rates`.
 """
 function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     Tcmb=_TCMB_REF,
@@ -746,6 +805,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     thermal_weak=true,
     network=:full,          # :full (63 reactions, 12 nuclides) or :small (12, 8)
     rates=:primat,          # rate compilation: :primat (consistent chain) or :parthenope core
+    reactions=(),           # rates of the user, name => λ(T9) or name => (λ, 1σ factor)
     T9_weak=100.0, T9_start=10.0, T9_end=0.005,
     reltol=1e-10, abstol=1e-25, return_sol=false, alg=KenCarp4(autodiff=AutoFiniteDiff()),
     _net=nothing)           # a pre-sampled network, for bbn_mc
@@ -756,7 +816,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     history_neff = qke_neff(qke_history)
     N_eff = N_eff === nothing ? history_neff : float(N_eff)
 
-    net = _net === nothing ? _network(network; rates) : _net
+    net = _net === nothing ? _with_reactions(_network(network; rates), reactions) : _net
     sym = [_symmetry(r.reactants) for r in net]
     symp = [_symmetry(r.products) for r in net]
 
@@ -828,7 +888,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         # The plasma density includes the QED interaction energy, as it does in the
         # decoupling solve that supplies T_ν(T_γ) and a(T_γ). Dropping it here only
         # would run the network on a different expansion rate from its own clock.
-        ρ_MeV4 = _ρ_plasma(T_γ) + ρν + ρ_extra(T_γ)
+        ρ_MeV4 = _ρ_plasma(T_γ) + ρν + _ρ_relics(decoupling, T_γ) + ρ_extra(T_γ)
         ρ_m_gcm3 = ω_m * ρ_c0_over_h2 / a_of(T_γ)^3
         friedmann(ρ_MeV4 * MeV4_to_gcm3 + ρ_m_gcm3)
     end
@@ -958,7 +1018,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     ξ_term = if iszero(ξ_ν)
         0.0
     else
-        ξ_ν * first(nu_temperatures(Tγ_weak)) / Tγ_weak
+        ξ_ν * qke_neutrino_temperature(qke_history, Tγ_weak; flavor=qke_electron_flavor) / Tγ_weak
     end
     rnp0 = exp(-_Q_NP_MEV / Tγ_weak - ξ_term)
     w0 = R[rnp0 / (1 + rnp0), 1 / (1 + rnp0)]
@@ -991,6 +1051,8 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     λf1 = r1.rate(T9_start)
     λr1 = λf1 * r1.α * T9_start^r1.β * exp(r1.γ / T9_start)
     Y0[IDX.d] = exp(ρb_of(log(T9_start))) * λf1 * Y0[IDX.n] * Y0[IDX.p] / λr1
+    Y0[IDX.n] -= Y0[IDX.d]
+    Y0[IDX.p] -= Y0[IDX.d]
 
     # Exact ∂(dY)/∂Y: every flux is a product of abundances, so its derivative with
     # respect to one factor is the product of the others.
@@ -1038,7 +1100,7 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     Yp = yHe4 * M_HE4_ATOM / (yH * M_H_ATOM + yHe4 * M_HE4_ATOM)
 
     BBNSolution(R(ω_b), R(N_eff), Y, Yp, 4 * yHe4,
-        Y[IDX.d] / yH, Y[IDX.He3] / yH, (Y[IDX.Li7] + Y[IDX.Be7]) / yH)
+        Y[IDX.d] / yH, (Y[IDX.He3] + Y[IDX.t]) / yH, (Y[IDX.Li7] + Y[IDX.Be7]) / yH)
 end
 
 const _STANDARD_BBN_CACHE = Dict{NTuple{9,Float64},BBNSolution{Float64}}()
@@ -1083,14 +1145,7 @@ end
 
 function _stored_standard_bbn(key)
     for (k, sol) in _get_bbn_store()
-        ok = true
-        for i in eachindex(key)
-            if abs(k[i] - key[i]) > 1e-10 * max(abs(key[i]), 1e-30)
-                ok = false
-                break
-            end
-        end
-        ok && return sol
+        all(abs(k[i] - key[i]) <= 1e-10 * max(abs(key[i]), 1e-30) for i in eachindex(key)) && return sol
     end
     nothing
 end
@@ -1118,6 +1173,8 @@ end
 
 function _cached_standard_bbn(ω_b, ω_m, N_eff, τ_n;
     ω_k=0.0, ω_de=0.0, w0=-1.0, wa=0.0, Tcmb=_TCMB_REF)
+    foreach((n, x) -> _check_range(n, x, 0, Inf), ("ω_b", "ω_m", "N_eff", "τ_n", "Tcmb"), (ω_b, ω_m, N_eff, τ_n, Tcmb))
+    foreach((n, x) -> _check_range(n, x, -Inf, Inf), ("ω_k", "ω_de", "w0", "wa"), (ω_k, ω_de, w0, wa))
     key = float.((ω_b, ω_m, N_eff, τ_n, ω_k, ω_de, w0, wa, Tcmb))
     # derivatives are not stored
     key isa NTuple{9,Float64} || return _solve_standard_bbn_key(key; use_store=false)
@@ -1203,7 +1260,7 @@ function bbn(c::Cosmology; τ_n=878.4, ξ_νe=nothing, kwargs...)
         a = qke_scale_factor(get(kwargs, :qke_history, standard_qke_history()), Tγ; Tcmb=c.Tcmb)
         rel = sum((ρ_over_ρc0(s, a) for s in c.species
             if s isa Curvature || s isa AbstractDarkEnergy ||
-               s isa DecayingCDM || s isa DecayRadiation); init=0.0)
+               s isa Union{DecayingCDM,DecayRadiation,LightAxion}); init=0.0)
         ρc0_gcm3 * rel / MeV4_to_gcm3
     end
     bbn(; ω_b, ω_m, N_eff, τ_n, ξ_ν=ξweak, Tcmb=c.Tcmb,
@@ -1221,10 +1278,11 @@ earn their keep) and draws τ_n ~ N(τ_n, στ_n). Reverse rates follow each dra
 automatically through detailed balance.
 
 Returns means, standard deviations and 16/50/84 percentiles for Y_p, D/H, ³He/H
-and ⁷Li/H. Draws run threaded; `kwargs` are passed through to `bbn`.
+and ⁷Li/H. Draws run threaded; `kwargs` are passed through to `bbn`. A rate of the user varies with the factor given in
+`reactions = Dict(name => (λ, factor))`, a number or a function of T9 (1.03 for 3 %), and not at all without one.
 """
 function bbn_mc(; n=400, ω_b=0.02242, N_eff=3.044, τ_n=878.4, στ_n=0.5,
-    network=:full, rates=:primat, seed=0x5eed, kwargs...)
+    network=:full, rates=:primat, reactions=(), seed=0x5eed, kwargs...)
     nrx = length(_network(network; rates))        # also warms the table cache
     out = Matrix{Float64}(undef, n, 4)
     Threads.@threads for i in 1:n
@@ -1232,7 +1290,7 @@ function bbn_mc(; n=400, ω_b=0.02242, N_eff=3.044, τ_n=878.4, στ_n=0.5,
         ξ = randn(rng, nrx)
         τ = τ_n + στ_n * randn(rng)
         b = bbn(; ω_b, N_eff, τ_n=τ, network,
-            _net=_network(network; rates, ξ), kwargs...)
+            _net=_with_reactions(_network(network; rates, ξ), reactions; ξ), kwargs...)
         out[i, :] .= (b.Y_p, b.DH, b.He3H, b.Li7H)
     end
     q(v, p) = Statistics.quantile(v, p)

@@ -57,7 +57,7 @@ const L_He_2s    = 1.66277434e7       # He I 2¹S
 const L_He_2p    = 1.71134891e7       # He I 2¹P
 const L_He_2Pt   = 1.690871466e7      # He I 2³P  (triplet)
 const L_He_2St   = 1.5985597526e7     # He I 2³S  (triplet)
-const L_He2St_ion = 3.8454693845e6    # ionization from 2³S
+const L_He2St_ion = L_He1_ion - L_He_2St      # ionization from 2³S
 
 # Einstein A coefficients (1/s)
 const A2P_s = 1.798287e9              # He I 2¹P₁ -> 1¹S₀  (Morton, Wu & Drake 2006)

@@ -61,11 +61,13 @@ function gauge_shift(p::PerturbationSolution, a, gauge::Gauge)
 
     c = p.cosmo
     k = p.k
-    u = p.sol(log(a))
+    u = _state(p, a)
     ℋ_ = ℋ(c, a)
 
     if gauge === Synchronous
-        # Synchronous gauge is defined by the CDM being at rest.
+        # Synchronous gauge is defined by the CDM being at rest, which takes CDM in free fall.
+        p.rec.dm === nothing || throw(ArgumentError(
+            "dark matter that scatters is not at rest in any synchronous gauge; δ_matter_comoving is in its rest frame"))
         return u[2] / k^2
     end
 
@@ -108,7 +110,7 @@ Density contrast of one species in the requested gauge. `which` is one of
 function δ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newtonian)
     c = p.cosmo
     L = _layout(p)
-    u = p.sol(log(a))
+    u = _state(p, a)
 
     δ_N, w = if which === :cdm
         u[1], 0.0
@@ -138,7 +140,7 @@ Velocity divergence of one species in the requested gauge.
 function θ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newtonian)
     c = p.cosmo
     L = _layout(p)
-    u = p.sol(log(a))
+    u = _state(p, a)
     k = p.k
 
     θ_N = if which === :cdm
@@ -150,8 +152,8 @@ function θ_species(p::PerturbationSolution, a, which::Symbol, gauge::Gauge=Newt
     elseif which === :neutrino
         3k / 4 * u[L.iν+1]
     elseif which === :matter
-        _, ρ, ρθ = _cold_matter(p, u, a)
-        ρθ / ρ
+        _, _, ρθ, _, enthalpy = _cold_matter(p, u, a)
+        ρθ / enthalpy
     else
         error("unknown species $which")
     end
@@ -180,7 +182,7 @@ from the evolved φ and θ_tot, so it only comes out to 1 if the hierarchy and t
 Einstein equations are consistent with each other.
 """
 function curvature_ℛ(p::PerturbationSolution, a)
-    u = p.sol(log(a))
+    u = _state(p, a)
     ρ, ρθ, _, ρw = _totals(p, u, a)
     θ_tot = ρθ / (ρ + ρw)
     u[5] + ℋ(p.cosmo, a) * θ_tot / p.k^2
@@ -198,7 +200,7 @@ terms of order (k/ℋ)²). ζ is the more natural variable when the equation of 
 is changing, ℛ when it is not; both are conserved outside the horizon.
 """
 function curvature_ζ(p::PerturbationSolution, a)
-    u = p.sol(log(a))
+    u = _state(p, a)
     ρ, _, ρδ, ρw = _totals(p, u, a)
     u[5] - ρδ / (3 * (ρ + ρw))
 end

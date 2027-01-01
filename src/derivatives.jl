@@ -143,12 +143,16 @@ _mul!(C, A, B, α=true, β=false) = mul!(C, A, B, α, β)
 function _mul!(C::AbstractArray{D}, A, B, α=true, β=false) where {T,V,N,D<:Dual{T,V,N}}
     A0, B0 = _values(A), _values(B)
     C0 = _values(C)
-    _mul!(C0, A0, B0, α, β)
+    α0, β0 = _value(α), _value(β)
+    Cold = (β isa Dual{T}) ? copy(C0) : C0
+    _mul!(C0, A0, B0, α0, β0)
     parts = ntuple(Val(N)) do p
         Cp = _partials(C, p)
-        iszero(β) ? fill!(Cp, zero(V)) : rmul!(Cp, β)
-        _carries(A) && _mul!(Cp, _partials(A, p), B0, α, true)
-        _carries(B) && _mul!(Cp, A0, _partials(B, p), α, true)
+        iszero(β0) ? fill!(Cp, zero(V)) : rmul!(Cp, β0)
+        β isa Dual{T} && !iszero(ForwardDiff.partials(β, p)) && (Cp .+= ForwardDiff.partials(β, p) .* Cold)
+        α isa Dual{T} && !iszero(ForwardDiff.partials(α, p)) && _mul!(Cp, A0, B0, ForwardDiff.partials(α, p), true)
+        _carries(A) && _mul!(Cp, _partials(A, p), B0, α0, true)
+        _carries(B) && _mul!(Cp, A0, _partials(B, p), α0, true)
         Cp
     end
     @inbounds for (n, i) in enumerate(eachindex(IndexCartesian(), C))
@@ -162,24 +166,35 @@ _mul(A::AbstractMatrix, B::AbstractMatrix) =
     _mul!(Matrix{promote_type(eltype(A), eltype(B))}(undef, size(A, 1), size(B, 2)), A, B)
 
 "LU factors of a matrix with derivatives: those of its values, and the derivatives of the matrix."
-struct DualFactors{F,P}
+struct DualFactors{T,F,P}
     factors::F
     partials::P
 end
 
 _factorize!(M::AbstractMatrix) = lu!(M)
-_factorize!(M::AbstractMatrix{<:Dual{T,V,N}}) where {T,V,N} =
-    DualFactors(_factorize!(_values(M)), ntuple(p -> _partials(M, p), Val(N)))
+_factorize!(M::AbstractMatrix{<:Dual{T,V,N}}) where {T,V,N} = begin
+    fac = _factorize!(_values(M))
+    parts = ntuple(p -> _partials(M, p), Val(N))
+    DualFactors{T,typeof(fac),typeof(parts)}(fac, parts)
+end
 
 "Solve M X = Z in place. From M X = Z follows M dX = dZ - dM X."
 _solve!(F, Z) = ldiv!(F, Z)
-function _solve!(F::DualFactors, Z::AbstractVecOrMat{D}) where {T,V,N,D<:Dual{T,V,N}}
+function _solve!(F::DualFactors{T}, Z::AbstractVecOrMat{D}) where {T,V,N,D<:Dual{T,V,N}}
     X = _solve!(F.factors, _values(Z))
     parts = ntuple(Val(N)) do p
         dZ = _partials(Z, p)
         _mul!(dZ, F.partials[p], X, -1.0, 1.0)
         _solve!(F.factors, dZ)
     end
+    @inbounds for i in eachindex(Z)
+        Z[i] = _joined(D, X[i], ntuple(p -> parts[p][i], Val(N)))
+    end
+    Z
+end
+function _solve!(F::DualFactors{T}, Z::AbstractVecOrMat{D}) where {T,T2,V,N,D<:Dual{T2,V,N}}
+    X = _solve!(F, _values(Z))
+    parts = ntuple(p -> _solve!(F, _partials(Z, p)), Val(N))
     @inbounds for i in eachindex(Z)
         Z[i] = _joined(D, X[i], ntuple(p -> parts[p][i], Val(N)))
     end

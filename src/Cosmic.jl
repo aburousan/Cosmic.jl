@@ -49,6 +49,7 @@ include("sigw.jl")
 include("sigw_plasma.jl")
 include("kinetic_decoupling.jl")
 include("freeze_out.jl")
+include("axions.jl")
 include("pbh.jl")
 include("second_order.jl")
 include("cmb.jl")
@@ -59,12 +60,17 @@ include("planck.jl")
 include("distance_data.jl")
 include("nonlinear.jl")
 include("hmcode.jl")
+include("cib.jl")
 include("eft.jl")
 include("tensors.jl")
 include("vectors.jl")
 include("distortions.jl")
 include("compton_kernel.jl")
+include("photon_injection.jl")
 include("thermalization.jl")
+include("large_distortions.jl")
+include("posterior.jl")
+include("standard.jl")
 
 # Species and composition
 export Species, ρ_over_ρc0, w, Ω0
@@ -73,7 +79,7 @@ export Photons, MasslessNeutrinos, MassiveNeutrinos, ColdDarkMatter, Baryons,
     GeneralDarkEnergy
 export photons_from_Tcmb, massless_neutrinos, massive_neutrino, fermi_dirac_ρ
 export NeutrinoDistribution, FermiDirac, TabulatedNu, degenerate_Neff_factor, nu_ρ_integral
-export warm_dark_matter, DecayingCDM, DecayRadiation, QuintessenceDE
+export warm_dark_matter, LightAxion, DecayingCDM, DecayRadiation, QuintessenceDE
 
 # Background
 export Cosmology, cosmology
@@ -97,9 +103,10 @@ export x_e, T_matter, n_e, n_H_of_z, f_He, α_H, α_He
 export optical_depth, drag_optical_depth, recombination_optical_depth, visibility, dτ_dz, τ_dot, z_star, z_drag
 export R_baryon, sound_speed, sound_horizon, r_drag, r_star, θ_star
 export bbn_density_response, bbn_expansion_modes, bbn_χ², BBN_OBSERVED
-export bbn, bbn_mc, BBNSolution, Y_He_bbn, primordial_bbn, weak_rate, T_nu_over_T_gamma, NUCLIDES, detailed_balance
+export bbn, bbn_mc, rate_from_S_factor, BBNSolution, Y_He_bbn, primordial_bbn, weak_rate, T_nu_over_T_gamma, NUCLIDES, detailed_balance
 export thermal_weak_correction, generate_thermal_cache
 export qed_pressure, qed_energy_density, neff, N_eff_sm, nu_temperatures, scale_factor_at
+export ThermalRelic, DecayingRelic
 export FlavorDensityHistory, load_flavor_density_history, standard_qke_history, neutrino_decoupling,
     validate_flavor_density_history, flavor_density_matrix, flavor_count,
     qke_photon_temperature, qke_scale_variable, qke_scale_factor,
@@ -127,6 +134,7 @@ export PlasmaHistory, sigw_kernel
 export sigw_spectrum_ng, sigw_hybrid, sigw_gnl_factor, sigw_omega_g_kernel
 export sigw_Z_connected, sigw_C_connected, sigw_f4_reducible, sigw_gnl_reducible
 export g_star_ρ, g_star_s, horizon_temperature
+export axion_density, axion_density_after_inflation, axion_isocurvature, axion_mass, axion_decay_constant, topological_susceptibility
 export free_streaming_k, acoustic_k, KineticDecoupling, decoupling_transfer, relic_density, thermal_cross_section, minimal_halo_mass, halo_mass_function, σ_M
 export PBHAbundance, pbh_abundance, pbh_β, pbh_moments
 export pbh_β_ng, pbh_compaction_variances
@@ -139,13 +147,18 @@ export second_order_evolution, intrinsic_bispectrum, fisher_fNL, IntrinsicBispec
 export TensorPerturbationSolution, solve_tensor_perturbations, tensor_h, tensor_hdot
 export TensorSourceFunction, TensorCMBSpectra, vector_cmb_spectra, solve_vector_perturbations, tensor_cmb_spectra
 
+export Posterior, FlatPrior, GaussianPrior, physical, unbounded, log_posterior, log_posterior_gradient, parameter_names,
+    sample_posterior
+export standard_results
+
 # Spectral distortions
+export CIBModel, CIBHalos, CIBSpectra, cib_spectra
 export late_y_distortion, distortion_amplitudes, μ_distortion, y_distortion, g_distortion,
     distortion_spectrum, firas_chi2, heating_rate, silk_heating_rate,
     damping_scale, adiabatic_cooling_rate,
     FIRAS_μ_limit, FIRAS_y_limit, PIXIE_μ_target
 export thermalization_grid, solve_thermalization, distortion_from_spectrum, H_dc, g_dc_exact, K_emission,
-    thermalization_distortions, chluba_J_y, chluba_J_mu, chluba_J_vis
+    thermalization_distortions, large_distortion, bbn_before_release, PhotonLine, PhotonDecay, PhotonSpectrum, chluba_J_y, chluba_J_mu, chluba_J_vis
 export single_electron_compton_kernel, thermal_compton_kernel,
     minimum_compton_momentum, compton_frequency_bounds,
     compton_detailed_balance_residual
@@ -160,9 +173,8 @@ export curvature_ℛ, curvature_ζ, bardeen_Φ, bardeen_Ψ
 # just-in-time cost: the recombination and perturbation ODE solves force Julia
 # to compile the OrdinaryDiffEq solver stack on the spot. Running that path here,
 # inside `@compile_workload`, bakes the compiled methods into the package's
-# precompile cache — measured on a fresh session, the first `cosmology()` drops
-# from ~1050 s to ~0.02 s, at the cost of a one-time ~23 min precompile that an
-# installed package pays once (per Julia and package version) at `Pkg.add` time.
+# precompile cache. An installed package pays this once per Julia and package
+# version, a few minutes at `Pkg.add` time.
 #
 # That precompile is repaid on every later session, but it is charged again each
 # time this source tree changes — so while actively developing the package, turn
@@ -175,11 +187,18 @@ using PrecompileTools: @setup_workload, @compile_workload
 @setup_workload begin
     @compile_workload begin
         try
-            c = cosmology()
+            c = cosmology(; h=0.7)
             rec = recombination(c)
-            bg = BackgroundCache(c, rec)
-            solve_perturbations(c, bg, 0.1)
-        catch
+            solve_perturbations(c, BackgroundCache(c, rec), 0.1)
+            few = (; lmax=50, ℓs=[2, 20, 50], kmax=0.01)
+            cmb_spectra(c, rec; few...)
+            tensor_cmb_spectra(c, rec; few...)
+            vector_cmb_spectra(c, rec; few...)
+            lensed_cmb_spectra(c, rec; lmax=30, dl_buffer=100, kmax=0.05)
+            σ8(matter_power_spectrum(c, rec; kmax=0.5, nk=12))
+            standard_results()
+        catch e
+            @warn "the install-time compilation stopped early; the package works, its first calls are slower" e
         end
     end
 end

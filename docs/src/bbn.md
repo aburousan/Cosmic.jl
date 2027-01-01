@@ -7,7 +7,7 @@ CurrentModule = Cosmic
 Most Boltzmann codes take the helium fraction from an external table. Here the
 network is part of the package: the weak ``n \leftrightarrow p`` rates with
 their finite-temperature QED and thermal corrections, a reaction network over
-the light nuclides with the PRIMAT rate compilation (each of the 63 reaction
+the light nuclides with the PRIMAT rate compilation (each of the 62 reaction
 rates shipped as a data file with provenance, plus detailed-balance closures),
 and the nuclear evolution integrated through the same background the rest of
 the code uses — including any exotic components, since the Friedmann equation
@@ -38,6 +38,21 @@ disagree at the 2.6% level on D/H and more on lithium-7, so comparisons should
 name the compilation. And the quoted abundances inherit the network's
 truncation — the full CNO extension relevant to the lithium problem at the
 ``10^{-4}`` level is not yet included.
+
+## Your own nuclear rates
+
+Any rate of the network can be replaced, by a function of ``T_9`` or by an S-factor that is integrated over the Gamow peak:
+
+```julia
+S(E) = 0.05067 + 0.2453E                                    # MeV b, E in MeV; a made-up d(d,n)³He
+λ = rate_from_S_factor("d_d__He3_n", S)
+bbn(reactions = Dict("d_d__He3_n" => λ))
+bbn_mc(reactions = Dict("d_d__He3_n" => (λ, 1.02)))          # with an error of 2 %
+```
+
+The reverse rate follows by detailed balance. With the published S-factors of d(p,γ)³He, d(d,n)³He and d(d,p)t behind PArthENoPE,
+integrated here, the rates agree with its tables to 0.05 to 0.2 % between ``T_9 = 0.05`` and 2, and D/H is ``2.5004\times10^{-5}``
+with them and ``2.5028\times10^{-5}`` with the tables.
 
 ## Extra energy during BBN
 

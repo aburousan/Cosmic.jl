@@ -6,7 +6,7 @@ test than the comparisons with the current codes on the other pages, but it cove
 
 ## Closed and flat models: Lewis, Challinor & Lasenby (1999)
 
-[arXiv:astro-ph/9911177](https://arxiv.org/abs/astro-ph/9911177), figure 1: ``H_0=65``, ``\Omega_m=0.4``, ``\Omega_b=0.045``,
+[arXiv:astro-ph/9911177](@cite Lewis:1999bs), figure 1: ``H_0=65``, ``\Omega_m=0.4``, ``\Omega_b=0.045``,
 ``\Omega_{\rm tot}=1`` and ``1.2``. The figure has no vertical scale, so the scalar and the tensor spectra are normalized to
 TT at ``\ell=10``.
 
@@ -18,7 +18,7 @@ TT at ``\ell=10``.
 | the same without the stress of neutrinos | within 4 % | within 6 % |
 
 The tensor spectra of the figure do not include the damping of gravitational waves by free-streaming neutrinos
-([Weinberg 2003](https://arxiv.org/abs/astro-ph/0306304)), which was worked out later. Without it, the curves are those of the
+([Weinberg 2003](@cite Weinberg:2003ur)), which was worked out later. Without it, the curves are those of the
 figure; with it, which is the physical case and the default, they are lower. The B modes of the figure were not compared.
 
 This comparison found an error. For ``\Omega_k\lesssim-0.1`` the recurrence of the radial functions ran past the point where they
@@ -29,7 +29,7 @@ projection here give the same B/E to ``10^{-6}``.
 
 ## Massive neutrinos and warm dark matter: CLASS IV (2011)
 
-[arXiv:1104.2935](https://arxiv.org/abs/1104.2935). The paper does not list its other parameters; those of CLASS III were used.
+[arXiv:1104.2935](@cite Lesgourgues:2011rh). The paper does not list its other parameters; those of CLASS III were used.
 
 * **Normal and inverted ordering (figure 5).** Ratio of ``P(k)`` at equal total mass. With the mass splitting printed in the
   text, ``2.4\times10^{-3}`` eV², the effect on small scales is 0.167, 0.057 and 0.027 % for total masses of 0.100, 0.115 and 0.130 eV,
@@ -52,7 +52,7 @@ give ``P(k)`` to ``10^{-5}`` for neutrinos of any spectrum tried. The number of 
 
 ## Lensing: Lewis & Challinor (2006)
 
-[arXiv:astro-ph/0601594](https://arxiv.org/abs/astro-ph/0601594) quotes numbers for typical models. With ``A_s=2.5\times10^{-9}``, ``n_s=0.99``:
+[arXiv:astro-ph/0601594](@cite Lewis:2006fu) quotes numbers for typical models. With ``A_s=2.5\times10^{-9}``, ``n_s=0.99``:
 
 | | paper | Cosmic.jl |
 |---|---|---|
@@ -60,6 +60,19 @@ give ``P(k)`` to ``10^{-5}`` for neutrinos of any spectrum tried. The number of 
 | rms deflection | 2.7′ | 2.6′ |
 | rms gradient of the temperature | 14 μK/arcmin | 14.6 μK/arcmin |
 | ``\sqrt{C_\ell^{BB}}`` from lensing at low ``\ell`` | 5 μK arcmin | 5.1 μK arcmin |
+
+## Lensing bispectrum and its variance: Lewis, Challinor & Hanson (2011)
+
+[arXiv:1101.2234](@cite Lewis:2011fk), table 1, for ``\ell_{\max}=2000``: errors on local ``f_{\rm NL}`` and on the amplitude of the ISW-lensing
+bispectrum with lensing variance, the correlation of the two, and the bias on ``f_{\rm NL}`` when lensing is ignored. Paper first, then
+`fisher_fNL(b, c, s)`.
+
+| | ``\sigma(f_{\rm NL})`` | ``\sigma`` (lensing) | correlation | bias |
+|---|---|---|---|---|
+| T | 4.31, 4.32 | 0.19, 0.18 | 0.24, 0.25 | 9.5, 9.7 |
+| T and E | 2.14, 2.15 | 0.12, 0.11 | 0.022, 0.025 | 2.6, 2.5 |
+| T, noise of Planck | 5.92, 5.93 | 0.26, 0.26 | 0.22, 0.22 | 6.4, 6.6 |
+| T and E, noise of Planck | 5.19, 5.21 | 0.22, 0.22 | 0.13, 0.13 | 4.3, 4.4 |
 
 ## Second order: SONG
 

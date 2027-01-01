@@ -32,40 +32,42 @@ struct TensorLayout
     n::Int
     m::Int          # helicity: 2, or 1 in vectors.jl
     lmin::Int
+    iD::Int         # radiation from decaying dark matter, weighted with ρ a⁴; 0 if there is none
 end
 
-function TensorLayout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, m=2)
+function TensorLayout(lmax_γ, lmax_ν; lmax_m=8, nq=0, nmν=0, m=2, daughters=false)
     lmax_γ >= 4 || throw(ArgumentError("tensor photon hierarchy needs lmax_γ ≥ 4"))
     lmax_ν >= 4 || throw(ArgumentError("tensor neutrino hierarchy needs lmax_ν ≥ 4"))
     lmax_m >= 4 || throw(ArgumentError("tensor massive-neutrino hierarchy needs lmax_m ≥ 4"))
-    lmin = m == 2 ? 2 : 0
+    lmin = m
     ih, ihdot = 1, 2
     iF = 3 - lmin
     iG = iF + lmax_γ + 1 - lmin
     iB = iG + lmax_γ + 1 - lmin
-    iN = m == 2 ? iB + lmax_γ + 1 - lmin : iB
+    iN = iB + lmax_γ + 1 - lmin
     iM = iN + lmax_ν + 1 - lmin
-    n = iM + lmin - 1 + nmν * nq * (lmax_m + 1 - lmin)
+    iD = iM + nmν * nq * (lmax_m + 1 - lmin)
+    n = iD + lmin - 1 + (daughters ? lmax_ν + 1 - lmin : 0)
     TensorLayout(lmax_γ, lmax_ν, lmax_m, nq, nmν,
-        iF, iG, iB, iN, iM, ih, ihdot, n, m, lmin)
+        iF, iG, iB, iN, iM, ih, ihdot, n, m, lmin, daughters ? iD : 0)
 end
 
 @inline _itν(L::TensorLayout, s, iq, ℓ) =
     L.iM + ((s - 1) * L.nq + (iq - 1)) * (L.lmax_m + 1 - L.lmin) + ℓ
 
 function _towers(L::TensorLayout)
-    towers = [(L.iF, L.lmin, L.lmax_γ), (L.iG, L.lmin, L.lmax_γ), (L.iN, L.lmin, L.lmax_ν)]
-    L.m == 2 && push!(towers, (L.iB, L.lmin, L.lmax_γ))
+    towers = [(L.iF, L.lmin, L.lmax_γ), (L.iG, 2, L.lmax_γ), (L.iB, 2, L.lmax_γ), (L.iN, L.lmin, L.lmax_ν)]
     for s in 1:L.nmν, iq in 1:L.nq
         push!(towers, (_itν(L, s, iq, 0), L.lmin, L.lmax_m))
     end
+    L.iD > 0 && push!(towers, (L.iD, L.lmin, L.lmax_ν))
     towers
 end
 
-# Tensors: scattering couples the quadrupoles of the photons, and the wave exchanges stress with every
-# quadrupole that gravitates. The rotation of E into B by free streaming is left out: it is slow where the
-# implicit method runs, so its Newton iteration takes care of it. Vectors: the shear reads ℓ = 1, 3 and drives
-# the dipoles, the baryons exchange momentum with ℓ = 0, 2 of the photons.
+# Scattering couples the quadrupoles of the photons, and the metric exchanges stress with every quadrupole that
+# gravitates. The rotation of E into B by free streaming is left out: it is slow where the
+# implicit method runs, so its Newton iteration takes care of it. In vector modes the baryons also exchange momentum
+# with the dipole of the photons, and `ihdot` holds their velocity.
 _hierarchy_pattern(L::TensorLayout) = begin
     rows, cols = [L.ih, L.ihdot], [L.ihdot, L.ih]
     couple(i, j) = (push!(rows, i); push!(cols, j))
@@ -74,18 +76,14 @@ _hierarchy_pattern(L::TensorLayout) = begin
         for ℓ in lmin:lmax, m in max(ℓ - 1, lmin):min(ℓ + 1, lmax)
             couple(i0 + ℓ, i0 + m)
         end
-        vector ? couple(i0 + 1, L.ih) : couple(i0 + 2, L.ihdot)
-        foreach(ℓ -> vector ? couple(L.ih, i0 + ℓ) : couple(L.ihdot, i0 + ℓ), vector ? (1, 3) : (2,))
+        couple(i0 + 2, vector ? L.ih : L.ihdot)
+        couple(vector ? L.ih : L.ihdot, i0 + 2)
     end
+    couple(L.iF + 2, L.iG + 2)
+    couple(L.iG + 2, L.iF + 2)
     if vector
-        couple(L.iF, L.ihdot)
-        foreach(ℓ -> couple(L.ihdot, L.iF + ℓ), (0, 2))
-        for i in (L.iF + 1, L.iG), j in (L.iF + 1, L.iF + 3, L.iG, L.iG + 2, L.iG + 4)
-            couple(i, j)
-        end
-    else
-        couple(L.iF + 2, L.iG + 2)
-        couple(L.iG + 2, L.iF + 2)
+        couple(L.iF + 1, L.ihdot)
+        couple(L.ihdot, L.iF + 1)
     end
     sparse(vcat(rows, 1:L.n), vcat(cols, 1:L.n), 1.0, L.n, L.n)
 end
@@ -104,9 +102,9 @@ struct TensorPerturbationSolution{C,R,K<:Real,S}
 end
 
 _tensor_layout(p::TensorPerturbationSolution) = TensorLayout(
-    p.lmax_γ, p.lmax_ν; lmax_m=p.lmax_m, nq=p.nq, nmν=p.nmν)
+    p.lmax_γ, p.lmax_ν; lmax_m=p.lmax_m, nq=p.nq, nmν=p.nmν, daughters=_dcdm_params(p.cosmo) !== nothing)
 
-"-(Θ₂ - √6 E₂)/10, which sources temperature and polarization."
+"(Θ₂ - √6 E₂)/10 in the convention of astro-ph/9709066, which sources temperature and polarization."
 @inline _tensor_P(u, L) = -(3u[L.iF+2] / 2 + u[L.iG+2]) / sqrt(6)
 
 function _tensor_massive_source(u, L, G, mν, a, H0)
@@ -124,6 +122,19 @@ function _tensor_massive_source(u, L, G, mν, a, H0)
         source += -4sqrt(6) * H0^2 * a^2 * norm * integral
     end
     source
+end
+
+"Free streaming turns E into B and back; `q` is √(k²+(1+m)K). The closure is that of 2005.12119, eq. 10."
+@inline function _rotate_polarization!(du, u, L::TensorLayout, q)
+    @inbounds @simd ivdep for ℓ in 2:L.lmax_γ-1
+        turn = 2L.m * q / (ℓ * (ℓ + 1))
+        du[L.iG+ℓ] -= turn * u[L.iB+ℓ]
+        du[L.iB+ℓ] += turn * u[L.iG+ℓ]
+    end
+    ℓ = L.lmax_γ
+    du[L.iG+ℓ] += L.m * q / ℓ * u[L.iB+ℓ]
+    du[L.iB+ℓ] -= L.m * q / ℓ * u[L.iG+ℓ]
+    nothing
 end
 
 function _tensor_rhs!(du, u, p, x; rotate=true)
@@ -146,18 +157,7 @@ function _tensor_rhs!(du, u, p, x; rotate=true)
     hierarchy!(L.iG, L.lmax_γ, te, k, κ)
     hierarchy!(L.iB, L.lmax_γ, te, k, κ)
     hierarchy!(L.iN, L.lmax_ν, tw, k, zero(k))
-    # Free streaming rotates E into B; q in the closure as in 2005.12119, eq. 10.
-    if rotate
-        q = k * _curvature_streaming(K, k, 0, 2)
-        @inbounds @simd ivdep for ℓ in 2:L.lmax_γ-1
-            turn = 4q / (ℓ * (ℓ + 1))
-            du[L.iG+ℓ] -= turn * u[L.iB+ℓ]
-            du[L.iB+ℓ] += turn * u[L.iG+ℓ]
-        end
-        ℓ = L.lmax_γ
-        du[L.iG+ℓ] += 2q / ℓ * u[L.iB+ℓ]
-        du[L.iB+ℓ] -= 2q / ℓ * u[L.iG+ℓ]
-    end
+    rotate && _rotate_polarization!(du, u, L, k * _curvature_streaming(K, k, 0, 2))
     du[L.iF+2] += sqrt(6) / 15 * (hdot - κ * P)
     du[L.iG+2] -= 3sqrt(6) / 5 * κ * P
     du[L.iN+2] += sqrt(6) / 15 * hdot
@@ -174,13 +174,17 @@ function _tensor_rhs!(du, u, p, x; rotate=true)
     ργ, ρν = bg.Ω.γ / a^4, bg.Ω.ν / a^4
     gw_source = -4sqrt(6) * H0^2 * a^2 * (ργ * u[L.iF+2] + ρν * u[L.iN+2])
     L.nmν > 0 && (gw_source += _tensor_massive_source(u, L, G, mν, a, H0))
+    if L.iD > 0
+        hierarchy!(L.iD, L.lmax_ν, tw, k, zero(k))
+        du[L.iD+2] += sqrt(6) / 15 * hdot * exp(_dcdm_params(c).lnρr(x)) * a^4
+        gw_source += -4sqrt(6) * H0^2 * a^2 * u[L.iD+2] / a^4
+    end
 
     du[L.ih] = hdot
-    # Horndeski (alpha_T = 0): the run of the Planck mass adds Hubble friction
-    # and rescales the matter source, h'' + (2+α_M)ℋh' + k²h = source/M*²
-    # (B&S 1404.3713 tensor sector; the GW speed is untouched by assumption).
-    αM_t, M2_t = mgf === nothing ? (0.0, 1.0) : (mgf.α_M(x), mgf.M_star2(x))
-    du[L.ihdot] = -(2 + αM_t) * Hconf * hdot - (k^2 + 2K) * u[L.ih] +
+    # Horndeski: the run of the Planck mass adds Hubble friction and rescales the matter source, and the waves
+    # have their own speed, h'' + (2+α_M)ℋh' + (1+α_T)k²h = source/M*² (B&S 1404.3713 tensor sector).
+    αM_t, αT_t, M2_t = mgf === nothing ? (0.0, 0.0, 1.0) : (_planck_mass_run(mgf, x), mgf.α_T(x), mgf.M_star2(x))
+    du[L.ihdot] = -(2 + αM_t) * Hconf * hdot - (1 + αT_t) * (k^2 + 2K) * u[L.ih] +
                   gw_source / M2_t
 
     # The integration variable is ln(a), not conformal time.
@@ -188,7 +192,7 @@ function _tensor_rhs!(du, u, p, x; rotate=true)
     nothing
 end
 
-function _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
+function _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0, mg=nothing)
     η = bg.η(x0)
     Ωγ = Ω_γ(c)
     Ωfs = _Ω_or_zero(c, MasslessNeutrinos) + sum(m.Ω_rel for m in mν; init=0.0)
@@ -205,7 +209,8 @@ function _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
         h0 *= sqrt(k^2 * (k^2 - K) / ((k^2 + 3K) * (k^2 + 2K)))
         _value(K) < 0 && (h0 *= sqrt(tanh(pi * sqrt(q2 / -K) / 2)))
     end
-    h2 = -h0 * (k^2 + 2K) * η^2 / (6 + (8 / 5) * Ωfs / Ωr)
+    cT2, M2 = mg === nothing ? (1.0, 1.0) : (1 + mg.α_T(x0), mg.M_star2(x0))
+    h2 = -h0 * cT2 * (k^2 + 2K) * η^2 / (6 + (8 / 5) * Ωfs / Ωr / M2)
     u = zeros(typeof(bg.κ̇(x0) * bg.ℋ(x0) * h2), L.n)
     u[L.ih] = h0 + h2
     u[L.ihdot] = 2h2 / η
@@ -243,12 +248,14 @@ function solve_tensor_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     K = spatial_curvature_K(c)
     mν = Tuple(get_all_species(c, MassiveNeutrinos))
     G = _massive_ν_grids(mν, nq)
-    L = TensorLayout(lmax_γ, lmax_ν; lmax_m, nq, nmν=length(mν))
+    L = TensorLayout(lmax_γ, lmax_ν; lmax_m, nq, nmν=length(mν), daughters=_dcdm_params(c) !== nothing)
+    _check_range("k", k, 0, Inf; open=true, hint="in 1/Mpc")
+    _check_cache(c, bg)
     k = float(k)
 
     x0 = min(_tensor_start(bg, k), log(a_end))
     tw = _tower_coefficients(K, k, max(lmax_γ, lmax_ν, lmax_m), 2)
-    u0 = _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0)
+    u0 = _tensor_initial_conditions(c, bg, k, K, L, G, mν, x0, mg)
     te = _tower_coefficients(K, k, lmax_γ, 2, 2)
     jac = _hierarchy_jacobian(L, (du, u, p, x) -> _tensor_rhs!(du, u, p, x; rotate=false))
     prob = ODEProblem(ODEFunction(_tensor_rhs!; jac), u0, (x0, log(a_end)), (bg, k, K, L, G, mν, mg, tw, te))
@@ -266,8 +273,8 @@ end
 solve_tensor_perturbations(c::Cosmology, rec::RecombinationSolution, k::Real; kws...) =
     solve_tensor_perturbations(c, BackgroundCache(c, rec), k; kws...)
 
-tensor_h(p::TensorPerturbationSolution, a) = p.sol(log(a))[_tensor_layout(p).ih]
-tensor_hdot(p::TensorPerturbationSolution, a) = p.sol(log(a))[_tensor_layout(p).ihdot]
+tensor_h(p::TensorPerturbationSolution, a) = _state(p, a)[_tensor_layout(p).ih]
+tensor_hdot(p::TensorPerturbationSolution, a) = _state(p, a)[_tensor_layout(p).ihdot]
 
 struct TensorSourceFunction{K<:Real,T<:Real}
     k::K
@@ -278,8 +285,11 @@ end
 
 function tensor_source_function(bg::BackgroundCache, p::TensorPerturbationSolution; nη=3000,
     xs=range(p.x_start, 0.0; length=nη))
+    _check_solved(p, first(xs), last(xs))
     L = _tensor_layout(p)
-    ηs = [bg.η(x) * one(bg.κ̇(x)) for x in xs]
+    ηs_raw = [bg.η(x) * one(bg.κ̇(x)) for x in xs]
+    T = promote_type(eltype(p.sol.u[1]), eltype(ηs_raw), typeof(p.k))
+    ηs = convert(Vector{T}, ηs_raw)
     ST, SP = zero(ηs), zero(ηs)
     for (i, x) in enumerate(xs)
         u = p.sol(x)
@@ -342,7 +352,7 @@ function _project_tensor(S, B, η0; far=true)
         if x < 1e-3
             # j₂ = x²/15 at the origin, where every ℓ > 2 vanishes
             for l in 1:nℓ
-                B.ℓs[l] == 2 && (tT[l] += sT / 15; tE[l] += sP / 5; tB[l] += sP * x / 15)
+                B.ℓs[l] == 2 && (tT[l] += sT / 15; tE[l] += sP / 5; tB[l] += 2sP * x / 15)
             end
             continue
         end
@@ -497,12 +507,13 @@ end
 Primordial tensor CMB spectra. `backend` moves the projection to a GPU, as in
 [`cmb_spectra`](@ref), for flat space. `r` is the tensor-to-scalar ratio at `k_pivot`;
 the default tilt is the single-field consistency relation but can be supplied
-independently.  The returned spectra are raw C_l in μK² and include primordial
+independently. `mg` is modified gravity from [`stable_basis_solve`](@ref). The returned spectra are raw C_l in μK² and include primordial
 tensor TT, EE, BB, and TE (not lensing-generated scalar BB).
 """
 function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     r=0.01, n_t=-r / 8, lmax=300, nk=nothing, kmax=nothing, ℓs=nothing,
-    lmax_γ=35, lmax_ν=20, lmax_m=12, nq=10, refine_η=1.0, backend=nothing)
+    lmax_γ=35, lmax_ν=20, lmax_m=12, nq=10, refine_η=1.0, backend=nothing,
+    mg::Union{Nothing,HorndeskiFunctions}=nothing)
 
     r >= 0 || throw(ArgumentError("tensor-to-scalar ratio r must be nonnegative"))
     bg = BackgroundCache(c, rec)
@@ -514,15 +525,16 @@ function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     K = spatial_curvature_K(c)
     backend === nothing || iszero(K) || throw(ArgumentError("the GPU projection is for flat space only"))
     ks, qs, dk = _mode_grid(K, 3, η0, nk, kmax)
-    ℓlist = ℓs === nothing ? _default_ℓs(lmax) : collect(Int.(ℓs))
+    ℓlist = _multipoles(ℓs, lmax)
+    _check_reach(kmax, η0, ℓlist)
     B = iszero(K) ? TensorBesselTable(ℓlist, 1.02 * kmax * _value(η0)) : nothing
-    ΔT = zeros(typeof(η0 * bg.κ̇(0.0) * K), length(ℓlist), length(ks))
+    ΔT = zeros(typeof(η0 * bg.κ̇(0.0) * K * _mg_one(mg)), length(ℓlist), length(ks))
     ΔE, ΔB = similar(ΔT), similar(ΔT)
     xs = _tensor_time_grid(bg, kmax, refine_η)
     sources = backend === nothing ? nothing : ntuple(_ -> similar(ΔT, length(xs), length(ks)), 2)
     _with_serial_blas() do
         Threads.@threads :greedy for j in reverse(eachindex(ks))
-            p = solve_tensor_perturbations(c, bg, ks[j]; lmax_γ, lmax_ν, lmax_m, nq, saveat=xs)
+            p = solve_tensor_perturbations(c, bg, ks[j]; lmax_γ, lmax_ν, lmax_m, nq, mg, saveat=xs)
             S = tensor_source_function(bg, p; xs)
             if backend !== nothing
                 sources[1][:, j] .= S.S_T

@@ -14,7 +14,7 @@ functions. In curved geometries the projection uses the hyperspherical
 radial functions with exact recurrences, for open and closed models alike.
 The numbers are under "Accuracy and cost" below.
 
-The transfer functions oscillate in ``k`` with period ``2\pi/\eta_0``. The default grid has 5 points in
+The transfer functions oscillate in ``k`` with period ``2\pi/\eta_0``. The default grid has 4 points in
 each period, and an integer `nk` that is too small gives a plausible-looking spectrum with the
 first peak shifted. It does not fail loudly.
 
@@ -47,9 +47,9 @@ anisotropic-stress damping, and `tensor_cmb_spectra` projects TT/EE/BB with
 the tensor radial functions — again exactly in all three geometries, where the
 flat and curved projectors are independent code paths tested against each
 other in the ``K \to 0`` limit. Photons and neutrinos follow the total-angular-momentum hierarchies
-of ``\Theta_\ell``, ``E_\ell`` and ``B_\ell`` ([astro-ph/9709066](https://arxiv.org/abs/astro-ph/9709066)). The shorter set with one polarization
-hierarchy ([1305.3261](https://arxiv.org/abs/1305.3261)) is exact in flat space only
-([2005.12119](https://arxiv.org/abs/2005.12119)): up to version 0.5 it was used here, and E and B at ``\ell<10``
+of ``\Theta_\ell``, ``E_\ell`` and ``B_\ell`` ([astro-ph/9709066](@cite Hu:1997mn)). The shorter set with one polarization
+hierarchy ([1305.3261](@cite Tram:2013ima)) is exact in flat space only
+([2005.12119](@cite Pitrou:2020lhu)): up to version 0.5 it was used here, and E and B at ``\ell<10``
 were off by up to 5 % for ``\Omega_k=0.1``. CLASS 3.3.4 uses the shorter set, and differs from CAMB and from the numbers here
 by 1 % at ``\ell<8`` for ``\Omega_k=0.02``. Strongly curved models, ``|\Omega_k|\gtrsim0.1``, need version 0.6: before it, the
 radial functions of closed space were wrong beyond ``\ell\approx400`` (see [Published results](reproductions.md)). The primordial tensor spectrum can come from
@@ -75,7 +75,7 @@ With the default settings, for the same cosmology, the largest differences are:
 | tensor TT, EE, BB, ``\ell < 10`` | 0.6% | 0.26% |
 | the same, ``\Omega_k = 0.1`` and ``-0.05``, ``\ell \le 500`` | 0.35% | |
 
-CAMB is compared with `hydrogen = :recfast`, which is its default; HyRec, the default of CLASS and of this package, changes
+CAMB is compared with `hydrogen = :recfast, photoionization = :gas`, which is its default; HyRec, the default of CLASS and of this package, changes
 ``C_\ell`` by 0.05 to 0.1 % at ``\ell>1500``.
 
 On 24 threads the unlensed spectrum takes about 2 s and the lensed one, for which 4500 multipoles are computed, 7 s. CLASS and
@@ -103,7 +103,7 @@ threads. Curved space has no GPU path.
 
 Vorticity decays in an expanding universe unless something keeps it up. The exception at early times is the regular
 mode in which photons and neutrinos rotate against each other. `vector_cmb_spectra` gives its
-TT, EE, BB and TE in flat space, with massive neutrinos and without tight coupling:
+TT, EE, BB and TE in flat, open and closed space, with massive neutrinos and without tight coupling:
 
 ```julia
 vector_cmb_spectra(c, r; A_v = 1e-10, n_v = 0.0, lmax = 1500)
@@ -113,6 +113,12 @@ Against CAMB (AccuracyBoost 3, massless neutrinos) all four spectra agree to 0.0
 from ``\ell = 2``. At ``5 \le \ell \le 30`` E and B differ by up to 1%. A separate solution of CAMB's equations with a general
 integrator agrees with this code there to 2e-4 and differs from CAMB by the same 1%. CAMB's EE at ``\ell = 2`` does not converge with its accuracy
 settings: it picks up power at k < 1e-5/Mpc that is not there.
+
+In curved space the hierarchies and radial functions are those of [astro-ph/9709066](@cite Hu:1997mn) for ``m=1``, with
+``q^2=k^2+2K``. The Einstein equation for the shear in synchronous gauge is printed there with a wrong sign and an extra factor ``1/k^2``; the
+momentum constraint ``(k^2-2K)\sigma/2 = 8\pi G a^2\sum(\rho+p)v`` fixes the right one and holds here to ``10^{-5}``. A
+mode ``\beta`` of a closed universe has only the multipoles ``\ell<\beta``, so that its hierarchy is exact: T, E and B today agree with the line-of-sight
+integral to ``2\times10^{-4}``. We know of no other code to compare with. ``\Omega_k=\pm0.05`` changes BB by about 10 %.
 
 ## Planck 2018 data
 

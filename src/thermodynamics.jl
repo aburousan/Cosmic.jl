@@ -66,13 +66,11 @@ end
 Case-B recombination coefficient for neutral helium, m³/s. Verner & Ferland
 (1996) fit, as used by RECFAST.
 """
-function α_He(T)
-    a = 10.0^(-16.744)
-    b = 0.711
-    T0 = 10.0^0.477121     # 3 K
-    T1 = 10.0^5.114
-    sq0 = sqrt(T / T0)
-    sq1 = sqrt(T / T1)
+α_He(T) = _verner_ferland(T, 10.0^(-16.744), 0.711)
+
+"The form of Verner & Ferland (1996) with its two temperatures for helium, 3 K and 10^5.114 K."
+function _verner_ferland(T, a, b)
+    sq0, sq1 = sqrt(T / 10.0^0.477121), sqrt(T / 10.0^5.114)
     a / (sq0 * (1 + sq0)^(1 - b) * (1 + sq1)^(1 + b))
 end
 
@@ -224,7 +222,7 @@ region at the same age. The part of the bubble pattern that is independent of th
 contribute to the CMB bispectrum at this order.
 
 The new electrons exchange heat with the CMB. The ultraviolet light also heats the gas: every
-photon that ionizes an atom leaves it `heat` eV on average. The default `heat = 0` is what CLASS does, and it
+photon that ionizes an atom leaves it `heat` eV on average. The default `heat = 0`, as in CLASS, gives the new electrons no energy of their own, and it
 leaves the gas far too cold after reionization, because the energy of the photons depends on the
 sources. About 5 eV heats the gas to 2×10⁴ K when it is ionized, as in the radiative-transfer
 simulations of D'Aloisio et al. (arXiv:1807.09282), and holds it near 10⁴ K. Only the pressure
@@ -316,7 +314,8 @@ the drag between the two fluids,
 
 (Dvorkin, Blum & Kamionkowski, arXiv:1311.2937; Boddy et al., arXiv:1808.00001, eqs. 1-3, 9).
 ⟨V²⟩ is the relative bulk velocity in ΛCDM, 10⁻⁸ before z = 10³ and ∝ (1+z)² after. It is
-negligible for n ≥ 0; for n < 0 it stands in for a non-linear term.
+negligible for n ≥ 0; for n < 0 it stands in for a non-linear term. The heat that this relative motion
+makes by friction is not included; it matters for the temperature of the gas in the dark ages when n = −4.
 
 `σ_He`, in cm² and with the same power of v, is the cross section on helium nuclei. Its ratio to
 σ0 depends on the interaction (coherence, spin, form factor), so it has to be given. Helium then
@@ -395,7 +394,7 @@ function reionization_x_e(reio::Reionization, c::Cosmology, z, x_rec)
     y = (mid - (1 + z)^1.5) / Δ
     xe = (1 + fHe - x_rec) * (tanh(y) + 1) / 2 + x_rec
 
-    if reio.helium2 && z < reio.z_helium2 + 5 * reio.Δz_helium2
+    if reio.helium2
         y2 = (reio.z_helium2 - z) / reio.Δz_helium2
         xe += fHe * (tanh(y2) + 1) / 2
     end
@@ -428,8 +427,9 @@ particles. The ionized share of the volume is fully ionized.
 """
 function _ultraviolet_heating(reio, c, z, T, x_rec, x, nH, H)
     fHe = f_He(c)
-    iszero(reio.heat) && return zero(T * x), zero(T * x), zero(T * x), zero(T * x)
     rise = -(1 + z) * H * ForwardDiff.derivative(z -> reionization_x_e(reio, c, z, x_rec), z)
+    # a new electron without energy of its own still takes its share from the others
+    iszero(reio.heat) && return zero(T * x), zero(T * x), zero(T * x), rise / (1 + fHe + x)
     K = 2 / (3 * _C.k_B_SI * (1 + fHe + x))
     E = reio.heat * _C.eV_SI
     pairs = nH * max(x - x_rec, 0.0) * max(x, 1 + fHe)
@@ -479,10 +479,23 @@ struct RecombinationSolution{C,I1,I2,I3,I4,I5,I6,I7,S,J<:Injection,F<:Real,Q<:Re
     late::L            # (; z, slope): below z, log(1+z) -> dlnT/dlnρ of the reionized gas; or nothing
 end
 
+_check_recombination(c::Cosmology, rec::RecombinationSolution) = _same_universe(c, rec.cosmo) || throw(ArgumentError(
+    "this recombination belongs to another cosmology: call recombination(c) for the one you use"))
+
 "RECFAST 1.5 double-Gaussian correction to the Lyman-α escape rate."
 function _lyman_escape_correction(z)
     lz = log(1 + z)
     1 - 0.14 * exp(-((lz - 7.28) / 0.18)^2) + 0.079 * exp(-((lz - 6.73) / 0.33)^2)
+end
+
+"""
+Offsets (ω_cb, ω_b X_H, N_eff) of this cosmology from the one at which HyRec's SWIFT correction was fitted. The fit is a function
+of T_r, and at given T_r the densities go as ω/T₀³. HyRec-2020 scales the difference ω - ω_fid instead, which is the same
+only for T₀ = 2.7255 K.
+"""
+function _swift_offsets(c::Cosmology)
+    s = (2.7255 / c.Tcmb)^3
+    _ω_cb_rec(c) * s - 0.14175, Ω_b(c) * c.h^2 * (1 - c.Yp) * s - 0.02242 * (1 - 0.246738546372), _N_eff_of(c) - 3.046
 end
 
 """
@@ -529,6 +542,11 @@ Hirata (2008) helium papers. The two differ by 0.1% in x_e at z = 1200 and by 0.
 Set `hydrogen = :recfast, fudge_H = 1.14, gaussian_H = false, sobolev_He = false, triplets = false`
 to recover the original RECFAST 1.0 of Seager, Sasselov & Scott.
 
+Atoms are ionized by the light of the CMB, so those rates follow its temperature. RECFAST, and CAMB with it, use the temperature
+of the gas; `hydrogen = :recfast, photoionization = :gas` does the same, to compare with them. The corrections of RECFAST were fitted
+with this choice, so in the standard universe it is also closer to HyRec: 0.2% in x_e between z = 700 and 1400, against 0.4%. When
+something heats the gas it is wrong, because warm gas does not ionize the atoms.
+
 The system is stiff: the reaction rates dwarf H at early times, which is
 precisely why Saha holds there. It needs an implicit solver.
 """
@@ -543,20 +561,17 @@ function recombination(c::Cosmology;
     injection=no_injection,
     scattering=nothing,     # DarkMatterScattering, or nothing
     hydrogen=:hyrec,        # the HyRec-2020 SWIFT model, or :recfast
+    photoionization=:light, # at the temperature of the CMB, or of the :gas
     reltol=1e-10, abstol=1e-12)
 
     hydrogen in (:recfast, :hyrec) ||
         throw(ArgumentError("hydrogen must be :recfast or :hyrec"))
+    photoionization in (:light, :gas) || throw(ArgumentError("photoionization must be :light or :gas"))
 
-    fHe = f_He(c)
+    fHe, nH0 = f_He(c), n_H_of_z(c, 0.0)
     Tr(z) = c.Tcmb * (1 + z)
 
-    # SWIFT correction-function sensitivities: offsets of this cosmology from the
-    # fit's fiducial, scaled as in HyRec (wrap_hyrec.c / rec_swift_hyrec_dxHIIdlna).
-    T0fid3 = (2.7255 / c.Tcmb)^3
-    dω_cb = (_ω_cb_rec(c) - 0.14175) * T0fid3
-    dω_bH = (Ω_b(c) * c.h^2 * (1 - c.Yp) - 0.02242 * (1 - 0.246738546372)) * T0fid3
-    dNeff = _N_eff_of(c) - 3.046
+    dω_cb, dω_bH, dNeff = _swift_offsets(c)
     # HyRec's hydrogen model needs its rate tables (0.004 < T_R < 0.4 eV, i.e.
     # z ≲ 1700). Above that hydrogen is pinned to Saha by enormous rates and the
     # RECFAST equation is exact; below the table floor (z ≈ 16) recombination has
@@ -610,21 +625,25 @@ function recombination(c::Cosmology;
         T_m = exp(u[3])
 
         T_r = Tr(z)
-        nH = n_H_of_z(c, z)
+        nH = nH0 * (1 + z)^3
         n_He_tot = fHe * nH
         Hz = exp(lnH_of(log(1 + z)))
         x_e = x_H + fHe * x_HeII
         x_gas = reionization_x_e(reio, c, z, x_e)
         T_a = cold === nothing ? T_m : cold(z)
-        Adb = _debroglie(T_a)
+        # The gas captures electrons at its own temperature. What ionizes and excites the atoms is the light of the
+        # CMB, at T_r, and detailed balance holds at that temperature. RECFAST takes the gas here too.
+        T_i = photoionization === :light ? T_r : T_a
+        Adb = _debroglie(T_i)
 
         n_1s = (1 - x_H) * nH             # neutral hydrogen
         n_He1 = (1 - x_HeII) * n_He_tot    # neutral helium
 
         # ---- Hydrogen ------------------------------------------------------
         aH = α_H(T_a, fudge_H)
-        βH = aH * Adb * exp(-K_2s_H / T_a)          # photoionization from n=2
-        β_ground_H = aH * Adb * exp(-K_ion_H / T_a)   # detailed balance vs 1s
+        aH_r = α_H(T_i, fudge_H)
+        βH = aH_r * Adb * exp(-K_2s_H / T_i)          # photoionization from n=2
+        β_ground_H = aH_r * Adb * exp(-K_ion_H / T_i)   # detailed balance vs 1s
 
         # K is the inverse rate at which Lyman-α photons redshift out of the
         # line. The Gaussian correction stands in for the multi-level-atom and
@@ -635,7 +654,8 @@ function recombination(c::Cosmology;
         end
 
         TR_eV = _HY_kB * T_r
-        if hydrogen === :hyrec && swift_lo < TR_eV < swift_hi
+        # the table ends where the gas is ten times hotter than the light
+        if hydrogen === :hyrec && swift_lo < TR_eV < swift_hi && T_a < 10T_r
             dxlna, w_lya = hyrec_dxHII_dlna(x_e, x_H, nH * 1e-6, Hz,
                 _HY_kB * T_a, TR_eV, dω_cb, dω_bH, dNeff)
             dxH = -dxlna / (1 + z)
@@ -659,8 +679,9 @@ function recombination(c::Cosmology;
             χ_heat = min((1 + 2x) / 3, 1.0)
             dxH -= (χ_ion * dE / E_H_ion_J + χ_lya * dE * w_lya / E_H_lya_J) /
                    (nH * Hz * (1 + z))
-            du_inj = χ_heat * dE / (1.5 * _C.k_B_SI * nH * (1 + fHe + x_gas)) /
-                     (Hz * (1 + z))
+            # what ionizes an atom is spent, and the new electron takes its share of the heat of the gas
+            du_inj = (χ_heat * dE / (1.5 * _C.k_B_SI) - T_m * χ_ion * dE / E_H_ion_J) /
+                     (nH * (1 + fHe + x_gas) * Hz * (1 + z))
         else
             du_inj = 0.0
         end
@@ -672,12 +693,12 @@ function recombination(c::Cosmology;
         # The factor 4 = 2·g_HeII/g_HeI is the Saha degeneracy ratio detailed
         # balance ties β to. Hydrogen's happens to be 1; helium's is not.
         aHe = α_He(T_a)
-        βHe = 4 * aHe * Adb * exp(-K_2s_He1 / T_a)
-        β_ground_He = βHe * exp(-K_2s1s_He1 / T_a)
+        βHe = 4 * α_He(T_i) * Adb * exp(-K_2s_He1 / T_i)
+        β_ground_He = βHe * exp(-K_2s1s_He1 / T_i)
 
         # 2s and 2p are split in helium (unlike hydrogen, where they are
         # degenerate), so the escape term must be reweighted between them.
-        He_Boltz = exp(-K_2p2s_He1 / T_a)
+        He_Boltz = exp(-K_2p2s_He1 / T_i)
 
         if !sobolev_He || x_HeII > 0.98
             K_He = CK_He / Hz
@@ -685,7 +706,7 @@ function recombination(c::Cosmology;
             # Sobolev escape probability: correct in *both* the optically thick
             # limit (where it reduces to λ³/8πH) and the thin limit.
             τ_He_s = _C.A2P_s * CK_He * 3 * n_He1 / Hz
-            p_He_s = -expm1(-τ_He_s) / τ_He_s
+            p_He_s = iszero(τ_He_s) ? one(τ_He_s) : -expm1(-τ_He_s) / τ_He_s
             A_esc = _C.A2P_s * p_He_s
 
             if x_H < 0.9999999
@@ -701,24 +722,21 @@ function recombination(c::Cosmology;
                 A_Hcon = _C.A2P_s / (1 + 0.36 * γ_2Ps^fudge_He)   # pb = 0.36, KIV 2007
                 A_esc += A_Hcon
             end
-            K_He = 1 / (A_esc * 3 * n_He1)
+            K_He = 1 / (A_esc * 3)                    # times n_He1 below
         end
 
-        C_He = (He_Boltz + K_He * _C.Λ_2s1s_He1 * n_He1) /
-               (He_Boltz + K_He * (_C.Λ_2s1s_He1 + βHe) * n_He1)
+        K_n = sobolev_He && x_HeII <= 0.98 ? K_He : K_He * n_He1
+        C_He = (He_Boltz + K_n * _C.Λ_2s1s_He1) / (He_Boltz + K_n * (_C.Λ_2s1s_He1 + βHe))
         dxHe = C_He * (x_e * x_HeII * nH * aHe - β_ground_He * (1 - x_HeII)) /
                (Hz * (1 + z))
 
         # ---- Helium: triplet channel (2³P₁ -> 1¹S₀) -------------------------
         if triplets && x_HeII < 0.98
-            sq0 = sqrt(T_a / 10.0^0.477121)
-            sq1 = sqrt(T_a / 10.0^5.114)
-            α_trip = _C.a_trip / (sq0 * (1 + sq0)^(1 - _C.b_trip) *
-                                  (1 + sq1)^(1 + _C.b_trip))
-            β_trip = α_trip * Adb * exp(-K_2St_ion / T_a) * (4 / 3)
+            α_trip, α_trip_r = (_verner_ferland(T, _C.a_trip, _C.b_trip) for T in (T_a, T_i))
+            β_trip = α_trip_r * Adb * exp(-K_2St_ion / T_i) * (4 / 3)
 
             τ_He_t = _C.A2P_t * n_He1 * 3 / (8π * Hz * _C.L_He_2Pt^3)
-            p_He_t = -expm1(-τ_He_t) / τ_He_t
+            p_He_t = iszero(τ_He_t) ? one(τ_He_t) : -expm1(-τ_He_t) / τ_He_t
             A_esc_t = _C.A2P_t * p_He_t
 
             if x_H < 0.99999
@@ -731,9 +749,9 @@ function recombination(c::Cosmology;
             end
 
             # A e^{-K₁/T} / (β + A e^{-K₁/T}), with one exponential so that cold gas gives no 0/0
-            Cf_t = 1 / (1 + α_trip * Adb * (4 / 3) * exp((K_2Pt2St - K_2St_ion) / T_a) / A_esc_t)
+            Cf_t = 1 / (1 + α_trip_r * Adb * (4 / 3) * exp((K_2Pt2St - K_2St_ion) / T_i) / A_esc_t)
             dxHe += (x_e * x_HeII * nH * α_trip -
-                     (1 - x_HeII) * 3 * β_trip * exp(-K_2St1s / T_a)) *
+                     (1 - x_HeII) * 3 * β_trip * exp(-K_2St1s / T_i)) *
                     Cf_t / (Hz * (1 + z))
         end
 
@@ -764,8 +782,7 @@ function recombination(c::Cosmology;
             du[end-1] = -((2 / 3 - β) * f + (again * (1 + (d_again - 1) * β) -
                                              β * (first_ + Γ_C * T_r)) / (T_m * Hz)) / (1 + z)
             dlnH = Interpolations.gradient(lnH_of, log(1 + z))[1]
-            Ω_m = (Ω_b(c) + Ω_c(c)) * (1 + z)^3 * (H0 / Hz)^2
-            du[end] = (f^2 + (2 - dlnH) * f - 1.5 * Ω_m) / (1 + z)
+            du[end] = (f^2 + (2 - dlnH) * f - 1.5 * _ρ_cb(c, scale_factor(z)) * (H0 / Hz)^2) / (1 + z)
         end
 
         du[1] = dxH
@@ -779,7 +796,7 @@ function recombination(c::Cosmology;
     R = typeof(H_SI(c, z_start) * n_H_of_z(c, z_start) * Tr(z_start) * fHe * float(fudge_H) *
                fudge_He * injection_rate(injection, c, z_start, 0.0) * injection.f_eff *
                (scattering === nothing ? 1.0 : scattering.m * scattering.σ0 * scattering.σ_He))
-    u0 = R[st.x_H, st.x_HeII, log(Tr(z_start))]
+    u0 = R[st.x_H, st.x_HeII + st.x_HeIII, log(Tr(z_start))]      # helium that has lost an electron or two
     if scattering !== nothing
         x_early, r_early = _early_dm_temperature(scattering, c, z_start)
         push!(u0, r_early[end])
@@ -799,6 +816,8 @@ function recombination(c::Cosmology;
     for (i, z) in enumerate(zs)
         uu = sol(z)
         x_rec = clamp(uu[1], 0.0, 1.0) + fHe * clamp(uu[2], 0.0, 1.0)
+        # the last He²⁺, in Saha equilibrium: 2e-4 of x_e at z = 5000
+        z > 3000 && (x_rec += fHe * saha_state(c, z).x_HeIII)
         # Reionization is layered on top of the recombination history rather than
         # evolved: the astrophysics driving it -- when the first stars light up,
         # how their ionizing photons escape -- is not something the atomic-physics
@@ -839,7 +858,7 @@ function recombination(c::Cosmology;
     dτ, dτd, dτr = similar(xes), similar(xes), similar(xes)
     for (i, z) in enumerate(zs)
         a = scale_factor(z)
-        pre = n_H_of_z(c, z) * _C.Mpc_SI^3 * _C.σ_T_Mpc2 / H_Mpc(c, a)  # dτ/dlog(1+z) per x_e
+        pre = nH0 * (1 + z)^3 * _C.Mpc_SI^3 * _C.σ_T_Mpc2 / H_Mpc(c, a)  # dτ/dlog(1+z) per x_e
         dτ[i] = xes[i] * pre
         dτd[i] = xes[i] * pre / R_baryon(c, a)
         dτr[i] = xes_rec[i] * pre
@@ -933,7 +952,7 @@ optical_depth(r::RecombinationSolution, z) = r.τ_interp(log(1 + z))
 """
     dτ_dz(r, z)
 
--dτ/dz, the differential scattering probability per unit redshift. Positive.
+dτ/dz, the differential scattering probability per unit redshift.
 """
 function dτ_dz(r::RecombinationSolution, z)
     c = r.cosmo
@@ -944,7 +963,7 @@ end
 """
     visibility(r, z)
 
-The visibility function g(z) = (-dτ/dz)·e^{-τ}, normalised so ∫g dz = 1.
+The visibility function g(z) = (dτ/dz)·e^{-τ}, normalised so ∫g dz = 1.
 
 This is the probability density that a CMB photon we see today last scattered
 at redshift z. Its peak *is* the last-scattering surface, and its finite width

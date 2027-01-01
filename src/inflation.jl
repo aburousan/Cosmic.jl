@@ -33,7 +33,7 @@ Feed the result straight into a cosmology: `cosmology(primordial = spectrum)`.
 """
 
 using Interpolations: cubic_spline_interpolation, Line
-using OrdinaryDiffEq: ODEProblem, solve, Vern9, Tsit5, ContinuousCallback, terminate!
+using OrdinaryDiffEq: ODEProblem, solve, Vern9, Tsit5, ContinuousCallback, terminate!, ReturnCode
 
 # --- background trajectory ---------------------------------------------------
 
@@ -50,10 +50,12 @@ end
 
 Integrate the exact single-field background for potential `V` (with derivative
 `dV`), starting from field value `φ0` on the slow-roll attractor (initial
-φ_N = −V_φ/V unless `φ0_dot` is given), until inflation ends at ε₁ = 1.
+φ_N = −V_φ/V unless `φ0_dot` is given), until inflation ends at ε₁ = 1. It must start with ε₁ < 1, and the field must
+roll one way: where it turns, ε₁ = 0 and the curvature perturbation is singular.
 """
 function inflation_background(V, dV; φ0, φ0_dot=nothing, N_max=400.0, npts=6000)
     φN0 = φ0_dot === nothing ? -dV(φ0) / V(φ0) : φ0_dot
+    0 < φN0^2 < 2 || throw(ArgumentError("inflation needs 0 < ε₁ < 1 at the start, and φ_N = $φN0 gives $(φN0^2 / 2)"))
     function rhs!(du, u, p, N)
         φ, φN = u
         ε1 = 0.5 * φN^2
@@ -66,7 +68,10 @@ function inflation_background(V, dV; φ0, φ0_dot=nothing, N_max=400.0, npts=600
         (integ) -> terminate!(integ))
     prob = ODEProblem(rhs!, [float(φ0), φN0], (0.0, N_max))
     sol = solve(prob, Tsit5(); reltol=1e-10, abstol=1e-12, callback=cb)
+    sol.retcode == ReturnCode.Terminated ||
+        error("inflation does not end within $N_max e-folds (solver: $(sol.retcode))")
     N_end = sol.t[end]
+    all(u -> u[2] * φN0 > 0, sol.u) || throw(ArgumentError("the field turns round during inflation"))
 
     Ns = range(0.0, N_end; length=npts)
     φNv = similar(Ns)
@@ -102,14 +107,17 @@ function _evolve_mode(bg::InflationBackground, k; scalar=true, sub_horizon=50.0,
     dlncs_of = dlncs !== nothing ? dlncs :
                cs === nothing ? (N -> 0.0) :
                N -> ForwardDiff.derivative(n -> log(cs_of(n)), N)
-    f_ic(N) = cs_of(N) * bg.aH(N) - k / sub_horizon
-    Nic = _bisect(f_ic, 0.0, bg.N_end)
+    ln_horizon(N) = log(k * cs_of(N) / bg.aH(N))          # falls from ln(sub_horizon) at the start to ≪ 0
+    ln_horizon(0.0) > log(sub_horizon) || error("k = $k is not deep inside the sound horizon at the start of the " *
+        "trajectory; start at a larger |φ0|, or lower sub_horizon or decades_below")
+    ln_horizon(bg.N_end) < log(0.05) || error("k = $k is not frozen at the end of inflation; lower decades_above")
+    Nic = _bisect(N -> log(sub_horizon) - ln_horizon(N), 0.0, bg.N_end)
     aH = bg.aH(Nic)
     ε1 = bg.ε1(Nic)
     a = exp(Nic)
     cs0 = cs_of(Nic)
     if scalar
-        # EFT quadratic action: S = ∫ z²(ζ'² − c_s²(∂ζ)²) with z = a√(2ε)/c_s,
+        # EFT quadratic action: S = ½∫ z²(ζ'² − c_s²(∂ζ)²) with z = a√(2ε)/c_s,
         # so z'/z = 1 + ε_N/(2ε) − c_s,N/c_s and the Bunch–Davies amplitude is
         # |ζ| = 1/(z√(2 c_s k)).
         z = a * sqrt(2 * ε1) / cs0
@@ -119,8 +127,15 @@ function _evolve_mode(bg::InflationBackground, k; scalar=true, sub_horizon=50.0,
         amp = 1 / (a * sqrt(k))                   # z_t = a; h = √2 v/(a) with M_p=1
         zratio = 1.0
     end
-    # Bunch–Davies: X = amp, X' = X(−(z'/z) − i c_s k/aH)
-    u0 = [amp, 0.0, -amp * zratio, -amp * (cs0 * k / aH)]
+    # Bunch–Davies vacuum
+    # X ∝ e^{-ic_s kτ}(1 + ie)/z with e = aH/(c_s k), exact in de Sitter space, in units of `amp`, which falls
+    # steeply with k. X′ = -(z'/z + i/e)X + ie′/z.
+    cs1 = scalar ? cs0 : 1.0
+    e = aH / (cs1 * k)
+    X = 1 + im * e
+    s_ic = scalar ? dlncs_of(Nic) : 0.0                 # the amplitude also falls as c_s^(-1/2)
+    dX = -(zratio + s_ic / 2 + im / e) * X + im * e * (1 - ε1 - s_ic)
+    u0 = [real(X), imag(X), real(dX), imag(dX)]
 
     function rhs!(du, u, p, N)
         ε = bg.ε1(N)
@@ -136,7 +151,7 @@ function _evolve_mode(bg::InflationBackground, k; scalar=true, sub_horizon=50.0,
     prob = ODEProblem(rhs!, u0, (Nic, bg.N_end))
     sol = solve(prob, Vern9(); reltol, abstol)
     ue = sol.u[end]
-    mag2 = ue[1]^2 + ue[2]^2
+    mag2 = amp^2 * (ue[1]^2 + ue[2]^2)
     pref = scalar ? 1.0 : 4.0                      # tensor: 4 = 2 polarisations × norm
     pref * k^3 / (2π^2) * mag2
 end
@@ -189,6 +204,7 @@ inflation. Returns an [`InflatonSpectrum`](@ref) suitable for
 function inflaton_spectrum(V, dV; φ0, N_pivot=55.0, k_pivot=0.05,
     decades_below=4.0, decades_above=4.0, per_decade=20, sub_horizon=50.0,
     cs=nothing, dlncs=nothing)
+    dlncs === nothing || cs !== nothing || throw(ArgumentError("dlncs is the derivative of ln cs: give cs as well"))
     bg = inflation_background(V, dV; φ0)
 
     # EFT sound speed: c_s(N) on the background's own e-fold axis (N = 0 at

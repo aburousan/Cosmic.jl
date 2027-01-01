@@ -22,11 +22,13 @@ a polynomial of degree four in Q, integrated exactly by three Gauss points. The 
 all momenta are along one line. Their positions are known, and the outer integrals are split there.
 """
 
+using LinearAlgebra: diag
 using StaticArrays: SMatrix, SVector, SDiagonal
 
 const _Mat3{T} = SMatrix{3,3,T,9}
 const _GF = 1.1663787e-11               # MeV⁻²
 const _GN = 6.70883e-45                 # MeV⁻²
+const _HBAR_MEV_S = 6.582119569e-22
 const _MZ = 91.1876e3                   # MeV
 const _MW = 80.379e3                    # MeV
 
@@ -225,18 +227,21 @@ end
 
 # --- the evolution ---------------------------------------------------------------------------
 
-"Everything about the plasma as splines in ln T: ρ/T⁴, P/T⁴ and (ρ + P)/T⁴ of the electrons and positrons."
+"Everything about the plasma, with the relics in equilibrium, as splines in ln T: ρ/T⁴, P/T⁴ and (ρ + P)/T⁴ of the electrons and positrons."
 struct _Plasma{S}
     ρ::S
     P::S
     e::S
 end
-function _Plasma(Tmin, Tmax; order, n=300)
+function _Plasma(Tmin, Tmax; order, n=300, thermal=ThermalRelic[])
     lnT = range(log(Tmin), log(Tmax); length=n)
     columns = zeros(3, n)
     Threads.@threads for i in 1:n
         T = exp(lnT[i])
         columns[:, i] .= (_ρ_plasma(T; order), _P_plasma(T; order), _ρ_epm(T) + _P_epm(T)) ./ T^4
+        for r in thermal
+            columns[1:2, i] .+= _relic_gas(r, T)
+        end
     end
     _Plasma((_smooth_table(lnT, columns[k, :]) for k in 1:3)...)
 end
@@ -254,6 +259,7 @@ struct _DecouplingProblem{P,Q}
     scattering::Vector{Vector{_Collision}}
     annihilation::Vector{Vector{_Collision}}
     at::Base.RefValue{Float64}        # the x of the electron points
+    Γ::Vector{Float64}                # decay rates of the relics out of equilibrium, MeV
 end
 
 "ϱ/f₀ in the flavour basis from the averaged occupations, and the basis itself, at every momentum."
@@ -290,10 +296,11 @@ function _electron_points!(d::_DecouplingProblem, x)
     d.at[] = x
 end
 
-# u = (ϱ/f₀ - 1 on the diagonal in the oscillation basis, three per momentum; ln z), against ln x
+# u = (ϱ/f₀ - 1 on the diagonal in the oscillation basis, three per momentum; ln z; ρ_X x³ of each decaying
+# relic, MeV⁴), against ln x
 function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
     x, g, n = exp(lnx), d.grid, length(d.grid.y)
-    z = exp(u[end])
+    z = exp(u[3n+1])
     Tcm = _ME_MEV / x
     T = z * Tcm
     _electron_points!(d, x)
@@ -302,7 +309,8 @@ function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
     ρ, P = T^4 * d.plasma.ρ(lnT), T^4 * d.plasma.P(lnT)
     dρ = T^4 * (4 * d.plasma.ρ(lnT) + Interpolations.gradient(d.plasma.ρ, lnT)[1])        # dρ/dlnT
     ρν = Tcm^4 / π^2 * sum(g.w3[i] * sum(a[i][k, k] for k in 1:3) for i in 1:n)
-    H = sqrt(8π * _GN / 3 * (ρ + ρν))
+    ρX = @view(u[3n+2:end]) ./ x^3
+    H = sqrt(8π * _GN / 3 * (ρ + ρν + sum(ρX)))
     Threads.@threads :greedy for i in 1:n
         ϱ1 = a[i] * g.f0[i]
         C = _electron_collisions(d.scattering[i], d.annihilation[i], a, ϱ1, z, d.GL, d.GR) +
@@ -314,13 +322,15 @@ function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
         end
     end
     Q = Tcm^4 / π^2 * sum(g.w3[i] * (du[3i-2] + du[3i-1] + du[3i]) for i in 1:n)          # over H
-    du[end] = 1 - (3 * (ρ + P) + Q) / dρ
+    heat = sum(d.Γ .* ρX) / H
+    du[3n+1] = 1 - (3 * (ρ + P) + Q - heat) / dρ
+    du[3n+2:end] .= .-d.Γ ./ H .* @view(u[3n+2:end])
     nothing
 end
 
 """
     neutrino_decoupling(; oscillations = true, sin²θ12 = 0.318, sin²θ23 = 0.574, sin²θ13 = 0.022,
-        Δm²21 = 7.50e-5, Δm²31 = 2.55e-3, couplings = (0.727, -0.273, 0.233), order = 3, T_start = 20.0, T_end = 0.01, n = 40)
+        Δm²21 = 7.50e-5, Δm²31 = 2.55e-3, couplings = (0.727, -0.273, 0.233), order = 3, T_start = 20.0, T_end = 0.01, n = 40, relics = ())
 
 Neutrino decoupling with the full momentum-dependent collision integrals and flavour oscillations, as a
 [`FlavorDensityHistory`](@ref). Nothing is fitted or read from a table. `qke_neff` of the result
@@ -329,44 +339,63 @@ is N_eff, and `bbn(qke_history = …)` uses the spectra.
 The mass differences are in eV²; the inverted ordering has Δm²31 < 0. `couplings` are those of electrons to ν_e
 (left-handed), to ν_μ and ν_τ (left-handed), and to all of them (right-handed), at zero momentum transfer. The
 defaults are the values of Bennett et al. (their table 1). `order` is that of the QED pressure, see
-[`qed_pressure`](@ref). `n` is the number of momenta. QED corrections to the weak rates themselves are not
+[`qed_pressure`](@ref). `n` is the number of momenta. `T_start` and `T_end` are in MeV; the first is a temperature of the
+plasma, the second the comoving one that falls as 1/a, and the plasma ends 1.4 times hotter. QED corrections to the weak rates themselves are not
 included; Froustey et al. quote an estimate of -0.001 in N_eff for them.
+
+`relics` are new particles that heat the electrons and photons, each a [`ThermalRelic`](@ref) or a
+[`DecayingRelic`](@ref). They lower N_eff, and `bbn(qke_history = …)` includes their energy density and the dilution of the
+baryons. T_start must be high enough for the neutrinos to be in equilibrium, and the relics must be gone at T_end.
 
 It takes about a minute on many cores; [`standard_qke_history`](@ref) holds the result for the default parameters.
 """
 function neutrino_decoupling(; oscillations=true, sin²θ12=0.318, sin²θ23=0.574, sin²θ13=0.022,
     Δm²21=7.50e-5, Δm²31=2.55e-3, couplings=(0.727, -0.273, 0.233), order=3, T_start=20.0, T_end=0.01, n=40, points=16,
-    reltol=1e-7, abstol=1e-9)
+    reltol=1e-7, abstol=1e-9, relics=())
+    thermal = ThermalRelic[r for r in relics if r isa ThermalRelic]
+    decaying = DecayingRelic[r for r in relics if r isa DecayingRelic]
+    length(thermal) + length(decaying) == length(relics) ||
+        throw(ArgumentError("relics must be ThermalRelic or DecayingRelic"))
+    for r in thermal
+        r.m > 25T_end || throw(ArgumentError("a relic of $(r.m) MeV is still there at T_end = $T_end MeV"))
+    end
     g = _DecouplingGrid(n)
     empty_ = () -> [_Collision[] for _ in 1:n]
     rule = _gauss_rule(points)
-    d = _DecouplingProblem(g, _Plasma(T_end / 2, 2T_start; order), _pmns(sin²θ12, sin²θ23, sin²θ13),
+    d = _DecouplingProblem(g, _Plasma(T_end / 2, 2T_start; order, thermal), _pmns(sin²θ12, sin²θ23, sin²θ13),
         SVector(0.0, Δm²21, Δm²31) .* 1e-12, oscillations,
         SDiagonal(couplings[1], couplings[2], couplings[2]), SDiagonal(couplings[3], couplings[3], couplings[3]),
-        rule, empty_(), empty_(), empty_(), Ref(NaN))
+        rule, empty_(), empty_(), empty_(), Ref(NaN), [_HBAR_MEV_S / r.τ for r in decaying])
     for i in 1:n
         _self_points!(d.self[i], g, i, rule, g.y[end])
     end
-    # a T = 1 for massless electrons; until T_start the entropy a³(ρ + P)/T is conserved
-    entropy(T) = (_ρ_plasma(T; order) + _P_plasma(T; order)) / T^4 + 3 * 7π^2 / 180
-    z0 = cbrt(entropy(2000.0) / entropy(T_start))
-    u0 = zeros(3n + 1)
+    # a T = 1 for massless electrons when the relics in equilibrium are gone; until T_start the entropy
+    # a³(ρ + P)/T is conserved
+    entropy(T) = (_ρ_plasma(T; order) + _P_plasma(T; order)) / T^4 + 3 * 7π^2 / 90
+    entropy_start = entropy(T_start) + sum(r -> sum(_relic_gas(r, T_start)), thermal; init=0.0)
+    z0 = cbrt(entropy(2000.0) / entropy_start)
+    u0 = zeros(3n + 1 + length(decaying))
     for i in 1:n
         # (e^y + 1)/(e^{y/z} + 1) - 1
         u0[3i-2:3i] .= expm1(g.y[i] * (1 - 1 / z0)) / (1 + exp(-g.y[i] / z0))
     end
-    u0[end] = log(z0)
+    u0[3n+1] = log(z0)
+    x0 = _ME_MEV * z0 / T_start
+    ρ0 = T_start^4 * (d.plasma.ρ(log(T_start)) + 3 * 7π^2 / 120)
+    ρX0 = [r.mY * entropy_start * T_start^3 for r in decaying]
+    t0 = 1 / 2sqrt(8π * _GN / 3 * (ρ0 + sum(ρX0)))                       # 1/2H, 1/MeV
+    u0[3n+2:end] .= ρX0 .* x0^3 .* exp.(-d.Γ .* t0)
     function jac!(J, u, d, t)
         # four derivatives at a time: larger blocks of 3×3 products take the compiler very long
         rhs = (du, v) -> _decoupling_rhs!(du, v, d, t)
         ForwardDiff.jacobian!(J, rhs, similar(u), u, ForwardDiff.JacobianConfig(rhs, u, u, ForwardDiff.Chunk{4}()))
     end
     f = ODEFunction(_decoupling_rhs!; jac=jac!)
-    span = log.((_ME_MEV * z0 / T_start, _ME_MEV / T_end))
+    span = log.((x0, _ME_MEV / T_end))
     sol = _finished(solve(ODEProblem(f, u0, span, d), KenCarp4(); reltol, abstol,
             saveat=range(span...; length=250)), "neutrino decoupling")
 
-    x, z = exp.(sol.t), [exp(u[end]) for u in sol.u]
+    x, z = exp.(sol.t), [exp(u[3n+1]) for u in sol.u]
     nt = length(x)
     # the levels of H are ordered by mass when the plasma is gone
     state = sortperm(d.M²)
@@ -376,12 +405,18 @@ function neutrino_decoupling(; oscillations=true, sin²θ12=0.318, sin²θ23=0.5
         _, a = _flavour_matrices(d, u, x[j], z[j] * _ME_MEV / x[j])
         for i in 1:n
             rho[j, i, :, :] .= g.f0[i] .* a[i]
-            matter[j, i, state] .= g.f0[i] .* (1 .+ u[3i-2:3i])
+            # without oscillations until today the mass states hold the projections of the flavours
+            matter[j, i, state] .= g.f0[i] .* (d.oscillations ? 1 .+ u[3i-2:3i] : diag(d.U' * a[i] * d.U)[state])
         end
         energy = sum(g.w3[i] * sum(a[i][k, k] for k in 1:3) for i in 1:n) / π^2
         N_eff[j] = energy / (π^2 / 15 * z[j]^4) / (7 / 8 * (4 / 11)^(4 / 3))
     end
-    FlavorDensityHistory(x, g.y, z, ones(nt), rho, matter, N_eff, g.w3 ./ g.f0, "Cosmic.neutrino_decoupling")
+    isempty(relics) &&
+        return FlavorDensityHistory(x, g.y, z, ones(nt), rho, matter, N_eff, g.w3 ./ g.f0, "Cosmic.neutrino_decoupling")
+    Tγ = _ME_MEV .* z ./ x
+    ρX = [sum(r -> _relic_gas(r, Tγ[j])[1], thermal; init=0.0) * Tγ[j]^4 + sum(sol.u[j][3n+2:end]) / x[j]^3 for j in 1:nt]
+    ρX[end] < 1e-6 * Tγ[end]^4 || throw(ArgumentError("a relic is still there at T_end = $T_end MeV: lower T_end"))
+    FlavorDensityHistory(x, g.y, z, ones(nt), rho, matter, N_eff, g.w3 ./ g.f0, "Cosmic.neutrino_decoupling", ρX)
 end
 
 # --- the shipped solution ------------------------------------------------------------------------

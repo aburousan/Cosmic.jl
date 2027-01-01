@@ -25,8 +25,12 @@ speed / viscosity c_s² — that absorbs the UV dependence:
     P_EFT(k) = P_lin(k) + P₂₂(k) + P₁₃(k) - 2 c_s² k² P_lin(k)             (eq ~45)
 
 `c_s²` is a free parameter (fit to data, not predicted); it is exposed, never
-hardcoded. IR resummation of the BAO wiggle (eqs 37-38) is applied on request.
+hardcoded. Long wavelengths move the BAO wiggle around and smear it, which is resummed (eqs 109-110).
 Valid for k ≲ 0.3 h/Mpc — mildly non-linear / BAO scales (DESI, Euclid).
+
+The kernels are those of an Einstein–de Sitter universe with the growth of ΛCDM, good to a few 10⁻³, for one fluid: massive
+neutrinos enter through the linear spectrum only, and modified gravity changes the kernels. Shot noise and the
+stochastic term ∝ k⁴ are not included.
 """
 
 using QuadGK: quadgk
@@ -40,8 +44,8 @@ P₁₃(k) = (k³/4π²) P_lin(k) ∫₀^∞ dr P_lin(kr) · f₁₃(r).
 """
 function _f13(r)
     if abs(r - 1) < 1e-5
-        # r→1: (r²-1)³ kills the log divergence, so the log term → 0.
-        return (12 - 158 + 100 - 42) / 252          # = -88/252
+        # r→1: (r²-1)³ kills the log divergence, so the log term → 0; the rest is a polynomial in 1/r² and r²
+        return (-88 + 8 * (r - 1)) / 252
     elseif r < 5e-3
         # r→0: the 1/r² of the log term cancels the explicit 12/r²; leading -168.
         return (-168 + (928 / 5) * r^2) / 252
@@ -87,149 +91,121 @@ end
 # --- loop integrals ----------------------------------------------------------
 
 """
-    p13(P, k; qmax_factor = 100)
+    p13(P, k; rtol = 1e-6)
 
 The P₁₃ one-loop integral (Mpc³) at wavenumber `k` (1/Mpc), built from the linear
-[`MatterPowerSpectrum`](@ref) `P`. Negative, as it should be at high k.
+[`MatterPowerSpectrum`](@ref) `P` over its range of k. Negative, as it should be at high k. Modes above the
+end of `P` are missing. Their contribution is ∝ k²P(k), the form of the counterterm.
 """
-function p13(P::MatterPowerSpectrum, k; rtol=1e-4)
-    kmin, kmax = exp(first(P.logk)), exp(last(P.logk))
-    Plin = power(P, k)
-    integrand(r) = (kr = k * r; (kr < kmin || kr > kmax) ? 0.0 : power(P, kr) * _f13(r))
-    rlo, rhi = kmin / k, kmax / k
-    # f₁₃ has a log that is integrable at r = 1 but varies sharply there; give the
-    # adaptive rule r = 1 as a breakpoint so it straddles the corner cleanly.
-    seg = rlo < 1 < rhi ? (rlo, 1.0, rhi) : (rlo, rhi)
-    I = quadgk(integrand, seg...; rtol)[1]
-    k^3 / (4π^2) * Plin * I
+function p13(P::MatterPowerSpectrum, k; rtol=1e-6)
+    lo, hi = first(P.logk), last(P.logk)
+    integrand(x) = (q = exp(x); power(P, q) * _f13(q / k) * q / k)
+    # the logarithm of f₁₃ varies sharply at q = k
+    k^3 / (4π^2) * power(P, k) * quadgk(integrand, _loop_segments(lo, hi, log(k))...; rtol)[1]
 end
 
 """
-    p22(P, k)
+    p22(P, k; rtol = 1e-5)
 
 The P₂₂ one-loop integral (Mpc³) at `k` (1/Mpc). Positive.
 """
 function p22(P::MatterPowerSpectrum, k; rtol=1e-5)
-    kmin, kmax = exp(first(P.logk)), exp(last(P.logk))
-    rlo, rhi = kmin / k, kmax / k
-    # Substitute the inner variable x → y = |k−q|/k = √D, with x = (1+r²−y²)/2r and
-    # dx = −(y/r)dy. The mode-coupling integrand carries P_lin(k√D) = P_lin(ky); in
-    # x it sits on a ridge whose location (where ky hits the P(k) turnover) slides
-    # with r, so a fixed-node rule silently misses it and P22 is underestimated at
-    # low k. In y that feature is a single fixed point k_turn/k, which the adaptive
-    # rule resolves cleanly. Cross-checked against FAST-PT and a scipy brute force.
-    outer(r) = begin
-        kr = k * r
-        (kr < kmin || kr > kmax) && return 0.0
-        Pr = power(P, kr)
-        ylo, yhi = abs(1 - r), 1 + r
-        inner(y) = begin
-            ky = k * y
-            (ky < kmin || ky > kmax) && return 0.0
-            x = (1 + r^2 - y^2) / (2r)
-            _f22sq(r, x) * power(P, ky) * y
-        end
-        r * Pr * quadgk(inner, ylo, yhi; rtol)[1]
+    lo, hi = first(P.logk), last(P.logk)
+    # q = kr and p = |k - q| = ky, with x = (1+r²-y²)/2r and dx = -(y/r)dy. In y the turnover of the second
+    # spectrum stays at one place. The integrand is symmetric in q and p, so p ≤ q is half of it, and
+    # q ≥ k/2 there.
+    outer(u) = begin
+        r = exp(u) / k
+        a, b = max(log(k * abs(1 - r)), lo), min(log(k * min(1 + r, r)), hi)
+        a < b || return zero(power(P, k))
+        inner(v) = (y = exp(v) / k; _f22sq(r, (1 + r^2 - y^2) / 2r) * power(P, exp(v)) * y^2)
+        r^2 * power(P, exp(u)) * quadgk(inner, range(a, b; length=2 + floor(Int, (b - a) / 3))...; rtol)[1]
     end
-    I = quadgk(outer, rlo, rhi; rtol)[1]
-    k^3 / (2π^2) * I
+    k^3 / π^2 * quadgk(outer, _loop_segments(max(lo, log(k / 2)), hi, log(k))...; rtol)[1]
 end
+
+"Integration limits in ln q with a break at `x`, where the integrands are not smooth."
+_loop_segments(lo, hi, x) = lo < x < hi ? (lo, x, hi) : (lo, hi)
 
 # --- IR resummation ----------------------------------------------------------
 
 """
-    _bao_damping(P, c)
+    _bao_damping(Ps, rd)
 
-The BAO damping scale Σ² = (1/6π²)∫₀^{k_s} dq P_lin(q)[1 - j₀(q r_d) + 2 j₂(q r_d)]
-(Baldauf et al. / Ivanov eq for IR resummation). Returns Σ² in Mpc², used to
-damp the wiggle component of the linear spectrum in the resummed loop.
+Σ² = (1/6π²)∫₀^{k_S} dq P_s(q)[1 - j₀(q r_d) + 2 j₂(q r_d)] in Mpc² (Ivanov eq 109), with the smooth spectrum and
+k_S = 0.2 h/Mpc.
 """
-function _bao_damping(P::MatterPowerSpectrum, rd)
-    ks = 0.2 * P.cosmo.h                    # separation scale k_S ≈ 0.2 h/Mpc
-    kmin = exp(first(P.logk))
+function _bao_damping(Ps::MatterPowerSpectrum, rd)
+    ks = 0.2 * _value(Ps.cosmo.h)
+    kmin = exp(first(Ps.logk))
     j0(x) = x < 1e-4 ? 1 - x^2 / 6 : sin(x) / x
     j2(x) = x < 1e-2 ? x^2 / 15 : (3 / x^2 - 1) * sin(x) / x - 3 * cos(x) / x^2
-    integrand(q) = power(P, q) * (1 - j0(q * rd) + 2 * j2(q * rd))
-    quadgk(integrand, kmin, ks; rtol=1e-4)[1] / (6π^2)
+    quadgk(q -> power(Ps, q) * (1 - j0(q * rd) + 2 * j2(q * rd)), kmin, ks; rtol=1e-6)[1] / (6π^2)
+end
+
+"`P` times a factor at each of its nodes."
+function _rescaled(P::MatterPowerSpectrum, factor)
+    δ = P.δm .* sqrt.(factor)
+    MatterPowerSpectrum(P.cosmo, P.z, P.logk, δ, TransferTable(P.logk, δ))
+end
+
+"""
+P_s/P at the nodes of `P`. The smooth spectrum is that of Eisenstein & Hu without wiggles times the ratio of `P` to it,
+smoothed in ln k with a Gaussian of width 0.25. A straight line is fitted under the Gaussian, so that the
+ends of the grid are not biased.
+"""
+function _smooth_over_linear(P::MatterPowerSpectrum; width=0.25)
+    c, lo, hi = P.cosmo, first(P.logk), last(P.logk)
+    ratio(x) = (k = exp(x); log(power(P, k) / (k^c.n_s * _eh_nowiggle(c, k)^2)))
+    u = range(lo, hi; length=max(2, ceil(Int, 25 * (hi - lo) / width)))
+    y = ratio.(u)
+    map(P.logk) do x
+        w = [exp(-((v - x) / width)^2 / 2) for v in u]
+        m0, m1, m2 = sum(w), sum(w .* (u .- x)), sum(w .* (u .- x) .^ 2)
+        exp((m2 * sum(w .* y) - m1 * sum(w .* (u .- x) .* y)) / (m0 * m2 - m1^2) - ratio(x))
+    end
 end
 
 # --- the model ---------------------------------------------------------------
 
-struct EFTSpectrum
-    lin::MatterPowerSpectrum
-    cs2::Float64                # counterterm c_s² [Mpc²]
-    ir::Bool
-    Σ2::Float64                 # BAO damping (0 if ir=false)
-    dewig                       # k ↦ (P_smooth, P_wiggle) if ir, else nothing
+struct EFTSpectrum{P<:MatterPowerSpectrum,S,T<:Real}
+    lin::P             # input of the loops: P_s + e^{-k²Σ²}P_w, or the linear spectrum itself
+    smooth::S          # P_s, or nothing without resummation
+    cs2::T             # counterterm c_s² [Mpc²]
+    Σ2::T              # BAO damping [Mpc²]
 end
 
 """
-    eft_power(P; cs2 = 0.0, ir_resum = true, rd = 100/h Mpc)
+    eft_power(P; cs2 = 0.0, ir_resum = true, rd = 100/h)
 
 Build the 1-loop EFT spectrum on a linear [`MatterPowerSpectrum`](@ref). `cs2` is
 the effective sound-speed counterterm in Mpc² (a free parameter — fit it to data;
-0 gives pure 1-loop SPT). `ir_resum` applies BAO IR resummation. Evaluate with
-[`power`](@ref).
+0 gives pure 1-loop SPT). `ir_resum` applies the resummation of the BAO wiggle, with the sound horizon
+`rd` in Mpc ([`r_drag`](@ref)); it needs the spectrum from k = 0.005 to 0.2h/Mpc. Evaluate with [`power`](@ref).
 """
-function eft_power(P::MatterPowerSpectrum; cs2=0.0, ir_resum=true, rd=nothing)
-    c = P.cosmo
-    rd === nothing && (rd = 100.0 / c.h)          # ~sound horizon in Mpc
-    Σ2 = ir_resum ? _bao_damping(P, rd) : 0.0
-    dewig = nothing
-    if ir_resum
-        σv2 = _sigma_v2(P)                          # reuse HMcode helper
-        # smooth/wiggle split via the EH no-wiggle broadband (reuse _dewiggle
-        # internals conceptually; here build a direct split function).
-        dewig = _smooth_wiggle_split(P, c)
-    end
-    EFTSpectrum(P, cs2, ir_resum, Σ2, dewig)
-end
-
-"Split linear P into (smooth, wiggle) using the EH no-wiggle broadband shape."
-function _smooth_wiggle_split(P::MatterPowerSpectrum, c::Cosmology)
-    lo, hi = first(P.logk), last(P.logk)
-    ns = c.n_s
-    ratio(lk) = (k = exp(lk); log(power(P, k) / (k^ns * _eh_nowiggle(c, k)^2)))
-    σsm = 0.25
-    smooth_ln(lk) = begin
-        a, b = max(lo, lk - 4σsm), min(hi, lk + 4σsm)
-        num = quadgk(u -> ratio(u) * exp(-(u - lk)^2 / (2σsm^2)), a, b; rtol=1e-4)[1]
-        den = quadgk(u -> exp(-(u - lk)^2 / (2σsm^2)), a, b; rtol=1e-4)[1]
-        num / den
-    end
-    function (k)
-        lk = log(k)
-        Psm = exp(smooth_ln(lk)) * k^ns * _eh_nowiggle(c, k)^2
-        (Psm, power(P, k) - Psm)
-    end
+function eft_power(P::MatterPowerSpectrum; cs2=0.0, ir_resum=true, rd=100.0 / P.cosmo.h)
+    ir_resum || return EFTSpectrum(P, nothing, promote(cs2, 0.0)...)
+    lo, hi = exp(first(P.logk)), exp(last(P.logk))
+    lo <= 0.005 && hi >= 0.2 * P.cosmo.h || throw(ArgumentError(
+        "the damping of the BAO is an integral from k = 0.005 to 0.2h/Mpc, and the spectrum covers $lo to $hi: widen it, or pass ir_resum = false"))
+    s = _smooth_over_linear(P)
+    Ps = _rescaled(P, s)
+    Σ2 = _bao_damping(Ps, rd)
+    resummed = _rescaled(P, @. s + exp(-exp(2P.logk) * Σ2) * (1 - s))
+    EFTSpectrum(resummed, Ps, promote(cs2, Σ2)...)
 end
 
 """
     power(eft, k)
 
-1-loop EFT matter power spectrum P(k) in Mpc³ at `k` (1/Mpc). With IR resummation
-the BAO wiggle in both the linear and loop pieces is damped by e^{-k²Σ²}; the
-counterterm -2 c_s² k² P_lin is always included.
+1-loop EFT matter power spectrum P(k) in Mpc³ at `k` (1/Mpc). With L = P_s + e^{-k²Σ²}P_w,
+
+    P = L + k²Σ² e^{-k²Σ²}P_w + P₂₂[L] + P₁₃[L] - 2c_s²k² L
+
+(Ivanov eq 110). The second term takes back the part of the damping that the loops contain already.
 """
 function power(eft::EFTSpectrum, k)
-    P = eft.lin
-    P22 = p22(P, k)
-    P13 = p13(P, k)
-    ct = -2 * eft.cs2 * k^2 * power(P, k)
-
-    if !eft.ir
-        return power(P, k) + P22 + P13 + ct
-    end
-
-    # IR-resummed: damp the wiggle. Leading order (Ivanov eq for the resummed
-    # 1-loop): P = P_sm + e^{-k²Σ²}P_w + P_1loop[P_sm + e^{-k²Σ²}P_w] + ...
-    # To one loop it is enough to damp the wiggle in the linear + tree pieces and
-    # add the loop of the smooth spectrum plus the damped-wiggle correction.
-    Psm, Pw = eft.dewig(k)
-    damp = exp(-k^2 * eft.Σ2)
-    Plin_ir = Psm + damp * Pw
-    # loop on the full (already carries the wiggle); multiply the wiggle part of
-    # the loop response by the same damping is higher order — keep the loop as-is
-    # on the resummed linear input to leading order.
-    Plin_ir + P22 + P13 - 2 * eft.cs2 * k^2 * Plin_ir
+    L = power(eft.lin, k)
+    wiggle = eft.smooth === nothing ? zero(L) : L - power(eft.smooth, k)
+    L + k^2 * eft.Σ2 * wiggle + p22(eft.lin, k) + p13(eft.lin, k) - 2 * eft.cs2 * k^2 * L
 end

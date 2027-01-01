@@ -82,6 +82,8 @@ e^{-\Gamma t_0}`` to five digits, and the full perturbation sector (including
 the sourced dark-radiation hierarchy) reproduces the decay response of CLASS
 to better than half a percent in the CMB.
 
+A light axion (`m_axion` in eV, `Ω_axion`) is a scalar field that is smooth on small scales; see [Dark matter](dark_matter.md).
+
 Annihilating dark matter affects the thermal history rather than the
 background; see [Thermal history](thermal_history.md).
 

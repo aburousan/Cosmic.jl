@@ -60,7 +60,7 @@ struct TraceNuclearHistory{ST,SB,T<:Real}
     zbe_lo::Float64
 end
 
-const _TRACE_HISTORY_CACHE = IdDict{Any,Any}()
+const _TRACE_HISTORY_CACHE = Dict{Any,Any}()
 const _TRACE_HISTORY_LOCK = ReentrantLock()
 
 function _trace_temperature_electrons(c, rec, z)
@@ -85,12 +85,13 @@ with a manual helium abundance and therefore carries no trace-nuclide solution.
 """
 function trace_nuclear_history(c::Cosmology, rec::RecombinationSolution;
     zt_hi=2.0e7, zt_lo=1.0e3, zbe_hi=1.0e5, zbe_lo=1.0e4)
+    _check_recombination(c, rec)
     b = primordial_bbn(c)
     b === nothing && return nothing
 
     lock(_TRACE_HISTORY_LOCK) do
         length(_TRACE_HISTORY_CACHE) > 32 && empty!(_TRACE_HISTORY_CACHE)
-        get!(_TRACE_HISTORY_CACHE, rec) do
+        get!(_TRACE_HISTORY_CACHE, (rec, c, zt_hi, zt_lo, zbe_hi, zbe_lo)) do
             Hs(z) = H_SI(c, z)
 
             function trhs!(du, u, _, z)
@@ -142,6 +143,7 @@ antineutrino energy is absent by construction.
 """
 function nuclear_deposition_rate(c::Cosmology, rec::RecombinationSolution, z;
     history=nothing)
+    _check_recombination(c, rec)
     h = history === nothing ? trace_nuclear_history(c, rec) : history
     h === nothing && return 0.0
     nH = n_H_of_z(c, z)

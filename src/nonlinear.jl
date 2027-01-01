@@ -6,8 +6,8 @@ k ~ 0.1/Mpc gravitational collapse moves power around in a way linear theory
 cannot follow. This module adds the standard fitting-function corrections on
 top of the linear spectrum.
 
-Two prescriptions are provided, sharing one piece of machinery -- the
-non-linear scale. Both need the Gaussian-smoothed variance
+Two prescriptions are provided, and both start from a non-linear scale. Halofit takes it from the Gaussian-smoothed
+variance (HMcode from a top-hat one and the collapse threshold, see hmcode.jl)
 
     σ²(R) = ∫ Δ²_lin(k) e^{-k²R²} dln k
 

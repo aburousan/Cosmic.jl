@@ -309,15 +309,17 @@ function generate_thermal_cache(; n_T=120, T_lo=4e-4, T_hi=9.0, n=256)
     Ts, np, pn
 end
 
-function _thermal_interpolants_for_xi(ξ_ν; n_T=120, T_lo=4e-4, T_hi=9.0, n=256)
+_nth_derivative(f, x, n) = n == 0 ? f(x) : ForwardDiff.derivative(y -> _nth_derivative(f, y, n - 1), x)
+
+"The two corrections, or their derivative of the given `order` with respect to ξ, as functions of ln T."
+function _thermal_interpolants_for_xi(ξ_ν, order=0; n_T=120, T_lo=4e-4, T_hi=9.0, n=256)
     Ts = exp.(range(log(T_lo), log(T_hi); length=n_T))
     np = zeros(n_T)
     pn = zeros(n_T)
+    rate(Tγ, direction) = _nth_derivative(
+        ξ -> _thermal_weak_converged(Tγ, first(nu_temperatures(Tγ)); direction, n, ξ_ν=ξ), ξ_ν, order)
     Threads.@threads for i in eachindex(Ts)
-        Tγ = Ts[i]
-        Tν = first(nu_temperatures(Tγ))
-        np[i] = _thermal_weak_converged(Tγ, Tν; direction=1, n, ξ_ν)
-        pn[i] = _thermal_weak_converged(Tγ, Tν; direction=-1, n, ξ_ν)
+        np[i], pn[i] = rate(Ts[i], 1), rate(Ts[i], -1)
     end
     lnT = range(log(first(Ts)), log(last(Ts)); length=length(Ts))
     (cubic_spline_interpolation(lnT, np; extrapolation_bc=Line()),
@@ -337,7 +339,7 @@ function _thermal_interpolants()
 end
 
 const _TH_STD = Ref{Any}(nothing)      # (n→p, p→n) at ξ = 0, published together
-const _TH_XI = Dict{Float64,Tuple{Any,Any}}()
+const _TH_XI = Dict{Tuple{Float64,Int},Tuple{Any,Any}}()
 const _TH_XI_LOCK = ReentrantLock()
 
 "Interpolated thermal correction Λ_th(T_γ), in the same units as the Born Λ."
@@ -353,12 +355,12 @@ function _thermal_lookup(T_γ, s, ξ_ν=0.0)
         end
         return (s > 0 ? std[1] : std[2])(log(T_γ))::Float64
     end
-    key = Float64(ξ_ν)
-    pair = lock(_TH_XI_LOCK) do
-        get!(_TH_XI, key) do
-            _thermal_interpolants_for_xi(key)
+    # Taylor series about the plain number, as far as there are derivatives to carry
+    ξ0 = Float64(_value(ξ_ν))
+    sum(0:_derivative_order(ξ_ν)) do j
+        pair = lock(_TH_XI_LOCK) do
+            get!(() -> _thermal_interpolants_for_xi(ξ0, j), _TH_XI, (ξ0, j))
         end
+        (s > 0 ? pair[1] : pair[2])(log(T_γ)) * (ξ_ν - ξ0)^j / factorial(j)
     end
-    itp = s > 0 ? pair[1] : pair[2]
-    itp(log(T_γ))
 end

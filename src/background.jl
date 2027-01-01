@@ -73,30 +73,28 @@ _Ω_or_zero(c, S) = (s = get_species(c, S); s === nothing ? 0.0 : s.Ω)
 Ω_k(c::Cosmology) = _Ω_or_zero(c, Curvature)
 Ω_m(c::Cosmology) = ρ_matter(c, 1.0)
 
-"Density today of all dark matter and baryons: `Ω_m` without the neutrinos."
-Ω_cb(c::Cosmology) = sum(ρ_over_ρc0(s, 1.0) for s in c.species
-    if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} ||
+"Density of all dark matter and baryons at scale factor `a`, in units of today's critical density."
+_ρ_cb(c::Cosmology, a) = sum(ρ_over_ρc0(s, a) for s in c.species
+    if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} || (s isa LightAxion && _is_matter(s)) ||
        (s isa MassiveNeutrinos && _is_warm(s)); init=0.0)
+
+"Density today of all dark matter and baryons: `Ω_m` without the neutrinos."
+Ω_cb(c::Cosmology) = _ρ_cb(c, 1.0)
 
 """
 ω_cb = a³ρ_cb h² evaluated at recombination. Equal to `Ω_cb·h²` unless dark matter decays
 in between, in which case today's density understates what was there.
 """
-function _ω_cb_rec(c::Cosmology; a=1 / 1101)
-    ρ = sum(ρ_over_ρc0(s, a) for s in c.species
-        if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} ||
-           (s isa MassiveNeutrinos && _is_warm(s)); init=0.0)
-    ρ * a^3 * c.h^2
-end
+_ω_cb_rec(c::Cosmology; a=1 / 1101) = _ρ_cb(c, a) * a^3 * c.h^2
 
 "Dark-energy density today, whatever the flavour."
 Ω_de(c::Cosmology) = sum(Ω0(s) for s in c.species if s isa AbstractDarkEnergy; init=0.0)
 
-"Total neutrino density today, massless plus massive."
+"Total neutrino density today, massless plus massive. Warm dark matter is not counted, see `Ω_cb`."
 function Ω_ν(c::Cosmology)
     tot = 0.0
     for s in c.species
-        (s isa MasslessNeutrinos || s isa MassiveNeutrinos) && (tot += Ω0(s))
+        (s isa MasslessNeutrinos || (s isa MassiveNeutrinos && !_is_warm(s))) && (tot += Ω0(s))
     end
     tot
 end
@@ -158,11 +156,12 @@ _comoving_integrand(c, a) = 1 / (a^2 * E(c, a))
 Line-of-sight comoving distance in Mpc. With one redshift, the distance from
 us to `z₁`; with two, the distance between them.
 """
-function comoving_distance(c::Cosmology, z::Real; rtol=1e-10)
-    hubble_distance(c) * _integral(a -> _comoving_integrand(c, a), scale_factor(z), 1.0; rtol)
-end
+comoving_distance(c::Cosmology, z::Real; rtol=1e-10) = comoving_distance(c, 0.0, z; rtol)
 
 function comoving_distance(c::Cosmology, z₁::Real, z₂::Real; rtol=1e-10)
+    # a short interval would be lost in the rounding of 1/(1+z)
+    abs(z₂ - z₁) < 0.01 * (1 + z₁) &&
+        return hubble_distance(c) * _integral(z -> 1 / E(c, scale_factor(z)), z₁, z₂; rtol)
     hubble_distance(c) *
     _integral(a -> _comoving_integrand(c, a), scale_factor(z₂), scale_factor(z₁); rtol)
 end
@@ -183,6 +182,30 @@ the piece the old code was missing.
 """
 transverse_comoving_distance(c::Cosmology, z::Real; kws...) =
     _transverse_from_radial(c, comoving_distance(c, z; kws...))
+
+"""
+    transverse_comoving_distance(c, zs::AbstractVector)
+
+D_M at many redshifts from one pass over them in order, for catalogues.
+"""
+function transverse_comoving_distance(c::Cosmology, zs::AbstractVector{<:Real})
+    nodes, weights = gauss(4)
+    χ = zero(1 / E(c, 1.0))
+    D = Vector{typeof(hubble_distance(c) * χ * one(eltype(zs)))}(undef, length(zs))
+    from = 0.0
+    for i in sortperm(zs)
+        to = log1p(zs[i])
+        panels = ceil(Int, 20 * abs(to - from))
+        h = (to - from) / max(panels, 1)
+        for p in 1:panels, (x, w) in zip(nodes, weights)
+            a = exp(-(from + h * (p - (1 - x) / 2)))
+            χ += h / 2 * w / (a * E(c, a))
+        end
+        from = to
+        D[i] = _transverse_from_radial(c, hubble_distance(c) * χ)
+    end
+    D
+end
 
 "Transverse comoving distance subtended at radial comoving distance `D_C`."
 _transverse_from_radial(c::Cosmology, D_C) = _sinK(-Ω_k(c) / hubble_distance(c)^2, D_C)
@@ -298,7 +321,7 @@ and its daughter radiation are assigned to their physical sectors.
 """
 function ρ_matter(c::Cosmology, a)
     total = sum(ρ_over_ρc0(s, a) for s in c.species
-        if s isa Baryons || s isa ColdDarkMatter || s isa DecayingCDM; init=0.0)
+        if s isa Union{Baryons,ColdDarkMatter,DecayingCDM} || (s isa LightAxion && _is_matter(s)); init=0.0)
     for s in c.species
         s isa MassiveNeutrinos &&
             (total += ρ_over_ρc0(s, a) - 3P_over_ρc0(s, a))
@@ -399,6 +422,54 @@ function _solve_scf_history(V, dV, φ0, ρ_static, Ω_target; x_ini=log(1e-9), n
     QuintessenceDE(exp(lnρ[end]), _smooth_table(xs, lnρ), _smooth_table(xs, wv))
 end
 
+"ln a at which the mass (1/Mpc) of a field is `r` times H; `ρ` is the density of the universe in units of ρ_c0. Inf if that does not happen until a = 10."
+function _axion_epoch(μ, r, ρ)
+    f(x) = log(μ / r) - log(ρ(exp(x))) / 2
+    hi = log(10.0)
+    _value(f(hi)) < 0 ? Inf : _value(f(log(1e-14))) > 0 ? -Inf : _root(f, (log(1e-14), hi))
+end
+
+const _AXION_FLUID = Ref(100.0)      # m/H from which on a light axion is averaged over its swings; the error is of order (H/m)²
+
+# The field of a light axion, started at rest, with its amplitude chosen for the density Ω today. In units of its first value and with p = φ̇/(m φ_start)
+#   df/dx = (m/H) p,   dp/dx = -3p - (m/H) f,   ρ/ρ_c0 = B (f² + p²)
+function _solve_axion_history(m, Ω, ρ_rest, h)
+    _check_range("m_axion", m, 0, 1e-15; open=true, hint="in eV; a heavier one is cold dark matter on all scales here, add it to Ω_c")
+    μ = m * 1.602176634e-19 / (Constants.ħ_SI * Constants.c_SI) * Constants.Mpc_SI / Constants.H0_in_invMpc(h)      # m/H0
+    as_matter(a) = ρ_rest(a) + Ω / a^3
+    switch = _axion_epoch(μ, _AXION_FLUID[], as_matter)
+    x_fluid = float(_value(switch))
+    still = _axion_epoch(μ, 1e-3, ρ_rest)
+    x0 = min(log(1e-10), isfinite(still) ? _value(still) : log(1e-10), x_fluid - 12)
+    x1 = min(x_fluid, log(10.0))
+    swing_rhs(v, B, x) = (r = μ / sqrt(ρ_rest(exp(x)) + B * (v[1]^2 + v[2]^2)); [r * v[2], -3v[2] - r * v[1]])
+    function run(lnB)
+        B = exp(lnB)
+        T = typeof(B * μ * one(ρ_rest(1.0)))
+        _finished(solve(ODEProblem(swing_rhs, [one(T), zero(T)], (x0, x1), B), Vern9(); reltol=1e-11, abstol=1e-13, maxiters=10^6,
+                internalnorm=_step_norm(B, μ, ρ_rest.((1e-9, 1e-3, 1.0))...)), "light axion")
+    end
+    function today(lnB)
+        sol, B = run(lnB), exp(lnB)
+        v = sol(min(x1, 0.0))
+        x_fluid > 0 && return B * sum(abs2, v)
+        # averaged over a swing, ρ = B (f² + p² + 3 H f p/m), at a moment that moves with the parameters
+        x = switch
+        f, p = v .+ (x - x1) .* swing_rhs(v, B, x1)
+        B * (f^2 + p^2 + 3 * sqrt(ρ_rest(exp(x)) + B * (f^2 + p^2)) / μ * f * p) * exp(3x)
+    end
+    # the field keeps its density until H ≈ m and falls like matter afterwards
+    swing = _axion_epoch(μ, 1.0, as_matter)
+    guess = log(_value(Ω)) - 3 * min(isfinite(swing) ? _value(swing) : 0.0, 0.0)
+    lnB = _root(y -> log(today(y) / Ω), (guess - 8, guess + 8); method=A42())
+    sol = run(lnB)
+    xs = range(x0, x1; length=ceil(Int, (x1 - x0) / 1e-3))
+    v = sol.(xs)
+    T = promote_type(typeof(float(m)), typeof(float(Ω)), typeof(exp(lnB)))
+    LightAxion{T,typeof(_smooth_table(xs, first.(v))),typeof(_smooth_table(xs, last.(v)))}(m, Ω, exp(lnB), x_fluid, isfinite(x_fluid) ? switch - x_fluid : 0.0,
+        _smooth_table(xs, first.(v)), _smooth_table(xs, last.(v)))
+end
+
 # Solve the decaying-DM background: coupled ln-densities of the decaying matter
 # and its dark-radiation product, self-consistent in H (which contains them) and
 # in the dark-energy closure (fixed point — converges in a few passes because DE
@@ -408,16 +479,17 @@ function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12
     maxpass=50, closure_tol=1e-10)
     H0 = Constants.H0_in_invMpc(h)
     Ω_static0 = ρ_static(1.0)
-    Ω_DE = 1.0 - Ω_static0 - Ω_ini            # first guess: as if no decay
-    local sol, Ωd0, Ωr0
+    Ω_DE = (1.0 - Ω_static0 - Ω_ini) * one(de_shape(1e-3) * Γ)            # first guess: as if no decay
+    local sol, Ωd0, Ωr0, rhs!
     converged = false
     for _ in 1:maxpass
-        H(x, ρd, ρr) = H0 * sqrt(ρ_static(exp(x)) + ρd + ρr + Ω_DE * de_shape(exp(x)))
-        function rhs!(du, u, p, x)
-            ρd, ρr = exp(u[1]), exp(u[2])
-            g = Γ / H(x, ρd, ρr)               # aΓ/ℋ = Γ/H
-            du[1] = -3 - g
-            du[2] = -4 + g * ρd / ρr
+        rhs! = let Ω_DE = Ω_DE
+            function (du, u, p, x)
+                ρd, ρr = exp(u[1]), exp(u[2])
+                g = Γ / (H0 * sqrt(ρ_static(exp(x)) + ρd + ρr + Ω_DE * de_shape(exp(x))))    # aΓ/ℋ = Γ/H
+                du[1] = -3 - g
+                du[2] = -4 + g * exp(u[1] - u[2])
+            end
         end
         a_i = exp(x_ini)
         ρd_i = Ω_ini / a_i^3
@@ -425,7 +497,7 @@ function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12
         # (g ∝ a²) gives ρr = gρd/3
         g_i = Γ / (H0 * sqrt(ρ_static(a_i) + ρd_i))
         ρr_i = max(g_i * ρd_i / 3, 1e-300)
-        sol = solve(ODEProblem(rhs!, [log(ρd_i), log(ρr_i)], (x_ini, 0.0)),
+        sol = solve(ODEProblem(rhs!, [log(ρd_i), log(ρr_i)] .* one(Ω_DE), (x_ini, 0.0)),
             Tsit5(); reltol=1e-10, abstol=1e-12,
             internalnorm=_step_norm(1 + Γ / H0, H0, Ω_ini, ρ_static.((1e-9, 1e-3, 1.0))...))
         Ωd0 = exp(sol(0.0)[1])
@@ -437,15 +509,27 @@ function _solve_dcdm_history(Γ, Ω_ini, ρ_static, de_shape, h; x_ini=log(1e-12
     end
     converged || error("decaying-dark-matter background: the dark-energy closure " *
                        "did not converge in $maxpass passes")
-    s = sol
-    xi = x_ini
-    lnρd = x -> s(clamp(x, xi, 0.0))[1]
-    lnρr = x -> s(clamp(x, xi, 0.0))[2]
+    # Later than today the same equations go on. Earlier than x_ini nothing has decayed: ρd ∝ a⁻³, and with H ∝ a⁻²
+    # the product has ρr ∝ a⁻¹.
+    past, xi = sol, x_ini
+    future = _finished(solve(ODEProblem(rhs!, past(0.0), (0.0, log(1e3))), Tsit5(); reltol=1e-10, abstol=1e-12,
+            internalnorm=_step_norm(1 + Γ / H0, H0, Ω_ini, ρ_static.((1e-9, 1e-3, 1.0))...)), "decaying dark matter")
+    history(x) = x > 0 ? future(min(x, log(1e3))) : past(max(x, xi))
+    lnρd = x -> history(x)[1] - 3 * min(x - xi, 0.0)
+    lnρr = x -> history(x)[2] - min(x - xi, 0.0)
     (; lnρd, lnρr, Ω_dcdm0=Ωd0, Ω_dr0=Ωr0)
 end
 
 # radiation beyond the neutrinos, in units of N_eff
 _extra_Neff(ΔN::Real, Ωγ, h) = float(ΔN)
+
+"Refuse a parameter that is not a finite number between `lo` and `hi`, ends included unless `open`."
+function _check_range(name, x, lo, hi; open=false, hint="")
+    v = _value(x)
+    isfinite(v) && (open ? lo < v < hi : lo <= v <= hi) && return
+    bounds = isinf(lo) ? "finite" : isinf(hi) ? (open ? "positive" : "zero or positive") : "between $lo and $hi"
+    throw(ArgumentError("$name = $v must be $bounds" * (isempty(hint) ? "" : ": $hint")))
+end
 
 """
     cosmology(; h, Ω_b, Ω_c, Ω_k, Tcmb, N_eff, m_ν, w0, wa, ...)
@@ -473,6 +557,9 @@ the expansion, BBN and the CMB. `τ_n` is the neutron lifetime in seconds used f
 Warm dark matter: `m_wdm` (keV) and `Ω_wdm` give a thermal relic. `T_wdm` sets its temperature
 in units of that of the neutrinos instead of deriving it from the abundance, and `wdm_dist`
 its momentum distribution; see [`warm_dark_matter`](@ref).
+
+Light axions: `m_axion` (eV) and `Ω_axion` give a scalar field that swings in its potential and is cold on large scales only, see [`LightAxion`](@ref). Above about 1e-18 eV an
+axion is cold dark matter on every scale of the CMB and of galaxies: add it to `Ω_c`.
 
 Dark energy: `w0`/`wa` select CPL. For anything more exotic, pass `w_func`,
 an arbitrary function of `a`.
@@ -505,6 +592,8 @@ function cosmology(;
     wdm_dist=FermiDirac(0.0),
     Γ_dcdm=0.0,
     Ω_dcdm_ini=0.0,
+    Ω_axion=0.0,
+    m_axion=nothing,
     V_scf=nothing,
     dV_scf=nothing,
     φ0_scf=1.0,
@@ -524,6 +613,28 @@ function cosmology(;
     # carry a helium abundance inconsistent with its own baryon density.
     # N_eff = :derived computes it rather than quoting 3.044 -- see `neff()`.
     N_eff === :derived && (N_eff = N_eff_sm())
+    Yp === :bbn || Yp isa Real || throw(ArgumentError("Yp must be a number or :bbn, not $Yp"))
+    N_eff isa Real || throw(ArgumentError("N_eff must be a number or :derived, not $N_eff"))
+    _check_range("h", h, 0, 10; open=true, hint="it is H₀ in units of 100 km/s/Mpc")
+    _check_range("Tcmb", Tcmb, 0, 100; open=true, hint="it is in kelvin")
+    _check_range("Ω_b", Ω_b, 0, Inf; open=true)
+    _check_range("A_s", A_s, 0, 1; open=true)
+    _check_range("k_pivot", k_pivot, 0, Inf; open=true)
+    _check_range("τ_n", τ_n, 0, Inf; open=true)
+    Yp isa Real && _check_range("Yp", Yp, 0, 1)
+    m_wdm === nothing || _check_range("m_wdm", m_wdm, 0, Inf; open=true)
+    foreach(m -> _check_range("m_ν", m, 0, Inf; hint="masses are in eV"), m_ν)
+    for (name, x) in (("Ω_c", Ω_c), ("N_eff", N_eff), ("Ω_wdm", Ω_wdm), ("Ω_dcdm_ini", Ω_dcdm_ini), ("Γ_dcdm", Γ_dcdm))
+        _check_range(name, x, 0, Inf)
+    end
+    for (name, x) in (("Ω_k", Ω_k), ("n_s", n_s), ("w0", w0), ("wa", wa))
+        _check_range(name, x, -Inf, Inf)
+    end
+    for (name, x) in (("ξ_ν", ξ_ν), ("ξ_νe", ξ_νe), ("φ0_scf", φ0_scf)), v in something(x, ())
+        _check_range(name, v, -Inf, Inf)
+    end
+    T_wdm === nothing || _check_range("T_wdm", T_wdm, 0, Inf; open=true, hint="it is T_w/T_ν")
+    ΔN_eff isa Real && _check_range("ΔN_eff", ΔN_eff, -Inf, Inf)      # it may also be a spectrum of gravitational waves
 
     Ωγ = Constants.Ω_γ(Tcmb, h)
     photons = Photons(Ωγ)
@@ -574,11 +685,22 @@ function cosmology(;
         vcat(Vector{Any}(ds), fill(nothing, N_slots - length(ds)))
     end
 
+    # A Fermi-Dirac spectrum given as a distribution has its degeneracy too, and the weak rates of BBN need it.
+    for i in 1:N_slots
+        ν_dists[i] isa FermiDirac || continue
+        ξ_ν === nothing || ξs[i] == ν_dists[i].ξ || throw(ArgumentError(
+            "ξ_ν = $(ξs[i]) and ν_dist = FermiDirac($(ν_dists[i].ξ)) contradict each other for neutrino $i"))
+    end
+    any(d isa TabulatedNu && !iszero(ξ) for (d, ξ) in zip(ν_dists, ξs)) && throw(ArgumentError(
+        "a tabulated ν_dist has its own asymmetry, if any: give ξ_ν only for neutrinos without one, and ξ_νe for BBN"))
+    ξs = [d isa FermiDirac ? d.ξ : ξ for (d, ξ) in zip(ν_dists, ξs)]
+
     ν_species = Species[]
     N_massless_eff = _extra_Neff(ΔN_eff, Ωγ, h)
     for (i, m) in enumerate(masses)
         ξ = ξs[i]
         di = ν_dists[i]
+        di === nothing && iszero(share) && continue          # no neutrinos, of any mass
         if m > 0
             if di === nothing
                 push!(ν_species, massive_neutrino(m, Tcmb, h; N_eff_share=share, ξ))
@@ -590,12 +712,14 @@ function cosmology(;
             N_massless_eff += di === nothing ? share * degenerate_Neff_factor(ξ) : nu_ρ_integral(0.0, di) / F_massless
         end
     end
+    N_massless_eff >= 0 || throw(ArgumentError(
+        "ΔN_eff = $ΔN_eff leaves a negative density of massless neutrinos; use N_eff for a smaller number of neutrinos"))
     # Retain the slot degeneracies even when every slot is massive. The zero-
     # density aggregate is harmless dynamically and gives BBN the metadata it
     # needs to distinguish a common flavour-equilibrated ξ from an ambiguous
     # unequal mass-basis vector.
     push!(ν_species, massless_neutrinos(
-        N_massless_eff, Ωγ; ξ_slots=ξs, ξ_νe))
+        N_massless_eff, Ωγ; ξ_slots=[ξ for (d, ξ) in zip(ν_dists, ξs) if !(d === nothing && iszero(share))], ξ_νe))
 
     baryons = Baryons(Ω_b)
     cdm = ColdDarkMatter(Ω_c)
@@ -603,7 +727,7 @@ function cosmology(;
     # Optional thermal warm-dark-matter relic. It rides the massive-neutrino
     # phase-space machinery (full momentum-resolved hierarchy), so it lands in
     # the ν_species list; its Ω today is Ω_wdm by construction.
-    for (name, Ω) in (("Ω_wdm", Ω_wdm), ("Ω_dcdm_ini", Ω_dcdm_ini))
+    for (name, Ω) in (("Ω_wdm", Ω_wdm), ("Ω_dcdm_ini", Ω_dcdm_ini), ("Ω_axion", Ω_axion))
         iszero(_value(Ω)) && !iszero(Ω) && throw(ArgumentError(
             "no derivative with respect to $name at zero, where the species is absent; " *
             "take it at a small positive value"))
@@ -612,6 +736,10 @@ function cosmology(;
         m_wdm === nothing && throw(ArgumentError(
             "Ω_wdm > 0 needs m_wdm (the relic mass in keV)"))
         push!(ν_species, warm_dark_matter(m_wdm, Ω_wdm, Tcmb, h; T_ratio=T_wdm, dist=wdm_dist))
+    end
+    if Ω_axion > 0
+        m_axion === nothing && throw(ArgumentError("Ω_axion > 0 needs m_axion (the mass in eV)"))
+        Ω_dcdm_ini == 0 && V_scf === nothing || throw(ArgumentError("a light axion together with decaying dark matter or V_scf is not supported"))
     end
 
     # Close the budget with dark energy, using densities evaluated today.
@@ -640,7 +768,14 @@ function cosmology(;
         Ω_other += dcdm_hist.Ω_dcdm0 + dcdm_hist.Ω_dr0
     end
 
-    Ω_DE = 1.0 - Ω_other
+    Ω_DE = 1.0 - Ω_other - Ω_axion
+
+    axion = nothing
+    if Ω_axion > 0
+        static = (Photons(Ωγ), Baryons(Ω_b), ColdDarkMatter(Ω_c), ν_species..., (Ω_k != 0 ? (Curvature(Ω_k),) : ())...,
+            w_func !== nothing ? GeneralDarkEnergy(Ω_DE, w_func) : W0WaDarkEnergy(float.(promote(Ω_DE, w0, wa))...))
+        axion = _solve_axion_history(m_axion, Ω_axion, a -> sum(ρ_over_ρc0(s, a) for s in static), h)
+    end
 
     de = if V_scf !== nothing
         # quintessence replaces the closure species: solve the Klein–Gordon
@@ -669,6 +804,7 @@ function cosmology(;
         push!(all_species, DecayingCDM(Γmpc, dcdm_hist.lnρd))
         push!(all_species, DecayRadiation(dcdm_hist.lnρr))
     end
+    axion === nothing || push!(all_species, axion)
     Ω_k != 0 && push!(all_species, Curvature(Ω_k))
     push!(all_species, de)
 
@@ -713,4 +849,12 @@ function Base.show(io::IO, c::Cosmology)
     println(io, "  Ω_k  = $(round(Ω_k(c),  sigdigits=5))")
     println(io, "  Ω_de = $(round(Ω_de(c), sigdigits=5))")
     print(io, "  species: ", join(string.(nameof.(typeof.(c.species))), ", "))
+end
+
+"Whether `a` and `b` have the same expansion and helium. Their primordial spectra may differ."
+function _same_universe(a::Cosmology, b::Cosmology)
+    a === b && return true
+    same(x, y) = isapprox(_value(x), _value(y); rtol=1e-9)
+    same(a.h, b.h) && same(a.Tcmb, b.Tcmb) && same(a.Yp, b.Yp) && same(Ω_b(a), Ω_b(b)) &&
+        all(x -> same(E(a, x), E(b, x)), (1e-6, 1e-3, 0.1, 0.5))
 end

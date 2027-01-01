@@ -13,7 +13,7 @@ T_ref = T₀(1+z) (see `docs/src/spectral_distortions.md`):
 
     dn/dt = 𝒞_KN[n] + ℰ[n]
     𝒞_KN[n] = nₑσ_Tc ∫dω' P_KN(ω→ω'; T_e)
-                  [n(ω')(1+n(ω)) - n(ω)(1+n(ω'))]               Compton
+                  [e^{x'-x} n(ω')(1+n(ω)) - n(ω)(1+n(ω'))]      Compton (detailed balance at T_e)
     ℰ[n] = (Λ_DC + Λ_BR) e^{-x}/x³ [ 1 - n(e^x - 1) ]                double Compton + bremsstrahlung
     θ_e' = σ_T nₑ c · kT_ref/(m_e c²)
 
@@ -43,7 +43,7 @@ struct ThermalizationSolver{C,R}
 end
 
 """
-    thermalization_grid(c, rec; xmin = 1e-5, xmax = 50, nx = 320)
+    thermalization_grid(c, rec; xmin = 5e-4, xmax = 50, nx = 384)
 
 The frequency grid.
 
@@ -60,9 +60,13 @@ initial transient, while the answer is already converged by xmin = 1e-3.
 """
 function thermalization_grid(c::Cosmology, rec::RecombinationSolution;
     xmin=5e-4, xmax=50.0, nx=384)
+    _check_recombination(c, rec)
     nx >= 64 || throw(ArgumentError("exact Compton redistribution requires nx ≥ 64"))
+    1e-4 <= xmin < xmax <= 80 || throw(ArgumentError("need 1e-4 ≤ xmin < xmax ≤ 80, where the Compton kernel is tabulated, not $xmin and $xmax"))
     lnx = collect(range(log(xmin), log(xmax); length=nx))
-    ThermalizationSolver(c, rec, exp.(lnx), lnx)
+    x = exp.(lnx)
+    x[1], x[end] = xmin, xmax
+    ThermalizationSolver(c, rec, x, lnx)
 end
 
 # --- Rate coefficients ------------------------------------------------------
@@ -110,7 +114,7 @@ Effective double-Compton correction factor (Chluba & Sunyaev 2012, eq. 13):
 H_dc(0) = 1; it carries the entire frequency dependence of the DC emissivity
 beyond the soft-photon limit, and falls as x⁴e^{-2x} at large x.
 
-Kept as the published reference point; the solver itself uses [`g_dc_exact`](@ref),
+Kept as the published reference point; the solver itself uses `g_dc_exact`,
 which replaces this fit (and its 1/(1+14.16θ) companion) with the full
 tree-level QED result.
 """
@@ -195,10 +199,16 @@ capture *energy* is retained by `nuclear_deposition_rate`; their bounded
 free–free opacity is numerically irrelevant at the stated precision.
 """
 function K_emission(c::Cosmology, rec::RecombinationSolution, z, x, ions=_ion_densities(c, rec, z))
+    _check_recombination(c, rec)
     θ = _theta_gamma(c, z)
 
     K_DC = (4 * _α_fs / (3π)) * θ^2 * g_dc_exact(x, θ)
 
+    K_DC + _K_bremsstrahlung(ions, θ, c.Tcmb * (1 + z), x)
+end
+
+"Bremsstrahlung of electrons at `T` (K), `θ` = kT/m_ec², at the frequency `x` = hν/kT."
+function _K_bremsstrahlung(ions, θ, T, x)
     λe = 2π * _Cst.ħ_SI / (_Cst.m_e_SI * _Cst.c_SI)     # h/(m_e c), not ħ/(m_e c)
     # Exact thermally averaged free-free Gaunt factor: Karzas & Latter's
     # Coulomb-wave result (₂F₁ closed form), Maxwell-averaged, computed in
@@ -209,12 +219,9 @@ function K_emission(c::Cosmology, rec::RecombinationSolution, z, x, ions=_ion_de
     # 4γ². Setting g_ff = 1 (or a Born-limit log) misprices photon production
     # by factors of a few exactly where bremsstrahlung pins the spectrum to a
     # blackbody, and μ feels it through the critical frequency x_c ∝ √K_BR.
-    Tz = c.Tcmb * (1 + z)
-    γ2 = 157887.512 / Tz                              # Ry/k_B in K, over T_e ≈ T_γ
+    γ2 = 157887.512 / T                               # Ry/k_B in K
     ΣZ2Ng = ions[1] * gaunt_ff(γ2, x) + 4 * ions[2] * gaunt_ff(4γ2, x)
-    K_BR = (_α_fs * λe^3 * θ^(-7 / 2) * exp(-x) / (2π * sqrt(6π))) * ΣZ2Ng
-
-    K_DC + K_BR
+    (_α_fs * λe^3 * θ^(-7 / 2) * exp(-x) / (2π * sqrt(6π))) * ΣZ2Ng
 end
 
 """
@@ -245,14 +252,14 @@ Green's function, and the reference this module is validated against.
     G_th(ν,z) ≈ 1.401 J_μ(z) 𝒥(z) M(ν) + (J_y/4) Y_SZ(ν) + ((1-𝒥)/4) G(ν)
 
 so the coefficient of M -- which is exactly what [`distortion_from_spectrum`]
-returns as `μ` -- is 1.401·J_μ·𝒥, and the coefficient of Y_SZ is J_y/4. The two
-cross at z ≈ 5.3e4, which is what makes 5e4 the conventional μ/y boundary.
+returns as `μ` -- is 1.401·J_μ·𝒥, and the coefficient of Y_SZ is J_y/4. The energies in the two,
+J_μ·𝒥 and J_y, are equal at z ≈ 5.3e4, which is what makes 5e4 the conventional μ/y boundary.
 
 **Why not validate against CLASS's `FIRAS_branching_ratios.dat`?** Because those
 are not the physical branching ratios. They are a PCA decomposition in a basis
 built from FIRAS's 43 frequency channels, and Chluba & Jeong (2014) say outright
 that "these ratios are *not unique but depend on the experimental settings*". Their
-J_μ reaches 1.896 at z = 1e5, which is above the photon-number ceiling of 1.401 and
+J_μ reaches 1.896 at z = 1e5, above the 1.401 of a pure μ-distortion with all the energy: it
 is a projection coefficient, not an energy branching. Chluba's own physical value
 there is 1.312; this solver gets 1.354.
 """
@@ -283,20 +290,30 @@ function _EmissionOp(x::Vector{Float64})
 end
 
 """
-    solve_thermalization(grid; z_start = 5e6, z_end = 200, sources...)
+    solve_thermalization(grid; z_start = 2e6, z_end = 500, sources = (;), photons = ())
 
 Evolve the photon distortion from `z_start` (blackbody; thermalization complete)
 down to `z_end`, injecting the guaranteed heating, and return the solution.
 
+`sources` holds the keywords of [`heating_rate`](@ref). `photons` adds photons to the spectrum: a [`PhotonLine`](@ref), a [`PhotonDecay`](@ref), a
+[`PhotonSpectrum`](@ref) or a tuple of them. After a line the solution starts again, and the one from the last line to `z_end` is returned.
+
 Stiff (the Compton rate dwarfs H at high z), so an implicit solver is used. The
-Jacobian is tridiagonal plus a rank-1 term (the electron temperature is an
-integral over the whole spectrum), so it is taken dense.
+Jacobian is dense: scattering links all frequencies, and the electron temperature
+is an integral over the whole spectrum.
 """
 function solve_thermalization(grid::ThermalizationSolver;
     z_start=2e6, z_end=500.0, reltol=1e-6, abstol=1e-18, dtmax=0.1,
-    source_nodes=600, sources=(;))
+    source_nodes=600, sources=(;), photons=())
 
     c, rec, x = grid.cosmo, grid.rec, grid.x
+    50 <= z_end < z_start <= 6e6 || throw(ArgumentError("need 50 ≤ z_end < z_start ≤ 6e6, where the Compton kernel is tabulated"))
+    photons = _sources(photons)
+    get(sources, :injection, true) && !iszero(rec.injection.Γ_dec * rec.injection.f_dec) && any(s -> s isa PhotonDecay, photons) && throw(ArgumentError(
+        "the recombination history already holds the heat of a decaying particle; give the decay in one place only"))
+    lines = sort([s for s in photons if s isa PhotonLine]; by=s -> -_value(s.z))
+    all(s -> z_end < s.z <= z_start, lines) || throw(ArgumentError("a photon line must lie between z_start and z_end"))
+    any(s -> _meets_atoms(c, s.x, s.z, z_end), lines) && throw(ArgumentError(_ATOMS_MESSAGE))
     nx = length(x)
     source_nodes >= 2 || throw(ArgumentError("source_nodes must be at least 2"))
     op = _EmissionOp(x)
@@ -320,7 +337,12 @@ function solve_thermalization(grid::ThermalizationSolver;
     q_source = [heating_rate(c, rec, exp(lz) - 1; source_opts...) for lz in lz_source]
     q_of_lz = _smooth_table(lz_source, q_source)
 
-    R = typeof(q_source[1] * _dtau_dt(c, rec, z_start) * _theta_gamma(c, z_start) * E_z(c, z_start) * c.h)
+    vol = _ck_volumes(x)
+    steady = filter(!isnothing, map(s -> _steady(s, c, x, vol, z_start, z_end), photons))
+    number_type(s::PhotonLine) = s.ΔN * s.x
+    number_type(s::PhotonDecay) = s.E * s.Γ * s.f
+    number_type(s::PhotonSpectrum) = s.rate(x[1], z_end)
+    R = typeof(sum(number_type, photons; init=q_source[1] * _dtau_dt(c, rec, z_start) * _theta_gamma(c, z_start) * E_z(c, z_start) * c.h))
     cop = ExactComptonOperator(x, R)
     Ccomp, emsrc, emsnk, penergy = ntuple(_ -> zeros(R, nx), 4)
 
@@ -351,6 +373,7 @@ function solve_thermalization(grid::ThermalizationSolver;
             em = dτdt * (φC * emsrc[i] - Δn[i] * emsnk[i])
             dΔn[i] = (dτdt * Ccomp[i] + em) * (-1 / H)
         end
+        foreach(add! -> add!(dΔn, lz, -1), steady)
         nothing
     end
 
@@ -382,7 +405,6 @@ function solve_thermalization(grid::ThermalizationSolver;
     end
 
     f = ODEFunction(rhs!; jac=jac!)
-    prob = ODEProblem(f, zeros(R, nx), (log(z_start + 1), log(z_end + 1)))
     # z_start sits at the thermalization wall (z_th ≈ 2e6): anything injected above
     # it is erased into a blackbody anyway, and starting higher only buys crippling
     # stiffness. z_end = 500 is past recombination, where Silk damping has stopped
@@ -392,8 +414,23 @@ function solve_thermalization(grid::ThermalizationSolver;
     # more expensive than matrix-free GMRES, but the latter loses the initial
     # solve at z=4e6. Source quadratures are cached above, so the robust direct
     # implicit solve remains practical.
-    solve(prob, Rodas5P(autodiff=false); reltol, abstol, maxiters=10^8, dtmax,
+    evolve(Δn, z1, z2) = solve(ODEProblem(f, Δn, (log(z1 + 1), log(z2 + 1))), Rodas5P(autodiff=false); reltol, abstol, maxiters=10^8, dtmax,
         internalnorm=_value_norm)
+    Δn, z = zeros(R, nx), float(z_start)
+    npl = 1 ./ expm1.(x)
+    physical(Δn) = all(i -> _value(Δn[i]) + npl[i] >= -1e-15, eachindex(x)) || throw(ArgumentError("more photons are taken away than there are"))
+    for s in lines
+        if s.z < z
+            sol = evolve(Δn, z, s.z)
+            sol.retcode == ReturnCode.Success || return sol
+            Δn, z = sol.u[end], s.z
+        end
+        _add_line!(Δn, x, vol, sum(vol .* npl), s.x, s.ΔN)
+        physical(Δn)
+    end
+    sol = evolve(Δn, z, z_end)
+    physical(sol.u[end])
+    sol
 end
 
 # --- Reading μ and y off the spectrum ---------------------------------------
@@ -461,14 +498,21 @@ function _trap_logx(x, f)
 end
 
 """
-    thermalization_distortions(c, rec; kws...)
+    thermalization_distortions(c, rec; photons = (), sources = (;), xmin = 5e-4, xmax = 50, kws...)
 
 Convenience: build the grid, solve the thermalization equation, and return the
-distortion amplitudes `(μ, y, Δρ_ρ)` derived from the evolved spectrum.
+distortion amplitudes `(μ, y, Δρ_ρ)` derived from the evolved spectrum, with the spectrum itself. `photons` adds photons to it, see
+[`solve_thermalization`](@ref).
+
+```julia
+none = (silk=false, cooling=false, nuclear=false)                              # only the photons
+thermalization_distortions(c, r; photons=PhotonLine(x=6, z=3e5, Δρ=1e-8), sources=none).μ
+thermalization_distortions(c, r; photons=PhotonDecay(E=100, Γ=1e-9, f=1e-4))   # with the standard heat
+```
 """
 function thermalization_distortions(c::Cosmology, rec::RecombinationSolution;
-    nx=512, z_start=4e6, z_end=500.0, sources=(;), kws...)
-    grid = thermalization_grid(c, rec; nx)
+    nx=512, xmin=5e-4, xmax=50.0, z_start=4e6, z_end=500.0, sources=(;), kws...)
+    grid = thermalization_grid(c, rec; nx, xmin, xmax)
     sol = solve_thermalization(grid; z_start, z_end, sources, kws...)
     sol.retcode == ReturnCode.Success ||
         error("exact thermalization solve failed: $(sol.retcode)")

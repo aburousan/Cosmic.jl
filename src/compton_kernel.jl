@@ -53,11 +53,14 @@ end
 
 """Kinematic output-frequency interval for one electron momentum `p0`."""
 function compton_frequency_bounds(omega0, p0)
+    # γ - p = 1/(γ + p) and γ - 1 = p²/(γ + 1), which do not cancel
     gamma0 = sqrt(1 + p0^2)
-    wmin = (gamma0 - p0) * omega0 / (gamma0 + p0 + 2omega0)
-    wc = (gamma0 + p0) * omega0 / (gamma0 - p0 + 2omega0)
-    wt = gamma0 + omega0 - 1
-    threshold = (1 + p0 - gamma0) / 2
+    up = gamma0 + p0
+    kinetic = p0^2 / (gamma0 + 1)
+    wmin = omega0 / (up * (up + 2omega0))
+    wc = up * omega0 / (1 / up + 2omega0)
+    wt = omega0 + kinetic
+    threshold = (p0 + kinetic) / 2up
     wmax = omega0 > threshold ? wt : wc
     wmin, wmax, wc
 end
@@ -93,8 +96,17 @@ end
 
 Exact redistribution density `P(omega0 -> omega, p0)` per unit `omega` and per
 unit Thomson optical depth for an isotropic monoenergetic electron population.
+
+Terms of size 1/(ω p₀²) cancel. With `Float64` energies where that would leave fewer than nine digits, the
+sum is done in `BigFloat`.
 """
-function single_electron_compton_kernel(omega0, omega, p0)
+function single_electron_compton_kernel(omega0::Float64, omega::Float64, p0::Float64)
+    lost = eps() / (min(omega0, omega) * min(p0, 1.0)^2) > 1e-10
+    lost ? Float64(_single_electron_kernel(big(omega0), big(omega), big(p0))) : _single_electron_kernel(omega0, omega, p0)
+end
+single_electron_compton_kernel(omega0, omega, p0) = _single_electron_kernel(omega0, omega, p0)
+
+function _single_electron_kernel(omega0, omega, p0)
     omega0 > 0 && omega > 0 && p0 > 0 || return zero(promote(omega0, omega, p0)[1])
     gamma0 = sqrt(1 + p0^2)
     p2 = p0^2 + 2gamma0 * (omega0 - omega) + (omega0 - omega)^2

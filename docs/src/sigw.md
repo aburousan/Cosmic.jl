@@ -63,7 +63,15 @@ and the solved neutrino decoupling. The table is 0.5% low near 0.3 MeV, where it
 adjusts the instantaneous-decoupling formula; the decoupling solve of PRyMordial agrees with
 the calculation here to 0.03%. The same functions set
 the horizon mass and the dilution in `pbh_abundance`, whose threshold parameters may be
-functions of temperature.
+functions of temperature. Every horizon mass makes black holes of many masses, ``M=\mathcal K M_H(\delta-\delta_c)^\gamma``; the
+mass function and the cut at the mass that has evaporated follow this distribution.
+
+The number of peaks of the density is the high-peak limit of Bardeen, Bond, Kaiser & Szalay (1986), with ``(\mu^2 r^2/3\sigma^2)^{3/2}``.
+Versions up to 0.6.0 followed eqs. 26 and 28 of Young, Musco & Byrnes (2019), which lack the ``3^{3/2}``, and their abundances were at least 5.2
+times too large. The maxima in random boxes confirm the factor: 300 above ``3\sigma``, where the formula gives 302 now and gave 2157 before.
+
+With `f_NL` the legs of the source are sums of two waves, so the background extends to four times the wavenumbers of the
+spectrum instead of twice. Versions up to 0.6.0 cut it at twice, 15 times too low at 2.5 times the peak of a narrow spectrum.
 
 ## The integrated bound
 
@@ -85,6 +93,6 @@ constraint are not viable, and checking is one function call.
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["sigw.jl", "sigw_plasma.jl", "gstar.jl"]
+Pages   = ["sigw.jl", "sigw_plasma.jl", "pbh.jl", "gstar.jl"]
 Private = false
 ```

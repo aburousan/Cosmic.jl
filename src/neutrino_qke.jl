@@ -52,13 +52,15 @@ struct FlavorDensityHistory{T<:AbstractFloat}
     decoupling::DecouplingHistory
 end
 
-function FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source)
+function FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source, ρX::Union{Nothing,AbstractVector})
     # ∫y³ϱ dy = (7π⁴/120) (T_ν a)⁴
     zν = [(120 / (7π^4) * _qke_energy(y, real.(@view rho[j, :, i, i]), momentum_weights))^(1 / 4)
           for j in eachindex(x), i in axes(rho, 3)]
     FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source,
-        DecouplingHistory(x, _ME_MEV .* z ./ x, _ME_MEV .* zν ./ x))
+        DecouplingHistory(x, _ME_MEV .* z ./ x, _ME_MEV .* zν ./ x, ρX))
 end
+FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source) =
+    FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source, nothing)
 
 "∫y³f dy of one spectrum."
 function _qke_energy(y, f, weights)

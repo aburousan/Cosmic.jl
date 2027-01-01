@@ -340,6 +340,7 @@ ends, as in CLASS's spline of the same quantity.
 """
 function _natural_spline(x::Vector{Float64}, y::Vector{<:Real})
     n = length(x)
+    n == 1 && return q -> y[1]
     h = diff(x)
     dl = h[1:end-1]
     du = h[2:end]
@@ -374,7 +375,7 @@ end
 
 Unlensed spectra plus C_ℓ^φφ in one mode sweep (`cmb_spectra(...; lensing =
 true)`), then the correlation-function lensing. Returns `(lensed,
-unlensed)` -- the `LensedCMBSpectra` and the `CMBSpectra` carrying φφ and Tφ.
+unlensed)` -- the `LensedCMBSpectra` and the `CMBSpectra` carrying φφ, Tφ and Eφ.
 
 `dl_buffer` sets how far past `lmax` the unlensed spectra are computed, because lensing couples
 each multipole to distant ones. TT, TE and EE need about 1000; BB, which is made entirely from E
@@ -386,10 +387,11 @@ linear matter spectrum, the default of CAMB and CLASS. For comparison with data 
 function lensed_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
     lmax=2000, dl_buffer=3000, kernel::Symbol=:lastscatter, nmu=0, kwargs...)
 
+    lmax >= 2 && dl_buffer >= 0 || throw(ArgumentError("need lmax ≥ 2 and dl_buffer ≥ 0"))
     lmaxu = lmax + dl_buffer
     spec = cmb_spectra(c, rec; lmax=lmaxu, lensing=true, lensing_kernel=kernel, kwargs...)
-    last(spec.ℓ) >= lmaxu || throw(ArgumentError(
-        "lensing up to lmax = $lmax needs unlensed multipoles up to lmax + dl_buffer = $lmaxu, not $(last(spec.ℓ))"))
+    length(spec.ℓ) >= 2 && first(spec.ℓ) <= 2 && last(spec.ℓ) >= lmaxu || throw(ArgumentError(
+        "lensing up to lmax = $lmax needs unlensed multipoles covering 2..$lmaxu, got $(first(spec.ℓ))..$(last(spec.ℓ)) ($(length(spec.ℓ)) points)"))
     TT = _dense_cls(spec.ℓ, spec.TT, lmaxu)
     EE = _dense_cls(spec.ℓ, spec.EE, lmaxu)
     TE = _dense_cls(spec.ℓ, spec.TE, lmaxu)
