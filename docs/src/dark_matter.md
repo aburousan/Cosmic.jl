@@ -90,10 +90,32 @@ cmb_spectra(c, r, PrimordialMatrix([:adiabatic, :cdi]; amp = [c.A_s 0; 0 A], til
 
 For this example ``C_2^{TT}`` rises by 14% and ``C_{220}^{TT}`` by 0.2%.
 
+## Sterile neutrinos
+
+A neutrino that feels only gravity can still be made from the ordinary ones, if it mixes with them a little. [`sterile_neutrinos`](@ref) follows its spectrum from 10 GeV to 10 MeV.
+The collisions of the ordinary neutrinos are integrated with Fermi statistics for leptons, quarks and pions, and the plasma changes the mixing:
+
+```julia
+o = sterile_neutrinos(c; m = 7.1, sin2_2θ = 8e-12, flavor = :μ, asymmetry = 9e-5)        # keV
+o.Ωh2                                                                                     # 0.1110
+u = cosmology(; o.cosmology_args..., Ω_c = Ω_c(c) - o.cosmology_args.Ω_wdm)               # its own spectrum, not a thermal one
+P = matter_power_spectrum(u, recombination(u); kmax = 60.0)                               # 0.57 of cold dark matter at k = 10/Mpc
+```
+
+Without a lepton asymmetry the yield is far too small for a mixing this weak: ``Ωh^2 = 0.0005``. With an asymmetry the mixing passes through a resonance
+at each momentum, and the asymmetry is used up; the result has 3.3×10⁻⁵ per entropy left.
+
+The resonance is narrower than the distance between momenta on any practical grid. It is therefore integrated analytically over each cell and time step, and 512 momenta are enough:
+1024 change ``Ωh^2`` by less than 10⁻³. This matters. For m = 7.115 keV, sin²2θ = 8×10⁻¹² and the same initial asymmetry, the example that comes with the code of Venumadhav et al. [Venumadhav:2015pla](@cite) has
+``Ωh^2 = 0.119``, and this function gives 0.171. Solved with sharp nodes in momentum, 1000 of them as in that code, the equations here give nearly the published spectrum (0.00152 against 0.00151 at ``p = T``), and the
+result still moves when the nodes or steps are changed. The collision rates that come with that code are also lower, by 5 to 25%.
+
+The quarks are the uncertain part. `qcd = :free` and `:none` are the two extremes, and change ``Ωh^2`` by -1.3% and +2.8% for an asymmetry of 10⁻⁴.
+
 ## Reference
 
 ```@autodocs
 Modules = [Cosmic]
-Pages   = ["freeze_out.jl", "axions.jl"]
+Pages   = ["freeze_out.jl", "axions.jl", "sterile.jl"]
 Private = false
 ```

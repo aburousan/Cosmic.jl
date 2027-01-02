@@ -49,6 +49,21 @@ that is time delay, redshift, lensing and the non-linear redshift. Every momentu
 hierarchy (`nq` nodes for each mass), and so has the slope ``DF``, which is integrated and not
 differenced between nodes.
 
+Dark energy with ``w(a) \neq -1`` is the scalar field that has this ``w(a)``, with sound speed 1. With ``N^2 = 1+2\Psi``, ``B^2 = 1-2\Phi`` and ``P = \phi' B^3/N``
+its equations contain no time derivative of the metric,
+
+```math
+\phi' = \frac{N}{B^3}P,\qquad P' + 2\mathcal H P = \nabla\cdot(NB\,\nabla\phi) - a^2NB^3\,\frac{dU}{d\phi},
+```
+
+and are expanded to second order. The potential ``U`` is not needed: its first three derivatives along the background follow from ``w(a)`` and the expansion rate. For ``w < -1`` the
+kinetic term has the other sign. The Einstein equation that the solver does not use then holds to ``10^{-9}`` for waves of the size of the horizon, where the field matters most. A wrong
+factor in any one of the products that were tried raises this to between ``10^{-3}`` and ``10^{-1}``.
+
+The primordial waves need not be adiabatic. `second_order_evolution(c, rec, k₁, k₂, k; ic = (:adiabatic, :cdi))` follows the product of an adiabatic wave and a wave
+in the cold dark matter alone, and `:bi` stands for the baryons. In the early universe the matter of such a region is ``\rho_X\propto\rho_\gamma^{3/4}(1+S_X)``, and it does not
+gravitate yet. The bispectrum is available for adiabatic waves only.
+
 The electron density has its own perturbation, computed with the hydrogen model of the
 background recombination, following
 [Senatore, Tassev & Zaldarriaga](@cite Senatore:2008vi).
@@ -89,6 +104,9 @@ limit is used.
 * **Long modes.** A mode much longer than the horizon is a change of coordinates, so the
   second-order solution is a combination of derivatives of the first-order one. All variables of
   the solver reproduce it. This is a test in `test/runtests.jl`.
+* **Long isocurvature modes.** A long wave in the dark matter or the baryons is a universe with more of them at the same photon temperature, so the second-order solution
+  is known from first-order runs in two other universes. Through recombination all variables agree, the potentials to about ``10^{-4}``. This is a test as well. The start values are the leading order
+  in ``\rho_m/\rho_r``. Starting ten times earlier changes the potentials today by less than ``10^{-7}``.
 * **Response of ``C_\ell``.** Including time delay, the change of ``C_\ell`` caused by such a mode
   must be the shift of the observer's time plus the tilt. The two sides agree to better than 0.01 in
   ``\delta C_\ell/C_\ell`` for ``50\le\ell\le490``. The straight paths and the delay are up to 2.8 in size
@@ -206,7 +224,7 @@ limit is used.
 ## Limits
 
 Flat space, adiabatic initial conditions, photons, baryons, cold dark matter, neutrinos with or without mass,
-and a cosmological constant; anything else is refused.
+and dark energy with any ``w(a)`` on one side of -1; anything else is refused.
 
 The polarized spectra and the scattering during reionization are included. Reionization is a given
 function of time in the background, and its perturbation follows [`Reionization`](@ref): regions differ

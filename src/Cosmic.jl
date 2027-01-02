@@ -50,6 +50,7 @@ include("sigw_plasma.jl")
 include("kinetic_decoupling.jl")
 include("freeze_out.jl")
 include("axions.jl")
+include("sterile.jl")
 include("pbh.jl")
 include("second_order.jl")
 include("cmb.jl")
@@ -69,6 +70,7 @@ include("compton_kernel.jl")
 include("photon_injection.jl")
 include("thermalization.jl")
 include("large_distortions.jl")
+include("distortion_sky.jl")
 include("posterior.jl")
 include("standard.jl")
 
@@ -134,7 +136,7 @@ export PlasmaHistory, sigw_kernel
 export sigw_spectrum_ng, sigw_hybrid, sigw_gnl_factor, sigw_omega_g_kernel
 export sigw_Z_connected, sigw_C_connected, sigw_f4_reducible, sigw_gnl_reducible
 export g_star_ρ, g_star_s, horizon_temperature
-export axion_density, axion_density_after_inflation, axion_isocurvature, axion_mass, axion_decay_constant, topological_susceptibility
+export axion_density, axion_density_after_inflation, axion_isocurvature, sterile_neutrinos, axion_mass, axion_decay_constant, topological_susceptibility
 export free_streaming_k, acoustic_k, KineticDecoupling, decoupling_transfer, relic_density, thermal_cross_section, minimal_halo_mass, halo_mass_function, σ_M
 export PBHAbundance, pbh_abundance, pbh_β, pbh_moments
 export pbh_β_ng, pbh_compaction_variances
@@ -158,7 +160,7 @@ export late_y_distortion, distortion_amplitudes, μ_distortion, y_distortion, g_
     damping_scale, adiabatic_cooling_rate,
     FIRAS_μ_limit, FIRAS_y_limit, PIXIE_μ_target
 export thermalization_grid, solve_thermalization, distortion_from_spectrum, H_dc, g_dc_exact, K_emission,
-    thermalization_distortions, large_distortion, bbn_before_release, PhotonLine, PhotonDecay, PhotonSpectrum, chluba_J_y, chluba_J_mu, chluba_J_vis
+    thermalization_distortions, large_distortion, distortion_spectra, bbn_before_release, PhotonLine, PhotonDecay, PhotonSpectrum, chluba_J_y, chluba_J_mu, chluba_J_vis
 export single_electron_compton_kernel, thermal_compton_kernel,
     minimum_compton_momentum, compton_frequency_bounds,
     compton_detailed_balance_residual

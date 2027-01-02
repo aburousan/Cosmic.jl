@@ -67,6 +67,7 @@ If you use a part of Cosmic.jl in a paper, please cite the work it rests on as w
 - Freeze-out and the smallest halos: [Facchinetti:2021](@cite)
 - Axions: the potential of QCD from the lattice [Borsanyi:2016ksw](@cite), and below the transition [GrillidiCortona:2015jxo](@cite), [Gorghetto:2018ocs](@cite)
 - Light axions: [Hlozek:2014lca](@cite), [Liu:2024yne](@cite)
+- Sterile neutrinos: [Venumadhav:2015pla](@cite)
 
 ## Gravitational waves and black holes
 

@@ -69,7 +69,7 @@ Density today of an axion of mass `m_a` (eV) whose field had the angle `θ` afte
 
 in the plasma of the Standard Model, until the action of the oscillation, which counts the axions, is conserved.
 `mass = :qcd` takes `m(T)` from [`topological_susceptibility`](@ref); `mass = :constant` is an axion-like particle, whose `f_a` (GeV)
-has to be given; a function of T in MeV returns m(T)/m_a. The potential is never expanded, so `θ` may come close to π.
+has to be given; a function of T in MeV returns m(T)/m_a, which is 1 today. The potential is never expanded, so `θ` may come close to π.
 
 The field is taken to be the same everywhere, which holds if the symmetry broke before or during inflation. If it broke later,
 [`axion_density_after_inflation`](@ref) averages over the angle, and the axions from strings and walls, which need a simulation, come on top.
@@ -86,9 +86,10 @@ function axion_density(c::Cosmology; m_a, θ, f_a=nothing, mass=:qcd, nσ=0)
             mass isa Symbol ? throw(ArgumentError("mass is :qcd, :constant or a function of T in MeV, not :$mass")) : mass
     m(T) = m_a * 1e-6 * shape(T)                                            # MeV
     ratio(t) = m(exp(t)) / _H_MeV(c, exp(t))
-    at(r) = _root(t -> log(_value(ratio(t)) / r), (log(1e-9), log(1e9)))
+    at(r) = _root(t -> log(ratio(t) / r), (log(1e-9), log(1e9)))
+    abs(_value(shape(1e-9)) - 1) < 1e-3 || throw(ArgumentError("the function for the mass returns m(T)/m_a, and has to be 1 today"))
+    _value(ratio(log(1e-9))) > 1e6 || throw(ArgumentError("an axion this light is not dark matter yet at T = 1 meV"))
     t_start = at(1e-3)
-    m_a * 1e-6 > 1e6 * _value(_H_MeV(c, 1e-9)) || throw(ArgumentError("an axion this light is not dark matter yet at T = 1 meV"))
 
     # variables: θ and p = dθ/dt / H
     function rhs(u, _, t)
@@ -100,9 +101,10 @@ function axion_density(c::Cosmology; m_a, θ, f_a=nothing, mass=:qcd, nσ=0)
     R = typeof(float(ratio(t_start) * θ))
     u, t = [R(θ), R(-ratio(t_start)^2 * sin(θ) / 5)], t_start
     k2 = one(R)
+    abstol = 1e-13 * clamp(abs(_value(θ)), 1e-200, 1.0)                      # a small angle only scales the solution
     for r in (300.0, 1e3, 1e4)                                              # a field from close to π swings widely for longer
-        sol = _finished(solve(ODEProblem(rhs, u, (t, at(r))), Vern9(); reltol=1e-10, abstol=1e-13, maxiters=10^7,
-                save_everystep=false, internalnorm=_step_norm(m_a, θ)), "axion field")
+        sol = _finished(solve(ODEProblem(rhs, u, (t, at(r))), Vern9(); reltol=1e-10, abstol, maxiters=10^7,
+                save_everystep=false, internalnorm=_value_norm), "axion field")
         u, t = sol.u[end], sol.t[end]
         k2 = sin(u[1] / 2)^2 + (u[2] / ratio(t))^2 / 4                       # sin² of half the amplitude
         _value(k2) < 0.05 && break
@@ -152,9 +154,13 @@ cmb_spectra(c, r, PrimordialMatrix([:adiabatic, :cdi]; amp=[c.A_s 0; 0 A], tilt=
 ```
 """
 function axion_isocurvature(c::Cosmology; m_a, θ, H_inf, f_a=nothing, kwargs...)
+    _check_range("m_a", m_a, 0, Inf; open=true, hint="in eV")
     _check_range("H_inf", H_inf, 0, Inf; hint="in GeV")
     f = f_a === nothing ? axion_decay_constant(m_a) : f_a
     H_inf < 2π * f || throw(ArgumentError("with H_inf above 2π f_a the symmetry is restored during inflation, and the angle is not the same everywhere"))
+    Ω_a = axion_density(c; m_a, θ, f_a, kwargs...)
+    _value(Ω_a) <= _value(Ω_c(c) * c.h^2) || throw(ArgumentError("these axions have Ω_a h² = $(_value(Ω_a)), more than all the dark matter of the cosmology"))
+    min(abs(θ), π - abs(θ)) > H_inf / f || throw(ArgumentError("the fluctuations H_inf/2πf_a are not small against the angle, or its distance from π"))
     slope = ForwardDiff.derivative(t -> axion_density(c; m_a, θ=t, f_a, kwargs...), θ)
     (slope / (Ω_c(c) * c.h^2) * H_inf / (2π * f))^2
 end

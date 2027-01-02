@@ -53,7 +53,8 @@ rather than assumed away.
 
 The returned `InflatonSpectrum` is callable and plugs directly into
 `cosmology(primordial = s)` and into the induced-gravitational-wave pipeline
-(see [Scalar-induced gravitational waves](sigw.md)).
+(see [Scalar-induced gravitational waves](sigw.md)). In such a cosmology [`tensor_cmb_spectra`](@ref) takes the gravitational waves
+of the same potential, unless `r` is given.
 
 ## Reference
 

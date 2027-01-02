@@ -65,7 +65,7 @@ with z_μ ≈ 1.98×10⁶ (the thermalization redshift). The 1.401 is the standa
 
 - **Adiabatic cooling of baryons.** The baryons cool as (1+z)² and draw heat *out*
   of the photons via Compton coupling -- a small negative distortion, the one
-  guaranteed signal of the opposite sign.
+  guaranteed signal of the opposite sign. It ends at z ≈ 150, when the gas cools on its own.
 
 - **Particle decay / annihilation, primordial black holes, dark matter.** Any
   exotic energy injection with the right timing shows up here; this is why
@@ -252,6 +252,59 @@ bbn_before_release(c, d.released).DH                        # deuterium of that 
 
 A spectrum that is a blackbody at the temperature of the electrons stays as it is to rounding error, the energy today comes out as 1 to 10⁻⁸, and for a small release the
 operator is that of the linear solver. The energy and pressure of whatever releases the heat are not included.
+
+## Distortions that differ over the sky
+
+A distortion that is the same everywhere still looks different from place to place. Motion and gravity shift the light, and a hotter, denser region thermalizes, cools
+and dilutes at another rate. [`distortion_spectra`](@ref) solves for this with the spectrum on a grid of frequencies, for every wave and every multipole, from z = 4×10⁶ to today:
+
+```julia
+s = distortion_spectra(c, r)                   # two minutes with 24 threads
+s.μT, s.yT                                     # with the temperature, for s.ℓ = 2:200; also μE, yE, μμ, yy, μy
+distortion_spectra(c, r; f_NL = 1)             # the heat of the small waves follows the large ones
+```
+
+| ℓ | μT | yT | μT, f_NL = 1 |
+|---|---|---|---|
+| 2 | -2.81e-18 | 3.11e-18 | -2.43e-17 |
+| 10 | -1.23e-19 | 1.36e-19 | -1.17e-18 |
+| 100 | -4.65e-21 | 5.34e-21 | 8.89e-21 |
+
+The equations follow from the occupation ``n = n_{\rm Pl} + \Delta\bar n + GΘ + F``, with the mean distortion ``\Delta\bar n``, its rate of change ``S``, ``D = -\partial/\partial\ln x``
+and ``F`` of first order in both:
+
+```math
+\begin{aligned}
+F_0' &= -kF_1 + Φ' D\Delta\bar n + Ψ S + \delta S, \\
+F_1' &= \tfrac{k}{3}(F_0 - 2F_2) - \dot κ F_1 + \tfrac13\left[(kΨ + \dot κ v)\,D\Delta\bar n + v\,(D-1)S\right],
+\end{aligned}
+```
+
+and for higher multipoles and polarization those of the temperature. ``\delta S`` is the change of scattering, photon production and heat from place to place. Each kind of heat changes in
+its own way:
+
+| heat | changes with |
+|---|---|
+| sound waves, nuclear decays | the age of the region |
+| decay of dark matter, `heat` | density of dark matter over that of light |
+| annihilation | the same, with the density squared |
+| baryons that cool faster than the light | number of baryons, and how fast they are compressed |
+
+The spectrum is compared with a blackbody at the temperature that the light has in the end. Against any other temperature, a hotter blackbody would count as a distortion.
+
+What checks it:
+- A wave longer than the horizon only puts a region ahead in time. The monopole then has to be ``(D\Delta\bar n - S)\,δ_b/3``, and is, to 10⁻³.
+- Heat at z = 5×10⁶ ends as a hotter blackbody and leaves no μ and no y on the sky.
+- The response to a hotter place agrees with the full collision term of [`large_distortion`](@ref) to 0.5% with 256 frequencies. The error falls as the square of their spacing, and the function
+  extrapolates from two grids.
+- The temperature, carried through the same equations, gives the spectrum of [`cmb_spectra`](@ref) to 10⁻⁶.
+- With f_NL, the μ that the sound waves leave follows the large waves. Put by hand on the surface of last scattering and correlated with the temperature of [`cmb_spectra`](@ref), it gives
+  the same μT, to 1% at ℓ = 2 and 0.2% at ℓ = 10. The short formula of the Sachs-Wolfe effect, ``-\frac{12}{25} f_{\rm NL}\,μ\,\frac{2πA_s}{ℓ(ℓ+1)}``, is 13% too large at ℓ = 2 and
+  more at higher ℓ.
+
+Three things are not in it. Light of different temperatures mixes into a y of order ``Θ^2``, which is of second order in the fluctuations and larger than `yy` here, but has no correlation with T if
+the fluctuations are Gaussian. Hot gas in halos makes a much larger y later, see [`late_y_distortion`](@ref). And inside the horizon the heat of the sound waves is taken to follow
+the local age, which is exact for long waves only.
 
 ## Design note: modified gravity
 

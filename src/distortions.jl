@@ -198,21 +198,24 @@ Fractional heating (dQ/dz)/ργ from baryon cooling -- a *negative* source. The
 baryons cool adiabatically as (1+z)² and, while Compton coupling holds, drain heat
 from the photons: the one guaranteed source of the opposite sign to Silk damping.
 
-    (dQ/dz)/ργ = -(3/2) N_tot k_B T_γ / ργ · 1/(1+z),   N_tot = nₑ + n_H + n_He
+    (dQ/dz)/ργ = -(3/2) N_tot k_B [2T_m - dT_m/dln(1+z)] / ργ · 1/(1+z),   N_tot = nₑ + n_H + n_He
 
-Dark matter that scatters on the gas takes heat from it in the same way, for each particle 2T_χ - dT_χ/dln(1+z) in place of T_γ.
+The bracket is T_γ while the gas has the temperature of the light, and it goes to zero below z ≈ 150, when the gas cools on its own. What the gas of
+the reionized universe gives to the light is in [`late_y_distortion`](@ref), and the rate here is zero for z < 30.
+Dark matter that scatters on the gas takes heat from it in the same way, with its own temperature.
 """
 function adiabatic_cooling_rate(c::Cosmology, rec::RecombinationSolution, z)
     _check_recombination(c, rec)
-    T_γ = c.Tcmb * (1 + z)
-    ργ_SI = Constants.a_rad_SI * T_γ^4
+    ργ_SI = Constants.a_rad_SI * (c.Tcmb * (1 + z))^4
     nH = n_H_of_z(c, z)
     N_tot = nH * (1 + f_He(c) + x_e(rec, z))
-    heat = N_tot * T_γ
+    z < 30 && return zero(N_tot / ργ_SI)
+    l = log(1 + z)
+    drain(T) = 2T(l) - ForwardDiff.derivative(T, l)
+    heat = N_tot * drain(l -> T_matter(rec, expm1(l)))
     if rec.dm !== nothing
-        l = log(1 + z)
         heat += Ω_c(c) * Constants.ρ_crit_SI(c.h) * (1 + z)^3 * Constants.c_SI^2 / (rec.dm.model.m * _GeV_SI) *
-                (2 * T_dark_matter(rec, z) - ForwardDiff.derivative(l -> T_dark_matter(rec, expm1(l)), l))
+                drain(l -> T_dark_matter(rec, expm1(l)))
     end
     -(3 / 2) * heat * Constants.k_B_SI / ργ_SI / (1 + z)
 end
@@ -224,9 +227,8 @@ Fractional heating (dQ/dz)/ρ_γ from the [`Injection`](@ref) that `rec` was com
 While the gas is ionized all the deposited energy ends in the photons; later only the part
 that heats the gas, (1 + 2x_e)/3, is counted.
 """
-function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z)
+function injection_heating_rate(c::Cosmology, rec::RecombinationSolution, z, inj=rec.injection)
     _check_recombination(c, rec)
-    inj = rec.injection
     _has_injection(inj) || return 0.0
     # the barrier keeps the compiler from unrolling nested adaptive integrals, which takes minutes
     T = typeof(H_SI(c, z))

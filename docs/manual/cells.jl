@@ -347,6 +347,14 @@ axislegend(ax; position=:lb)
 fig
 """,
 
+"sterile" => raw"""
+o = sterile_neutrinos(c; m = 7.1, sin2_2θ = 8e-12, flavor = :μ, asymmetry = 9e-5)
+u_s = cosmology(; o.cosmology_args..., Ω_c = Ω_c(c) - o.cosmology_args.Ω_wdm)
+P_s = matter_power_spectrum(u_s, recombination(u_s); kmax = 40.0)
+P_40 = matter_power_spectrum(c, r; kmax = 40.0)
+(Ωh2 = o.Ωh2, asymmetry_left = o.asymmetry, P_ratio_at_10 = power(P_s, 10.0) / power(P_40, 10.0))
+""",
+
 "scatter" => raw"""
 χ = DarkMatterScattering(m = 1.0, σ0 = 1e-25)               # 1 GeV, 10⁻²⁵ cm² on protons
 r_χ = recombination(c; scattering = χ)
@@ -464,6 +472,19 @@ println("μ = ", round(d.μ; digits=4), "   temperature of the photons before = 
 println("D/H = ", bbn_before_release(c, d.released).DH)
 """,
 
+"sky" => raw"""
+s0 = distortion_spectra(c, r)
+s1 = distortion_spectra(c, r; f_NL = 1)
+fig = Figure(size=(560, 320))
+ax = Axis(fig[1, 1], xscale=log10, yscale=log10, xlabel="multipole ℓ", ylabel="ℓ(ℓ+1)|C|/2π", xticks=[2, 10, 100])
+w = s0.ℓ .* (s0.ℓ .+ 1) ./ 2π
+lines!(ax, s0.ℓ, w .* abs.(s0.μT); label="μ and T")
+lines!(ax, s0.ℓ, w .* abs.(s0.yT); label="y and T")
+lines!(ax, s1.ℓ, w .* abs.(s1.μT); label="μ and T, f_NL = 1")
+axislegend(ax; position=:lb)
+fig
+""",
+
 "cib" => raw"""
 halos = CIBHalos(c, r)
 k = cib_spectra(halos, CIBModel(); ν = [353, 545, 857], ℓs = [100, 1000, 3000])
@@ -493,6 +514,21 @@ rn = recombination(n; reionization = no_reionization)
 B = intrinsic_bispectrum(n, rn; ℓmax = 300)
 f = fisher_fNL(B)
 (bias_on_f_NL = f.f_NL, error_on_f_NL = f.σ)
+""",
+
+"kinds" => raw"""
+q = cosmology(m_ν = [0.0, 0.0, 0.0], w0 = -0.8)
+waves = [
+    "both adiabatic" => second_order_evolution(n, rn, 0.05, 0.04, 0.03),
+    "the same with w = -0.8" => second_order_evolution(q, recombination(q; reionization = no_reionization), 0.05, 0.04, 0.03),
+    "one in the dark matter alone" => second_order_evolution(n, rn, 0.05, 0.04, 0.03; ic = (:adiabatic, :cdi))]
+fig = Figure(size=(560, 320))
+ax = Axis(fig[1, 1], xscale=log10, yscale=log10, xlabel="a", ylabel="|Φ| at second order", limits=(1e-3, 1, 0.1, 1e3))
+for (name, e) in waves
+    lines!(ax, e.a, abs.(e.Φ) .+ 1e-9; label=name)
+end
+axislegend(ax; position=:rb)
+fig
 """,
 
 # ---------------------------------------------------------------- derivatives and data

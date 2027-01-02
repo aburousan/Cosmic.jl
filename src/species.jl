@@ -469,12 +469,13 @@ end
 w(s::GeneralDarkEnergy, a) = s.w_func(a)
 
 """
-    QuintessenceDE(Ω, lnρ, w_itp)
+    QuintessenceDE(Ω, lnρ, w_itp, field)
 
 Dark energy from a canonical scalar field rolling in a potential V(φ). The
 background Klein–Gordon equation is solved in `cosmology()` (with the potential
 amplitude shot to close the budget) and the resulting ρ(a), w(a) histories are
-carried here as interpolants in x = ln a.
+carried here as interpolants in x = ln a. `field` holds φ(x) in reduced Planck units, its speed
+φ̇/H₀ and dV/dφ in units of ρ_c0, for the second order.
 
 Perturbations come for free and **exactly**: a canonical scalar field is
 precisely a fluid with rest-frame sound speed ĉ_s² = 1 (e.g. arXiv:1004.5509
@@ -482,10 +483,11 @@ precisely a fluid with rest-frame sound speed ĉ_s² = 1 (e.g. arXiv:1004.5509
 any non-Λ `AbstractDarkEnergy` with cs2_de = 1 by default — evolves the exact
 quintessence perturbations with no Klein–Gordon perturbation block needed.
 """
-struct QuintessenceDE{T<:Real,I1,I2} <: AbstractDarkEnergy
+struct QuintessenceDE{T<:Real,I1,I2,F} <: AbstractDarkEnergy
     Ω::T            # realised Ω today
     lnρ::I1               # x = ln a ↦ ln(ρ/ρ_c0)
     w_itp::I2             # x = ln a ↦ w(a)
+    field::F
 end
 ρ_over_ρc0(s::QuintessenceDE, a) = exp(s.lnρ(log(a)))
 w(s::QuintessenceDE, a) = s.w_itp(log(a))

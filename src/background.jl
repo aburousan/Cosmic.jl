@@ -411,15 +411,17 @@ function _solve_scf_history(V, dV, φ0, ρ_static, Ω_target; x_ini=log(1e-9), n
     end
     xs = range(x_ini, 0.0; length=npts)
     lnρ = zeros(eltype(sol.u[1]), length(xs))
-    wv = similar(lnρ)
+    wv, φs, speed = similar(lnρ), similar(lnρ), similar(lnρ)
     for (i, x) in enumerate(xs)
         φ, π = sol(x)
+        φs[i], speed[i] = φ, π
         kin = π^2 / 6
         pot = A * V(φ)
         lnρ[i] = log(kin + pot)
         wv[i] = (kin - pot) / (kin + pot)
     end
-    QuintessenceDE(exp(lnρ[end]), _smooth_table(xs, lnρ), _smooth_table(xs, wv))
+    QuintessenceDE(exp(lnρ[end]), _smooth_table(xs, lnρ), _smooth_table(xs, wv),
+        (φ=_smooth_table(xs, φs), speed=_smooth_table(xs, speed), dV=φ -> A * dV(φ)))
 end
 
 "ln a at which the mass (1/Mpc) of a field is `r` times H; `ρ` is the density of the universe in units of ρ_c0. Inf if that does not happen until a = 10."

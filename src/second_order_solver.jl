@@ -28,8 +28,8 @@ Perturbations are expanded as X = X̄ + X⁽¹⁾ + X⁽²⁾/2, and every solut
 curvature perturbation ℛ (first order) or per ℛ(k₁)ℛ(k₂) (second order).
 
 Scope: flat space, adiabatic scalar initial conditions, photons, baryons, cold dark matter,
-massless and massive neutrinos and a cosmological constant. Anything else is refused, not
-approximated.
+massless and massive neutrinos, and a cosmological constant or a scalar field with any w(a) on one side of -1.
+Anything else is refused, not approximated.
 """
 
 using LinearAlgebra: dot, Diagonal, eigen, SymTridiagonal, Symmetric, cholesky
@@ -42,6 +42,59 @@ const _RADAU_C = ((4 - sqrt(6)) / 10, (4 + sqrt(6)) / 10, 1.0)
 const _RADAU_A = [(88-7sqrt(6))/360 (296-169sqrt(6))/1800 (-2+3sqrt(6))/225
     (296+169sqrt(6))/1800 (88+7sqrt(6))/360 (-2-3sqrt(6))/225
     (16-sqrt(6))/36 (16+sqrt(6))/36 1/9]
+
+"""
+Dark energy with w ≠ -1 as the scalar field that has this w(a), at the same points as the other quantities: 8πG = 1 and
+ℒ = -ϵ(∂φ)²/2 - V with ϵ = -1 if w < -1. Its sound speed is 1. Empty for a cosmological constant.
+
+With U = ϵV the background obeys φ″ + 2ℋφ′ + a²U′(φ) = 0. The slopes of U follow from w(a) alone: with s = d ln φ′/d ln a and q = d ln ℋ/d ln a
+
+    a²U′ = -ℋφ′(s + 2),   a²U″ = ℋ²B,   a²U‴ = ℋ³(dB/d ln a + 2(q - 1)B)/φ′,   B = -(s + 2)(s + q - 2) - ds/d ln a.
+
+A field whose potential was given ([`QuintessenceDE`](@ref)) uses that potential, and may stand still or swing.
+"""
+struct DarkEnergyField{T}
+    ϵ::Float64
+    v::Matrix{T}                   # φ′
+    U1::Matrix{T}                  # a²U′, a²U″, a²U‴
+    U2::Matrix{T}
+    U3::Matrix{T}
+    r::Matrix{T}                   # φ_xx/φ_x and φ_xxx/φ_x with x = ln a
+    r2::Matrix{T}
+end
+DarkEnergyField(ϵ, v...) = DarkEnergyField{promote_type(eltype.(v)...)}(ϵ, v...)
+Base.isempty(f::DarkEnergyField) = isempty(f.v)
+
+function DarkEnergyField(c::Cosmology, xs::AbstractMatrix)
+    de = _fld_species(c)
+    de === nothing && return DarkEnergyField(1.0, ntuple(_ -> zeros(0, 0), 6)...)
+    slope(f, x) = ForwardDiff.derivative(f, x)
+    q(x) = slope(y -> log(ℋ(c, exp(y))), x)
+    table(ϵ, rows) = DarkEnergyField(ϵ, ntuple(i -> getindex.(rows, i), 6)...)
+    if de isa QuintessenceDE
+        H0, dV = Constants.H0_in_invMpc(c.h), de.field.dV
+        d2V(φ) = slope(dV, φ)
+        return table(1.0, map(xs) do x
+            φ, h, unit = de.field.φ(x), ℋ(c, exp(x)), 3 * (exp(x) * H0)^2
+            v = exp(x) * H0 * de.field.speed(x)
+            U1, U2, U3 = unit * dV(φ), unit * d2V(φ), unit * slope(d2V, φ)
+            pull = U1 / (h * v)
+            r = -(2 + q(x)) - pull
+            (v, U1, U2, U3, r, -slope(q, x) - (2 + q(x)) * r - pull * (2 - 2q(x)) - U2 / h^2)
+        end)
+    end
+    above(x) = 1 + w(de, exp(x))
+    ϵ = _value(above(0.0)) < 0 ? -1.0 : 1.0
+    all(x -> ϵ * _value(above(x)) > 1e-8, xs) || throw(ArgumentError(
+        "second order takes dark energy as a scalar field, and w(a) then has to stay on one side of -1"))
+    s(x) = 1 + slope(log ∘ (y -> ϵ * above(y)), x) / 2 - 3 / 2 * above(x)
+    B(x) = -(s(x) + 2) * (s(x) + q(x) - 2) - slope(s, x)
+    r(x) = s(x) - q(x)
+    table(ϵ, map(xs) do x
+        h, v = ℋ(c, exp(x)), exp(x) * Constants.H0_in_invMpc(c.h) * sqrt(3ϵ * above(x) * ρ_over_ρc0(de, exp(x)))
+        (v, -h * v * (s(x) + 2), h^2 * B(x), h^3 * (slope(B, x) + 2 * (q(x) - 1) * B(x)) / v, r(x), slope(r, x) + r(x)^2)
+    end)
+end
 
 "Background quantities at the collocation points `[stage, step]` and at the step ends."
 struct SecondOrderTimes{T,N<:NeutrinoTimes}
@@ -58,13 +111,15 @@ struct SecondOrderTimes{T,N<:NeutrinoTimes}
     ρb::Matrix{T}
     ρc::Matrix{T}
     cb²::Matrix{T}                 # baryon sound speed squared, the one of the first-order code
+    de::DarkEnergyField{T}
     ν::N                           # massive neutrinos
 end
 function SecondOrderTimes(x, h, xs, τ, a, rest...)
-    values = (τ, Base.front(rest)...)
-    T = promote_type(eltype.(values)...)
+    (values..., de, ν) = rest
+    T = promote_type(eltype(τ), eltype.(values)..., eltype(de.v))
     m(v) = convert(Matrix{T}, v)
-    SecondOrderTimes{T,typeof(last(rest))}(x, h, xs, m(τ), a, m.(Base.front(rest))..., last(rest))
+    field = DarkEnergyField{T}(de.ϵ, (m(getfield(de, n)) for n in fieldnames(DarkEnergyField)[2:end])...)
+    SecondOrderTimes{T,typeof(ν)}(x, h, xs, m(τ), a, m.(values)..., field, ν)
 end
 
 "Number type of the perturbations on these times."
@@ -77,7 +132,7 @@ function _start_time(bg::BackgroundCache, t::SecondOrderTimes)
     one1(v) = fill(float(v), 1, 1)
     SecondOrderTimes([x0], Float64[], one1(x0), one1(bg.η(x0)), one1(a), one1(bg.ℋ(x0)),
         one1(bg.κ̇(x0)), one1(w * bg.Ω.γ / a^2), one1(w * bg.Ω.ν / a^2), one1(w * bg.Ω.b / a),
-        one1(w * bg.Ω.c / a), one1(bg.c_s2(x0)),
+        one1(w * bg.Ω.c / a), one1(bg.c_s2(x0)), DarkEnergyField(bg.cosmo, one1(x0)),
         NeutrinoTimes(t.ν.nodes, x0, bg.η(x0), one1(x0), Float64[], one1(bg.ℋ(x0))))
 end
 
@@ -119,7 +174,7 @@ function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08
     three_H0² = 3 * H0^2
     SecondOrderTimes(edges, h, xs, f(bg.η), a, f(bg.ℋ), f(bg.κ̇),
         three_H0² * bg.Ω.γ ./ a .^ 2, three_H0² * bg.Ω.ν ./ a .^ 2,
-        three_H0² * bg.Ω.b ./ a, three_H0² * bg.Ω.c ./ a, f(bg.c_s2),
+        three_H0² * bg.Ω.b ./ a, three_H0² * bg.Ω.c ./ a, f(bg.c_s2), DarkEnergyField(c, xs),
         NeutrinoTimes(ν, edges[1], bg.η(edges[1]), xs, h, f(bg.ℋ)))
 end
 
@@ -145,12 +200,15 @@ struct HelicityLayout
     mE::Int
     mJ::Int
     mS::Int
+    # dark energy: the field χ = δφ and its momentum p, the perturbation of φ′(1-2Φ)^{3/2}/(1+2Ψ)^{1/2} (m = 0)
+    χ::Int
+    p::Int
     n::Int
 end
 
 _moment_slots(L::HelicityLayout) = (L.mE, L.mJ, L.mS)
 
-function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int; massive=false)
+function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int; massive=false, field=false)
     0 <= m <= min(lmax_I, lmax_E, lmax_N) - 2 && lmax_E >= 3 || throw(ArgumentError("hierarchy too short for m = $m"))
     n = 0
     block(lo, hi) = (i = n - lo + 1; n += hi - lo + 1; i)
@@ -165,7 +223,8 @@ function HelicityLayout(m::Int, lmax_I::Int, lmax_E::Int, lmax_N::Int; massive=f
     g = single(m <= 2)
     gdot = single(m == 2)
     mE, mJ, mS = single(massive && m == 0), single(massive && m <= 1), single(massive && m <= 2)
-    HelicityLayout(m, lmax_I, lmax_E, lmax_N, iI, iE, iB, iN, b0, b1, c0, c1, g, gdot, mE, mJ, mS, n)
+    χ, p = single(field && m == 0), single(field && m == 0)
+    HelicityLayout(m, lmax_I, lmax_E, lmax_N, iI, iE, iB, iN, b0, b1, c0, c1, g, gdot, mE, mJ, mS, χ, p, n)
 end
 
 """
@@ -186,6 +245,12 @@ function _metric_rows!(U, L::HelicityLayout, k, t::SecondOrderTimes, i, j)
         φ̇[L.g] -= k^2 / (3ℋ)
         for (v, ρ) in ((L.iI, ργ), (L.iN, ρν), (L.b0, ρb), (L.c0, ρc), (L.mE, 1.0))
             v == 0 || (φ̇[v] -= ρ / (6ℋ))
+        end
+        if L.χ != 0
+            f = t.de
+            φ̇[L.χ] -= f.ϵ * f.U1[i, j] / (6ℋ)
+            φ̇[L.p] -= f.ϵ * f.v[i, j] / (6ℋ)
+            φ̇[L.g] -= f.ϵ * f.v[i, j]^2 / (2ℋ)
         end
     elseif L.m == 1
         U[L.g, 1] = -2ℋ
@@ -276,6 +341,16 @@ function _so_operator!(A::Matrix, U, L::HelicityLayout, k, t::SecondOrderTimes, 
         A[L.b0, L.b1] -= k / 3
         A[L.b1, L.b0] += 3k * t.cb²[i, j]                # pressure gradient
         A[L.c0, L.c1] -= k / 3
+        if L.χ != 0
+            f = t.de
+            A[L.χ, L.p] += 1
+            A[L.χ, L.g] += 3f.v[i, j]
+            row!(L.χ, ψ, f.v[i, j])
+            A[L.p, L.p] -= 2ℋ
+            A[L.p, L.χ] -= k^2 + f.U2[i, j]
+            A[L.p, L.g] += 3f.U1[i, j]
+            row!(L.p, ψ, -f.U1[i, j])
+        end
     elseif m == 1
         ω̇ = view(U, :, 1)
         row!(L.g, ω̇, 1)
@@ -341,8 +416,8 @@ struct FirstOrderModes{T}
     f0::Array{T,4}                  # the same at the starting time, `[v, ik, 1, 1]`
 end
 
-const _FO_φ, _FO_ψ, _FO_φ̇, _FO_δb, _FO_δe, _FO_vb, _FO_δc, _FO_vc, _FO_vγ, _FO_ρd = 1:10
-const _FO_HEAD = 10
+const _FO_φ, _FO_ψ, _FO_φ̇, _FO_δb, _FO_δe, _FO_vb, _FO_δc, _FO_vc, _FO_vγ, _FO_ρd, _FO_χ, _FO_p = 1:12
+const _FO_HEAD = 12
 """
 Slots of I_ℓ, E_ℓ and N_ℓ (ℓ = 0:lmax) after the scalar variables, then F_ℓ and its slope DF_ℓ for each of the
 `nodes` of the massive neutrinos, from `M` on.
@@ -357,8 +432,8 @@ function _neutrino_fraction(bg, ν::NeutrinoNodes)
     ρν / (w * bg.Ω.γ + ρν)
 end
 
-"Adiabatic initial state of a first-order mode, per unit ℛ (Ma & Bertschinger eq. 98)."
-function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes)
+"Initial state of a first-order mode: adiabatic per unit ℛ (Ma & Bertschinger eq. 98), or an isocurvature mode of `solve_perturbations`."
+function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes, ic=:adiabatic)
     ν = t.ν.nodes
     fν = _neutrino_fraction(bg, ν)
     τ = bg.η(t.x[1])
@@ -371,12 +446,33 @@ function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes)
     y[L.iI+1] = y[L.iN+1] = 4u
     y[L.b1] = y[L.c1] = 3u
     y[L.iN+2] = 2 / 3 * (k * τ)^2 * ψ
+    if ic !== :adiabatic
+        # leading order in the matter of this species, ωτ = ρ_X/ρ_r, for S = 1. In this gauge nothing is divided by k²
+        ωτ = (ic === :cdi ? t.ρc[1] : t.ρb[1]) / t.ργ[1] * (1 - fν)
+        e = 4fν / 15
+        φ, ψ = -ωτ * (1 + e) / (4 * (2 + e)), -ωτ * (1 - e) / (4 * (2 + e))
+        fill!(y, 0.0)
+        y[L.g] = φ
+        y[L.iI] = y[L.iN] = 4φ
+        y[L.c0], y[L.b0] = 3φ + (ic === :cdi), 3φ + (ic === :bi)
+        v = k * τ * (φ + ψ) / 2
+        y[L.iI+1] = y[L.iN+1] = 4v
+        y[L.b1], y[L.c1] = 3v, k * τ * ψ
+        y[L.iN+2] = 4 / 9 * (k * τ)^2 * (φ + ψ)
+    end
     for i in 1:length(ν)
         v = _speed(ν, i, exp(t.x[1]))
         ρ = ν.weight[i] * ν.q[i] / v / exp(2t.x[1])
         for (l, slot) in enumerate(_moment_slots(L))
             y[slot] -= ρ * v^(l - 1) * ν.d[i] / 4 * y[L.iN+l-1]
         end
+    end
+    if L.χ != 0
+        # the field of a region that is ahead by N = -δ_γ/4 in ln a
+        f = DarkEnergyField(bg.cosmo, fill(t.x[1], 1, 1))
+        N = -y[L.iI] / 4
+        y[L.χ] = f.v[1] / bg.ℋ(t.x[1]) * N
+        y[L.p] = f.v[1] * (f.r[1] * N - ψ - 3y[L.g])
     end
     y
 end
@@ -386,13 +482,13 @@ Integrate one first-order mode; returns the state at every collocation point `[v
 `nodes`, if given, receives F_ℓ and DF_ℓ of the massive neutrinos in the order of the slots from
 `M` on, see [`_first_order_slots`](@ref).
 """
-function _so_first_mode(L::HelicityLayout, k, bg, t::SecondOrderTimes; nodes=nothing)
+function _so_first_mode(L::HelicityLayout, k, bg, t::SecondOrderTimes; nodes=nothing, ic=:adiabatic)
     n, nt, ν = L.n, length(t.h), t.ν.nodes
     isempty(ν) == (L.mS == 0) || throw(ArgumentError("the layout and the times disagree on massive neutrinos"))
     T = _number(t)
     out = Array{T}(undef, n, 3, nt)
     M, A, U = zeros(T, 3n, 3n), zeros(T, n, n), zeros(T, n, 2, 3)
-    y = _so_first_initial(L, k, bg, t)
+    y = _so_first_initial(L, k, bg, t, ic)
     Z = zeros(T, 3n)
     top, nν = L.lmax_N, length(ν)
     N = nν == 0 ? nothing : NodeStep(T, 0, top, nν)
@@ -439,27 +535,31 @@ scalar state.
         E, S = L.mS == 0 ? (0.0, 0.0) : (y[L.mE], y[L.mS])
         ψ = y[L.g] - (t.ργ[i, j] * y[L.iI+2] + t.ρν[i, j] * y[L.iN+2] + S) / (5k^2) + qψ
         ρδ = t.ργ[i, j] * y[L.iI] + t.ρν[i, j] * y[L.iN] + t.ρb[i, j] * y[L.b0] + t.ρc[i, j] * y[L.c0] + E
+        if L.χ != 0
+            f, v = t.de, t.de.v[i, j]
+            ρδ += f.ϵ * (v * y[L.p] + 3v^2 * y[L.g] + f.U1[i, j] * y[L.χ])
+        end
         φ̇ = -ℋ * ψ - k^2 / (3ℋ) * y[L.g] - (ρδ + QTT) / (6ℋ)
     end
     ψ, φ̇
 end
 
 "3 × the momentum along the mode, 8πGa² Σ(ρ + P)θ/k, of all species."
-_momentum_dipole(y, L::HelicityLayout, t::SecondOrderTimes, i, j) =
+_momentum_dipole(y, L::HelicityLayout, k, t::SecondOrderTimes, i, j) =
     t.ργ[i, j] * y[L.iI+1] + t.ρν[i, j] * y[L.iN+1] + t.ρb[i, j] * y[L.b1] + t.ρc[i, j] * y[L.c1] +
-    (L.mJ == 0 ? 0.0 : y[L.mJ])
+    (L.mJ == 0 ? 0.0 : y[L.mJ]) + (L.χ == 0 ? 0.0 : 3k * t.de.ϵ * t.de.v[i, j] * y[L.χ])
 
 """
-    first_order_modes(bg, t; ks, lmax = 14, lmax_ν = 17, lmax_src = 9, with_δe = true)
+    first_order_modes(bg, t; ks, lmax = 14, lmax_ν = 17, lmax_src = 9, with_δe = true, ic = :adiabatic)
 
 First-order modes for the quadratic sources, on the collocation points of `t`.
 `with_δe` adds the perturbation of the free-electron density (`perturbed_recombination`);
 without it δ_e = δ_b.
 """
 function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14, lmax_ν=17,
-    lmax_src=9, with_δe=true)
+    lmax_src=9, with_δe=true, ic=:adiabatic)
     ν = t.ν.nodes
-    L = HelicityLayout(0, lmax, lmax, lmax_ν; massive=!isempty(ν))
+    L = HelicityLayout(0, lmax, lmax, lmax_ν; massive=!isempty(ν), field=!isempty(t.de))
     lmax_src <= min(lmax, lmax_ν) || throw(ArgumentError("lmax_src exceeds the hierarchy"))
     s = _first_order_slots(lmax_src, length(ν))
     nt = length(t.h)
@@ -474,7 +574,8 @@ function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14
         # velocity potentials: u = -k·v
         o[_FO_vb], o[_FO_vc] = -y[L.b1] / 3k, -y[L.c1] / 3k
         o[_FO_vγ] = -y[L.iI+1] / 4k
-        o[_FO_ρd] = _momentum_dipole(y, L, t, i, j)
+        o[_FO_ρd] = _momentum_dipole(y, L, k, t, i, j)
+        o[_FO_χ], o[_FO_p] = L.χ == 0 ? (0.0, 0.0) : (y[L.χ], y[L.p])
         for l in 0:lmax_src
             o[s.I+l] = y[L.iI+l]
             o[s.E+l] = l < 2 ? 0.0 : y[L.iE+l]
@@ -485,9 +586,9 @@ function first_order_modes(bg::BackgroundCache, t::SecondOrderTimes; ks, lmax=14
         Threads.@threads :greedy for ik in length(ks):-1:1
             k = ks[ik]
             nodes = zeros(T, s.n - s.M + 1, 3, nt)
-            Y = _so_first_mode(L, k, bg, t; nodes)
-            δe = with_δe ? _so_electron_density(L, Y, k, bg, t) : view(Y, L.b0, :, :)
-            y0 = _so_first_initial(L, k, bg, t)
+            Y = _so_first_mode(L, k, bg, t; nodes, ic)
+            δe = with_δe ? _so_electron_density(L, Y, k, bg, t, ic) : view(Y, L.b0, :, :)
+            y0 = _so_first_initial(L, k, bg, t, ic)
             record!(view(f0, :, ik, 1, 1), y0, k, t0, 1, 1, y0[L.b0])
             for i in 1:length(ν), l in 0:lmax_src
                 N0 = l <= 2 ? y0[L.iN+l] : 0.0
@@ -507,9 +608,9 @@ end
 δ_e = δn_e/n_e of one first-order mode at the collocation points. The inputs of the
 recombination equations are read between the points with the collocation polynomial.
 """
-function _so_electron_density(L::HelicityLayout, Y, k, bg, t::SecondOrderTimes)
+function _so_electron_density(L::HelicityLayout, Y, k, bg, t::SecondOrderTimes, ic=:adiabatic)
     nt = length(t.h)
-    y0 = _so_first_initial(L, k, bg, t)
+    y0 = _so_first_initial(L, k, bg, t, ic)
     fb = Ω_b(bg.cosmo) / (Ω_b(bg.cosmo) + Ω_c(bg.cosmo))
     pick(y, ψ, φ̇) = (y[L.b0], k * y[L.b1] / 3, y[L.iI], ψ, φ̇, fb * y[L.b0] + (1 - fb) * y[L.c0])
     V = Array{eltype(Y)}(undef, 6, 4, nt)             # values at 0, c₁, c₂, 1 of every step
@@ -729,9 +830,9 @@ _spin_product_terms(Lmax, lmax, m) =
      if (leg == 1 ? l1 : l2) >= 2 && abs(l1 - l2) <= L <= l1 + l2 && (m > 0 || iseven(L + l1 + l2))]
 
 "First-order variables of both legs at one collocation point, `[t, v]`."
-function _read_legs!(g1, g2, s::TriangleSet, f::Array{<:Real,4}, i, j)
-    @inbounds for v in axes(f, 1)
-        for (g, index, weight) in ((g1, s.index1, s.weight1), (g2, s.index2, s.weight2))
+function _read_legs!(g1, g2, s::TriangleSet, f1::Array{<:Real,4}, f2, i, j)
+    @inbounds for v in axes(f1, 1)
+        for (g, f, index, weight) in ((g1, f1, s.index1, s.weight1), (g2, f2, s.index2, s.weight2))
             @simd for q in axes(g, 1)
                 g[q, v] = weight[1, q] * f[v, index[1, q], i, j] + weight[2, q] * f[v, index[2, q], i, j] +
                           weight[3, q] * f[v, index[3, q], i, j] + weight[4, q] * f[v, index[4, q], i, j]
@@ -759,6 +860,31 @@ tetrad term) and Q_SS[m]. Same expressions as `_einstein_quadratic_sources`.
     QTT, QSS
 end
 
+"""
+Products of two first-order fields in the equations of the dark energy field: in χ′, in p′, in 8πG a²δρ, and in three times the
+momentum along the mode. They follow from expanding
+
+    P = φ′B³/N,   P′ + 2ℋP = ∇·(NB∇φ) - a²NB³U′(φ),   a²ρ = ϵ[P²/(2B⁶) + (∇φ)²/(2B²) + a²U],   a²T_0i = ϵP∂ᵢφ/B⁴
+
+with N² = 1 + 2Ψ and B² = 1 - 2Φ.
+"""
+@inline function _field_products(q, s::TriangleSet, g1, g2, f::DarkEnergyField, i, j)
+    @inbounds begin
+        k1, k2 = s.k1[q], s.k2[q]
+        k1k2 = (s.k^2 - k1^2 - k2^2) / 2
+        φ1, φ2, ψ1, ψ2 = g1[q, _FO_φ], g2[q, _FO_φ], g1[q, _FO_ψ], g2[q, _FO_ψ]
+        χ1, χ2, p1, p2 = g1[q, _FO_χ], g2[q, _FO_χ], g1[q, _FO_p], g2[q, _FO_p]
+        v, U1, U2, U3 = f.v[i, j], f.U1[i, j], f.U2[i, j], f.U3[i, j]
+        mixed = ψ1 * φ2 + ψ2 * φ1
+        χ̇ = (ψ1 + 3φ1) * p2 + (ψ2 + 3φ2) * p1 + v * (-ψ1 * ψ2 + 3mixed + 15φ1 * φ2)
+        ṗ = -(ψ1 - φ1) * (k2^2 + k1k2) * χ2 - (ψ2 - φ2) * (k1^2 + k1k2) * χ1 -
+            U2 * (χ1 * (ψ2 - 3φ2) + χ2 * (ψ1 - 3φ1)) - U3 * χ1 * χ2 - U1 * (-ψ1 * ψ2 - 3mixed + 3φ1 * φ2)
+        ρ = f.ϵ * (p1 * p2 + 6v * (φ1 * p2 + φ2 * p1) + 24v^2 * φ1 * φ2 + (U2 - k1k2) * χ1 * χ2)
+        dipole = 3f.ϵ * ((p1 + 4v * φ1) * χ2 * s.ζ2[q] + (p2 + 4v * φ2) * χ1 * s.ζ1[q])
+    end
+    χ̇, ṗ, ρ, dipole
+end
+
 const _NO_COLLISION = zeros(0, 0)
 const _NO_POLARIZED_COLLISION = zeros(0, 0, 0)
 
@@ -767,7 +893,7 @@ const _NO_POLARIZED_COLLISION = zeros(0, 0, 0)
 
 Right-hand side of the second-order equations (dy/dτ) that is quadratic in first-order
 quantities, for every triangle: `S[v, t]`. `aux[t, :]` returns the quadratic part of Ψ and
-Q_TT, which are needed to rebuild the potentials from the state. `C[ℓ+1, t]`, if given, is the part of
+Q_TT with the products in the density of the dark energy, which are needed to rebuild the potentials from the state. `C[ℓ+1, t]`, if given, is the part of
 the quadratic collision term per unit optical depth that ends at a low multipole, see
 [`LineOfSightTimes`](@ref), and `CP[ℓ+1, t, 1:2]` that of the E and B modes.
 """
@@ -915,8 +1041,15 @@ function _so_sources!(S::Matrix, s::TriangleSet, L::HelicityLayout, g1, g2,
         if m <= 2
             QTT, QSS = _einstein_kernels(q, s, g1, g2, ℋ)
             ρ2 = 15 * s.t12[q] * (ρb * vb1 * vb2 + ρc * vc1 * vc2)
+            isempty(t.de) || (ρ2 += 15 * s.t12[q] * t.de.ϵ * g1[q, _FO_χ] * g2[q, _FO_χ])
             if m == 0
                 qψ = -3QSS / (2k^2) - ρ2 / (5k^2)
+                if L.χ != 0
+                    χ̇, ṗ, ρ, _ = _field_products(q, s, g1, g2, t.de, i, j)
+                    S[L.χ, q] = χ̇ + t.de.v[i, j] * qψ
+                    S[L.p, q] = ṗ - t.de.U1[i, j] * qψ
+                    QTT += ρ
+                end
                 qφ̇ = -ℋ * qψ - QTT / (6ℋ)
                 S[L.g, q] = qφ̇
                 S[L.iI, q] += 4qφ̇
@@ -950,7 +1083,8 @@ end
 """
 Second-order initial state deep in the radiation era and outside the horizon, for Gaussian
 primordial curvature (Pettinari §5.4, with the factor two of X⁽²⁾/2). Vectors and tensors
-start from zero: there are no primordial ones.
+start from zero: there are no primordial ones. Matter of the species X may have entropy of its own, ρ_X ∝ ρ_γ^{3/4}(1 + S_X) with
+Gaussian S_X. It weighs nothing yet.
 """
 function _so_initial!(Y, s::TriangleSet, L::HelicityLayout, g1, g2, t0::SecondOrderTimes, S, aux)
     fill!(Y, 0.0)
@@ -976,21 +1110,32 @@ function _so_initial!(Y, s::TriangleSet, L::HelicityLayout, g1, g2, t0::SecondOr
         φ = (1 + 0.4fν) * ψ - QB
         I0 = -2ψ + 8ψ1 * ψ2
         δR1, δR2 = g1[q, sl.I], g2[q, sl.I]
-        b0 = 0.75 * (I0 - δR1 * δR2 / 4)     # 1 + δ_M = (1 + δ_R)^(3/4)
-        δM1, δM2 = g1[q, _FO_δb], g2[q, _FO_δb]
+        # 1 + δ_X = (1 + δ_R)^(3/4) (1 + S_X)
+        matter(slot) = (x1 = g1[q, slot]; x2 = g2[q, slot];
+            0.75 * (I0 - δR1 * δR2 / 4 + δR1 * (x2 - 0.75δR2) + δR2 * (x1 - 0.75δR1)))
         u1, u2 = -s.ζ1[q] * v1, -s.ζ2[q] * v2
-        uδR, uδM = u1 * δR2 + u2 * δR1, u1 * δM2 + u2 * δM1
+        moved(slot) = u1 * g2[q, slot] + u2 * g1[q, slot]
+        uδR, uδb, uδc = u1 * δR2 + u2 * δR1, moved(_FO_δb), moved(_FO_δc)
         ζ1, ζ2 = s.ζ1[q], s.ζ2[q]
         QST = 2 * (2ψ1 * ψ2 * ℋ * (ζ1 + ζ2) - 2ψ1 * φ2 * ℋ * ζ1 - 2ψ2 * φ1 * ℋ * ζ2) +
               ζ1 / k1 * g1[q, _FO_ρd] * (ψ2 + φ2) / 3 + ζ2 / k2 * g2[q, _FO_ρd] * (ψ1 + φ1) / 3
-        u = (2k / ℋ * (ψ - QST / (2k * ℋ)) - 3ΩM * uδM - 4ΩR * uδR) / (3ΩM + 4ΩR)
+        u = (2k / ℋ * (ψ - QST / (2k * ℋ)) - (ρb * uδb + ρc * uδc) / ℋ^2 - 4ΩR * uδR) / (3ΩM + 4ΩR)
         Y[L.g, q] = φ
         Y[L.iI, q] = Y[L.iN, q] = I0
-        Y[L.b0, q] = Y[L.c0, q] = b0
+        Y[L.b0, q], Y[L.c0, q] = matter(_FO_δb), matter(_FO_δc)
         Y[L.iI+1, q] = Y[L.iN+1, q] = 4 * (u + uδR)
-        Y[L.b1, q] = Y[L.c1, q] = 3 * (u + uδM)
+        Y[L.b1, q], Y[L.c1, q] = 3 * (u + uδb), 3 * (u + uδc)
         Y[L.iI+2, q] = I2
         Y[L.iN+2, q] = 2 / 3 * (k * τ)^2 * ψ + QN2
+        if L.χ != 0
+            # the field of a region that is ahead by N = -ln(1 + δ_γ)/4 in ln a
+            f = t0.de
+            N1, N2, N = -δR1 / 4, -δR2 / 4, -(I0 - δR1 * δR2) / 4
+            r = f.r[1]
+            Y[L.χ, q] = f.v[1] / ℋ * (N + r * N1 * N2)
+            Y[L.p, q] = f.v[1] * (r * N + f.r2[1] * N1 * N2 - ψ - 3φ + 3 * (ψ1 * ψ2 + ψ1 * φ2 + ψ2 * φ1 + φ1 * φ2) -
+                                  r * (N1 * (ψ2 + 3φ2) + N2 * (ψ1 + 3φ1)))
+        end
     end
     Y
 end
@@ -999,10 +1144,10 @@ end
     _so_evolve(L, s, fo, bg, t; observe)
 
 Integrate all triangles of `s` through all steps. `observe(j, i, Y, aux, g1, g2, C)` is called
-at every collocation point with the state `Y[v, triangle]`.
+at every collocation point with the state `Y[v, triangle]`. The second leg is read from `fo2`.
 """
 function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderModes, bg,
-    t::SecondOrderTimes; from=1, stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0,
+    t::SecondOrderTimes; from=1, stop=length(t.h), lmax_src=s.lmax - 1, lmax_los=0, fo2=fo,
     CP=[_NO_POLARIZED_COLLISION for _ in 1:3])
     n, nt, ν = L.n, length(s.k1), t.ν.nodes
     slots = _first_order_slots(s.lmax, length(ν))
@@ -1016,7 +1161,7 @@ function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderMo
         # the light that the second-order Thomson term scatters has no such helicity: only products are left
         for j in from:stop
             for i in 1:3
-                _read_legs!(g1[i], g2[i], s, fo.f, i, j)
+                _read_legs!(g1[i], g2[i], s, fo.f, fo2.f, i, j)
                 _so_sources!(S[i], s, L, g1[i], g2[i], t, i, j; aux=aux[i], C=C[i], CP=CP[i], lmax_src)
                 observe(j, i, view(Z, 1:n, :), aux[i], g1[i], g2[i], C[i])
             end
@@ -1025,7 +1170,7 @@ function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderMo
     end
     M, A, U = zeros(T, 3n, 3n), zeros(T, n, n), zeros(T, n, 2, 3)
     t0 = _start_time(bg, t)
-    _read_legs!(g1[1], g2[1], s, fo.f0, 1, 1)
+    _read_legs!(g1[1], g2[1], s, fo.f0, fo2.f0, 1, 1)
     _so_sources!(S[1], s, L, g1[1], g2[1], t0, 1, 1; aux=aux[1], lmax_src)
     _so_initial!(y, s, L, g1[1], g2[1], t0, S[1], aux[1])
     # without a metric of this helicity the massive neutrinos have no effect
@@ -1036,7 +1181,7 @@ function _so_evolve(observe, L::HelicityLayout, s::TriangleSet, fo::FirstOrderMo
     N === nothing || _initial_nodes!(G, s, view(y, L.iN+L.m:L.iN+2, :), g1[1], g2[1], ν; slot=slots.N)
     for j in 1:stop
         for i in 1:3
-            _read_legs!(g1[i], g2[i], s, fo.f, i, j)
+            _read_legs!(g1[i], g2[i], s, fo.f, fo2.f, i, j)
             _so_sources!(S[i], s, L, g1[i], g2[i], t, i, j; aux=aux[i], C=C[i], CP=CP[i], lmax_src)
             N === nothing || _node_sources!(SG[i], s, N, g1[i], g2[i], t.ν, t.ℋ[i, j], i, j, aux[i];
                 first=slots.M, lmax_src)
@@ -1076,8 +1221,8 @@ end
 function _so_check_cosmology(c::Cosmology, rec::RecombinationSolution)
     iszero(spatial_curvature_K(c)) || throw(ArgumentError(
         "second order is formulated for flat space: with curvature the modes do not combine as k₁ + k₂ = k"))
-    _dcdm_params(c) === nothing && _fld_species(c) === nothing && rec.dm === nothing ||
-        throw(ArgumentError("second order has photons, baryons, cold dark matter, neutrinos and Λ"))
+    _dcdm_params(c) === nothing && rec.dm === nothing ||
+        throw(ArgumentError("second order has photons, baryons, cold dark matter, neutrinos and dark energy"))
 end
 
 "First-order wavenumbers: logarithmic up to `dk/dlnk`, then linear."
@@ -1101,25 +1246,31 @@ Returns a named tuple of functions of time sampled at the step ends: `a`, `τ` [
 multipoles `I`, `E`, `B`, `N` as matrices `[ℓ+1, time]`, the matter moments `b0, b1, c0, c1` and,
 for m = 0, `constraint`: the relative violation of the momentum constraint, an Einstein
 equation the solver does not use.
+
+`ic` is the kind of the two first-order waves, `:adiabatic`, or `:cdi` or `:bi` for entropy of the cold dark matter or the baryons. `ic = (:adiabatic, :cdi)`
+gives the response to one of each, per ℛ(k₁)S(k₂).
 """
 function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Real, k2::Real, k::Real;
     m::Int=0, lmax=14, lmax_ν=17, lmax_src=9, with_δe=true, dτ=1.5, early=0.08, τ_free=650.0,
-    growth=1.02, a_start=1e-8, nq=14)
+    growth=1.02, a_start=1e-8, nq=14, ic=:adiabatic)
     _so_check_cosmology(c, rec)
+    kinds = ic isa Symbol ? (ic, ic) : Tuple(ic)
+    length(kinds) == 2 && all(in((:adiabatic, :cdi, :bi)), kinds) || throw(ArgumentError(
+        "second order starts from :adiabatic, :cdi or :bi, or a pair of them, not $ic"))
     bg = BackgroundCache(c, rec)
     t = SecondOrderTimes(bg; a_start, dτ, early, τ_free, growth, nq)
     massive = !isempty(t.ν.nodes)
     # four nodes tight around each leg read it exactly at the leg itself
     ks = sort(unique(vcat([q .* [1.0, 1.0001, 1.0002, 1.0003] for q in (k1, k2)]...)))
-    fo = first_order_modes(bg, t; ks, lmax, lmax_ν, lmax_src, with_δe)
-    L = HelicityLayout(m, lmax, lmax, lmax_ν; massive)
+    fo, fo2 = (first_order_modes(bg, t; ks, lmax, lmax_ν, lmax_src, with_δe, ic=kind) for kind in kinds)
+    L = HelicityLayout(m, lmax, lmax, lmax_ν; massive, field=!isempty(t.de))
     s = TriangleSet(k, m, [k1], [k2], ks, lmax_src; lmax_los=massive ? 2 : 0)
     nt = length(t.h)
     T = eltype(fo.f)
     state = zeros(T, L.n, nt)
     Ψ, residual = zeros(T, nt), zeros(T, nt)
     _with_serial_blas() do
-        _so_evolve(L, s, fo, bg, t) do j, i, Y, aux, g1, g2, C
+        _so_evolve(L, s, fo, bg, t; fo2) do j, i, Y, aux, g1, g2, C
             i == 3 || return
             state[:, j] .= @view Y[:, 1]
             m == 0 || return
@@ -1130,7 +1281,9 @@ function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Re
             tri = SecondOrderTriangle(k1, k2, k)
             Q = _einstein_quadratic_sources(tri, q1, q2, t.ℋ[i, j], 0.0; a=1,
                 rho_dipole1=g1[1, _FO_ρd] / 3, rho_dipole2=g2[1, _FO_ρd] / 3).QST
-            terms = (2k * φ̇, 2k * t.ℋ[i, j] * ψ, -Q, -_momentum_dipole(view(Y, :, 1), L, t, i, j) / 3)
+            dipole = _momentum_dipole(view(Y, :, 1), L, k, t, i, j)
+            L.χ == 0 || (dipole += _field_products(1, s, g1, g2, t.de, i, j)[4])
+            terms = (2k * φ̇, 2k * t.ℋ[i, j] * ψ, -Q, -dipole / 3)
             residual[j] = sum(terms) / maximum(abs, terms)
         end
     end
@@ -1965,7 +2118,7 @@ function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::
     distance = τ0 .- los.τ
     weighted = [P .* Θ[X] for X in fields]
     for m in helicities, Z in fields
-        layout = HelicityLayout(m, lmax, lmax, lmax_ν; massive=!isempty(t.ν.nodes))
+        layout = HelicityLayout(m, lmax, lmax, lmax_ν; massive=!isempty(t.ν.nodes), field=!isempty(t.de))
         table = Z == 1 ? _projection_table(ℓs, _LMAX_LOS, qs, distance, m) :
                 _polarized_projection_table(ℓs, _LMAX_LOS, qs, distance, m)
         part = _project_kernel(ks, ℓs, qs, wq, hats, weighted, table, rs, wr;

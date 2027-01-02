@@ -501,21 +501,33 @@ function _tensor_time_grid(bg, kmax, refine)
     xs
 end
 
+"The primordial power of gravitational waves, as a function of k."
+function _tensor_primordial(c, r, n_t)
+    if r === nothing && c.primordial isa InflatonSpectrum
+        n_t === nothing || throw(ArgumentError("the potential fixes the tilt n_t as well: give r together with n_t to replace both"))
+        return k -> tensor_power(c.primordial, k)
+    end
+    r = something(r, 0.01)
+    r >= 0 || throw(ArgumentError("tensor-to-scalar ratio r must be nonnegative"))
+    A, tilt = r * primordial_power(c, c.k_pivot), something(n_t, -r / 8)
+    k -> A * (k / c.k_pivot)^tilt
+end
+
 """
-    tensor_cmb_spectra(c, rec; r=0.01, n_t=-r/8, ...)
+    tensor_cmb_spectra(c, rec; r, n_t, ...)
 
 Primordial tensor CMB spectra. `backend` moves the projection to a GPU, as in
-[`cmb_spectra`](@ref), for flat space. `r` is the tensor-to-scalar ratio at `k_pivot`;
-the default tilt is the single-field consistency relation but can be supplied
-independently. `mg` is modified gravity from [`stable_basis_solve`](@ref). The returned spectra are raw C_l in μK² and include primordial
+[`cmb_spectra`](@ref), for flat space. `r` is the tensor-to-scalar ratio at `k_pivot`, and
+the tilt is ``n_t = -r/8``, the relation of a single field, unless given. Without `r`, a cosmology whose scalar spectrum comes from
+[`inflaton_spectrum`](@ref) uses the gravitational waves of the same potential, and any other has r = 0.01. `mg` is modified gravity from [`stable_basis_solve`](@ref). The returned spectra are raw C_l in μK² and include primordial
 tensor TT, EE, BB, and TE (not lensing-generated scalar BB).
 """
 function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
-    r=0.01, n_t=-r / 8, lmax=300, nk=nothing, kmax=nothing, ℓs=nothing,
+    r=nothing, n_t=nothing, lmax=300, nk=nothing, kmax=nothing, ℓs=nothing,
     lmax_γ=35, lmax_ν=20, lmax_m=12, nq=10, refine_η=1.0, backend=nothing,
     mg::Union{Nothing,HorndeskiFunctions}=nothing)
 
-    r >= 0 || throw(ArgumentError("tensor-to-scalar ratio r must be nonnegative"))
+    power_t = _tensor_primordial(c, r, n_t)
     bg = BackgroundCache(c, rec)
     η0 = bg.η(0.0)
     # The E and B radial functions do not decay at large x (E → -j/2, B → j′/2), so EE and BB
@@ -554,7 +566,7 @@ function tensor_cmb_spectra(c::Cosmology, rec::RecombinationSolution;
         end
     end
 
-    w = [4π * r * c.A_s * (k / c.k_pivot)^n_t / k for k in ks] .* dk .* (c.Tcmb * 1e6)^2
+    w = [4π * power_t(k) / k for k in ks] .* dk .* (c.Tcmb * 1e6)^2
     TT, EE, BB, TE = _k_integral(w, ΔT, ΔT), _k_integral(w, ΔE, ΔE), _k_integral(w, ΔB, ΔB), _k_integral(w, ΔT, ΔE)
     TensorCMBSpectra(ℓlist, TT, EE, BB, TE)
 end

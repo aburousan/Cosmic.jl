@@ -464,8 +464,86 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         end
         @test_throws ArgumentError intrinsic_bispectrum(flat, rec; ℓmax=1000,
             ℓs=[2, 3, 4, 5, 6, 8, 10, 100, 500, 900, 950, 1000])
-        dynamic = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.0], w0=-0.9)
+        dynamic = cosmology(; h=0.6777, Ω_b=0.0483, Ω_c=0.2589, N_eff=3.04, m_ν=[0.0, 0.0, 0.0], w0=-0.9, wa=-0.5)
         @test_throws ArgumentError second_order_evolution(dynamic, recombination(dynamic), 0.1, 0.1, 0.1)
+    end
+
+    @testset "second order with isocurvature starts" begin
+        # a long wave of S_X is a universe with ρ_X(1 + S) at the same photon temperature, with its own clock: ε = ∫(Φ+Ψ)dτ, ruler and redshift
+        ω = (b=0.02242, c=0.1193)
+        function universe(db, dc)
+            h² = 0.6766^2 + ω.b * db + ω.c * dc
+            cosmology(h=sqrt(h²), Ω_b=ω.b * (1 + db) / h², Ω_c=ω.c * (1 + dc) / h², m_ν=Float64[], N_eff=3.044, Yp=0.2457)
+        end
+        k, long, e, when = 0.02, 2e-5, 0.01, (30.0, 200.0, 280.0, 350.0, 600.0)
+        function modes(c, ks, ic)
+            bg = BackgroundCache(c, recombination(c; reionization=no_reionization))
+            t = Cosmic.SecondOrderTimes(bg; growth=1.02)
+            Cosmic.first_order_modes(bg, t; ks, ic, with_δe=false).f[:, :, 3, :], t.τ[3, :]
+        end
+        function at(y, τ, T)
+            i = clamp(searchsortedfirst(τ, T), 3, length(τ) - 1)
+            sum(y[a] * prod((T - τ[b]) / (τ[a] - τ[b]) for b in i-2:i+1 if b != a) for a in i-2:i+1)
+        end
+        c = universe(0, 0)
+        r = recombination(c; reionization=no_reionization)
+        sl = Cosmic._first_order_slots(9)
+        plain, τ0 = modes(c, [k], :adiabatic)
+        for (ic, db, dc) in ((:cdi, 0, e), (:bi, e, 0))
+            s = second_order_evolution(c, r, k, long, k; ic=(:adiabatic, ic))
+            waves, τ = modes(c, long .* [1, 1.0001, 1.0002, 1.0003], ic)
+            φ, ψ, δγ = waves[Cosmic._FO_φ, 1, :], waves[Cosmic._FO_ψ, 1, :], waves[sl.I, 1, :]
+            ahead = cumsum([0; (φ[2:end] .+ ψ[2:end] .+ φ[1:end-1] .+ ψ[1:end-1]) .* diff(τ) ./ 2])
+            (more, τ₊), (less, τ₋) = modes(universe(db, dc), [k], :adiabatic), modes(universe(-db, -dc), [k], :adiabatic)
+            for T in when
+                j = argmin(abs.(s.τ .- T))
+                x = s.τ[j]
+                known(v, own) = (at(more[v, 1, :], τ₊, x) - at(less[v, 1, :], τ₋, x)) / 2e + own * at(plain[v, 1, :], τ0, x) +
+                                ahead[j] * (at(plain[v, 1, :], τ0, x + 0.5) - at(plain[v, 1, :], τ0, x - 0.5))
+                @test s.Φ[j] ≈ known(Cosmic._FO_φ, -2φ[j]) atol = 2e-4
+                @test s.Ψ[j] ≈ known(Cosmic._FO_ψ, 2ψ[j]) atol = 2e-4
+                @test s.I[1, j] ≈ known(sl.I, δγ[j]) atol = 3e-3
+                @test s.I[3, j] ≈ known(sl.I + 2, δγ[j]) atol = 1e-2
+                @test s.c0[j] ≈ known(Cosmic._FO_δc, (ic === :cdi) + 0.75δγ[j]) atol = 2e-3
+                @test s.b0[j] ≈ known(Cosmic._FO_δb, (ic === :bi) + 0.75δγ[j]) atol = 2e-2
+            end
+        end
+        for ic in (:cdi, (:cdi, :bi))
+            # the start values are the leading order in ρ_m/ρ_r, which is forgotten as 1/a²
+            s, earlier = (second_order_evolution(c, r, 0.05, 0.04, 0.03; ic, a_start) for a_start in (1e-8, 1e-9))
+            @test maximum(abs, s.constraint[s.a.>1e-5]) < 3e-5
+            @test s.Φ[end] ≈ earlier.Φ[end] rtol = 1e-6
+        end
+        @test_throws ArgumentError second_order_evolution(c, r, 0.05, 0.04, 0.03; ic=:niv)
+    end
+
+    @testset "second order with other dark energy" begin
+        C = Cosmic
+        universe(; kw...) = cosmology(; m_ν=Float64[], N_eff=3.044, kw...)
+        for u in (universe(w0=-0.8), universe(w0=-1.2), universe(w0=-0.9, wa=0.15))
+            rec = recombination(u; reionization=no_reionization)
+            bg = BackgroundCache(u, rec)
+            # the field at first order is the fluid of solve_perturbations with sound speed 1
+            t = C.SecondOrderTimes(bg; growth=1.02)
+            f = C.first_order_modes(bg, t; ks=[3e-4, 3e-3])
+            for (i, k) in enumerate(f.k)
+                p = solve_perturbations(u, bg, k; reltol=1e-9)
+                metric = C._metric_evaluator(p)
+                @test f.f[C._FO_φ, i, 3, end] ≈ metric(p.sol(0.0), 0.0)[1] rtol = 1e-5
+            end
+            # an Einstein equation that the solver does not use; each product of the field enters it
+            for (k1, k2, k) in ((2e-4, 3e-4, 2.5e-4), (0.01, 0.012, 0.008))
+                s = second_order_evolution(u, rec, k1, k2, k)
+                @test maximum(abs, s.constraint[s.a.>0.05]) < (k < 1e-3 ? 1e-7 : 3e-5)
+            end
+        end
+        # a field in a given potential stands still at first
+        u = universe(V_scf=φ -> exp(-0.8φ), dV_scf=φ -> -0.8exp(-0.8φ))
+        s = second_order_evolution(u, recombination(u; reionization=no_reionization), 2e-4, 3e-4, 2.5e-4)
+        @test maximum(abs, s.constraint[s.a.>0.05]) < 1e-6
+        today(w) = (u = universe(w0=w); second_order_evolution(u, recombination(u; reionization=no_reionization), 5e-4, 6e-4, 4e-4).Φ[end])
+        @test ForwardDiff.derivative(today, -0.8) ≈ (today(-0.79) - today(-0.81)) / 0.02 rtol = 2e-3
+        @test today(-0.9999) ≈ today(-1.0) rtol = 1e-3
     end
 
     @testset "second order with massive neutrinos" begin
@@ -1553,6 +1631,12 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         # the computed spectrum must flow through primordial_power
         ci = cosmology(m_ν=Float64[], Yp=0.24568, primordial=s)
         @test Cosmic.primordial_power(ci, 0.05) ≈ s.A_s rtol = 1e-6
+
+        # the gravitational waves come from the same potential
+        @test Cosmic._tensor_primordial(ci, nothing, nothing)(0.03) ≈ tensor_power(s, 0.03)
+        @test Cosmic._tensor_primordial(ci, 0.1, nothing)(0.05) ≈ 0.1 * s.A_s rtol = 1e-6
+        @test Cosmic._tensor_primordial(cf, 0.1, 0.0)(0.05) ≈ 0.1 * feat(0.05)
+        @test_throws ArgumentError Cosmic._tensor_primordial(ci, nothing, 0.0)
 
         # EFT sound speed: Δ²_ζ = H²/(8π²εc_s) at leading order, so constant
         # c_s = 0.5 doubles A_s and halves r (up to O(ε) slow-roll corrections
@@ -2768,6 +2852,48 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
             @test_throws ArgumentError axion_density(c; bad...)
         end
         @test_throws ArgumentError axion_isocurvature(c; m_a=1e-6, θ=1.0, H_inf=1e14)
+        @test_throws ArgumentError axion_isocurvature(c; m_a=1e-6, θ=3.0, H_inf=1e8)          # more than all the dark matter
+        @test_throws ArgumentError axion_isocurvature(c; m_a=1e-6, θ=1e-6, H_inf=1e10)        # fluctuations wider than the angle
+        @test_throws ArgumentError axion_density(c; m_a=1e-20, θ=1.0, f_a=1e17, mass=T -> 2.0)
+        # a tiny angle only scales the solution, and the derivatives are those of the differences
+        @test axion_density(c; m_a=1e-6, θ=1e-14) ≈ 1e-22 * axion_density(c; m_a=1e-6, θ=1e-3) rtol = 1e-6
+        g(m) = axion_density(c; m_a=m, θ=1.0)
+        @test ForwardDiff.derivative(g, 1e-6) ≈ (g(1.001e-6) - g(0.999e-6)) / 2e-9 rtol = 1e-4
+        top(θ) = axion_density(c; m_a=1e-5, θ)
+        @test ForwardDiff.derivative(top, π - 1e-3) ≈ (top(π - 1e-3 + 1e-6) - top(π - 1e-3 - 1e-6)) / 2e-6 rtol = 1e-3
+    end
+
+    @testset "sterile neutrinos made by oscillations" begin
+        C = Cosmic
+        # collisions of massless particles with Boltzmann statistics can be done by hand: Γ = (8/3π) G_F² p ρ-weighted cross sections
+        rule, y = C._gauss_rule(16), 3.0
+        unit = 8 / (3π) * 6 / (2π^2) * y
+        @test C._sterile_cut(y, 0.0, 0.0, 0.0, :self, rule; classical=true) ≈ (2 + 4 / 3) * unit rtol = 1e-6
+        L, R = -0.273, 0.233
+        @test C._sterile_cut(y, 0.0, 0.0, 0.0, :scatter, rule, L, R; classical=true) ≈ 8 / 3 * (L^2 + R^2) * unit rtol = 1e-6
+        @test C._sterile_cut(y, 0.0, 0.0, 0.0, :pair, rule, L, R; classical=true) ≈ 2 / 3 * (L^2 + R^2) * unit rtol = 1e-6
+        # an excess of ν_μ at 10 MeV, where muons are gone, stays in the neutrinos: ξ = 6 n/T³
+        @test C._sterile_bath(10.0, 2, :entropy).xi ≈ 6 rtol = 3e-3
+
+        c = cosmology(Yp=0.2457)
+        Y = 9e-5
+        o = sterile_neutrinos(c; m=7.115, sin2_2θ=8e-12, flavor=:μ, asymmetry=Y)
+        # the asymmetry goes into the sterile neutrinos and nowhere else
+        @test o.asymmetry + sum(o.weights .* (o.f .- o.fbar)) ≈ Y rtol = 1e-8
+        @test all(0 .<= o.f .<= 0.5) && sum(o.weights .* o.f) > 1000sum(o.weights .* o.fbar)
+        fine = sterile_neutrinos(c; m=7.115, sin2_2θ=8e-12, flavor=:μ, asymmetry=Y, nq=1024, nt=8000)
+        @test o.Ωh2 ≈ fine.Ωh2 rtol = 1e-3
+        # without an asymmetry the yield is proportional to the mixing, and both signs are alike
+        a, b = (sterile_neutrinos(c; m=7.0, sin2_2θ=s) for s in (1e-10, 2e-10))
+        @test b.Ωh2 ≈ 2a.Ωh2 rtol = 1e-3
+        @test a.f ≈ a.fbar
+        @test ForwardDiff.derivative(s -> sterile_neutrinos(c; m=7.0, sin2_2θ=s * 1e-10).Ωh2, 1.0) ≈ a.Ωh2 rtol = 1e-3
+        # the spectrum goes on into the perturbations
+        u = cosmology(; o.cosmology_args..., Ω_c=Ω_c(c) - o.cosmology_args.Ω_wdm)
+        @test Ω_m(u) ≈ Ω_m(c) rtol = 1e-3
+        @test sterile_neutrinos(c; m=7.0, sin2_2θ=0.0).Ωh2 == 0
+        @test_throws ArgumentError sterile_neutrinos(c; m=-7.0, sin2_2θ=1e-10)
+        @test_throws ArgumentError sterile_neutrinos(c; m=7.0, sin2_2θ=1e-10, flavor=:x)
     end
 
     FULL_TESTS && @testset "photons put into the spectrum" begin
@@ -2873,9 +2999,98 @@ const FULL_TESTS = get(ENV, "COSMIC_TEST_FULL", "true") == "true"
         @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=1e-3)
         @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=-1e-25)
         @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=1e-25, Ω_dcdm_ini=0.01, Γ_dcdm=100.0)
+        # the swings beyond the cutoff lie between the nodes of a thin grid
+        c = cosmology(; base..., Ω_c=0.2107, Ω_axion=0.05, m_axion=1e-24)
+        r = recombination(c)
+        P, fine = matter_power_spectrum(c, r; kmin=0.8, kmax=3.0), matter_power_spectrum(c, r; kmin=0.8, kmax=3.0, nk=120)
+        @test all(k -> isapprox(power(P, k), power(fine, k); rtol=3e-4), 1.0:0.05:2.8)
         g = ForwardDiff.derivative(m -> δ_matter_comoving(mode(cosmology(; base..., Ω_c=0.2107, Ω_axion=0.05, m_axion=m * 1e-26), 0.1), 1.0), 1.0)
         d(m) = δ_matter_comoving(mode(cosmology(; base..., Ω_c=0.2107, Ω_axion=0.05, m_axion=m * 1e-26), 0.1; reltol=1e-10, abstol=1e-13), 1.0)
         @test g ≈ (d(1.01) - d(0.99)) / 0.02 rtol = 1e-2
+    end
+
+    FULL_TESTS && @testset "distortions over the sky" begin
+        C = Cosmic
+        c = cosmology()
+        r = recombination(c)
+        bg = BackgroundCache(c, r)
+        sight = range(log(C._SOURCE_A_MIN), 0.0; length=1500)
+        function prepare(heat; nx=128, z_start=4e6, sources=(;))
+            xs = vcat(range(-log1p(z_start), first(sight); length=301)[1:end-1], sight)
+            grid = C.thermalization_grid(c, r; nx)
+            n = searchsortedlast(xs, -log1p(100.0))
+            xs, C._mean_distortion(c, r, bg, grid, xs[1:n]; sources, heat), C._reading(grid)
+        end
+        mode(k, xs) = solve_perturbations(c, bg, k; lmax_γ=35, lmax_ν=32, a_start=exp(xs[1]))
+
+        # A wave longer than the horizon only puts a region ahead in time, whatever heats it: F₀ = (D Δn - S) δ_b/3
+        decay(z) = 2e-13 * z / 1e4 / (1 + (z / 1e5)^2)
+        for heat in (z -> 0.0, decay)
+            xs, m, read = prepare(heat)
+            i = searchsortedlast(xs, -log1p(4000.0))
+            p = mode(2e-5, xs)
+            o = C._distortion_sources(c, bg, p, xs[1:i], m, read, i + 1, 1; f_NL=0.0, lmax=12)
+            g = bg.κ̇(xs[i]) * exp(-optical_depth(r, exp(-xs[i]) - 1))
+            clock(j) = read * (m.DΔn[:, j] .- m.S[:, j]) .* p.sol(xs[j])[3] / 3
+            # what reaches us is F₀, and its change since the last scattering
+            change = (clock(i + 1) .- clock(i - 1)) ./ (xs[i+1] - xs[i-1]) .* bg.ℋ(xs[i]) / bg.κ̇(xs[i])
+            @test o[1:2, 1, 1] ./ g ≈ clock(i) .+ change rtol = 1e-3
+        end
+
+        # heat so early that it is thermalized makes a hotter blackbody, which is no distortion anywhere on the sky
+        none = (silk=false, cooling=false, nuclear=false)
+        pulse(z0) = z -> 1e-6 * exp(-log(z / z0)^2 / 0.005) / (z * sqrt(0.005π))
+        sky(z0) = ((xs, m, read) = prepare(pulse(z0); z_start=6e6, sources=none);
+            C._distortion_sources(c, bg, mode(1e-3, xs), xs, m, read, searchsortedlast(xs, -log1p(600.0)), 1500; f_NL=0.0, lmax=12))
+        early, late = sky(5e6), sky(1e4)
+        @test maximum(abs, early[1:2, :, 1]) < 2e-3 * maximum(abs, late[1:2, :, 1])
+
+        # the response to a hotter place, against the full collision term of large_distortion
+        xs = collect(range(-log1p(3e6), -log1p(3e4); length=200))
+        grid = C.thermalization_grid(c, r; nx=256, xmax=22.0)
+        m = C._mean_distortion(c, r, bg, grid, xs; sources=(;), heat=z -> 0.0)
+        op, x, z = C._PhotonCollisions(grid.x), grid.x, 3e4
+        ions, θ = C._ion_densities(c, r, z), C._theta_gamma(c, z)
+        G = @. x * exp(x) / expm1(x)^2
+        weight, E = C.ExactComptonOperator(x).eweight, sum(op.vol .* x ./ expm1.(x))
+        depth = bg.κ̇(xs[end]) / bg.ℋ(xs[end])
+        Q = sum(weight .* (m.S[:, end] .- m.electrons[:, end])) / depth * E / sum(weight ./ expm1.(x))
+        function collided(Θ, ε)                       # ε times the distortion, 10⁴ times larger than in the sky, at the temperature 1 + Θ
+            n = 1 ./ expm1.(x ./ (1 + Θ)) .+ ε * 1e4 .* (m.Δn[:, end] .+ Θ .* m.DΔn[:, end])
+            K(y, β) = C._K_bremsstrahlung(ions, θ / β, c.Tcmb * (1 + z) / β, y)
+            rate(β) = C._collisions!(zeros(length(x)), nothing, op, log1p.(1 ./ n), β, θ, K)
+            gain(β) = sum(x .* rate(β)) - ε * 1e4 * Q * (1 + Θ)^4
+            β = 1 / (1 + Θ)
+            for _ in 1:8
+                β -= gain(β) / ((gain(β * (1 + 1e-6)) - gain(β * (1 - 1e-6))) / (2e-6β))
+            end
+            rate(β) ./ op.vol
+        end
+        mixed = (collided(1e-3, 1.0) .- collided(1e-3, -1.0) .- collided(-1e-3, 1.0) .+ collided(-1e-3, -1.0)) ./ 4e-3
+        linear = 1e4 .* (m.hot[:, end] .+ m.A[end] * m.DΔn[:, end]) ./ depth
+        @test x .^ 3 .* mixed ≈ x .^ 3 .* linear rtol = 1e-2
+
+        s = distortion_spectra(c, r; lmax=10, nx=(64, 96), steps=200, nη=1500)
+        f = distortion_spectra(c, r; lmax=10, nx=(64, 96), steps=200, nη=1500, f_NL=1.0)
+        cmb = cmb_spectra(c, r; lmax=10)
+        @test s.TT .* (c.Tcmb * 1e6)^2 ≈ cmb.TT rtol = 1e-3
+        mean = thermalization_distortions(c, r; nx=384, z_start=4e6, z_end=600.0)
+        @test s.mean.μ ≈ mean.μ rtol = 1e-2
+        # the large waves modulate the μ of the sound waves at last scattering; with the temperature sources of cmb_spectra
+        silk = thermalization_distortions(c, r; nx=256, z_start=4e6, z_end=600.0, sources=(cooling=false, nuclear=false)).μ
+        η0, kmax, η = bg.η(0.0), 2000 / bg.η(0.0), bg.η.(sight)
+        ks, _, dk = C._mode_grid(0.0, 1, η0, nothing, kmax)
+        solved = C._with_low_k(C._solve_k_grid(bg, r, kmax), ks, η0)
+        T = reduce(hcat, (C.source_function(c, bg, solve_perturbations(c, bg, k); nη=1500).S_T for k in solved))
+        seen = repeat([bg.κ̇(x) * exp(-optical_depth(r, exp(-x) - 1)) for x in sight], 1, length(solved))
+        index, weight = C._reading_rule(solved, ks)
+        bessel = C.BesselTable(f.ℓ, kmax * η0 * 1.02)
+        ΘT, Θμ = (C._project_flat(nothing, C.ProjectionSources(η, x, zero(x), zeros(1500, 0), index, weight), bessel, ks, η0)[1] for x in (T, seen))
+        @test f.μT .- s.μT ≈ -12 / 5 * silk .* C._k_integral([4π * primordial_power(c, k) / k for k in ks] .* dk, Θμ, ΘT) rtol = 0.02
+        @test_throws ArgumentError distortion_spectra(c, r; nx=(96, 64))
+        @test_throws ArgumentError distortion_spectra(c, r; f_NL=NaN)
+        curved = cosmology(Ω_k=0.01)
+        @test_throws ArgumentError distortion_spectra(curved, recombination(curved))
     end
 
     FULL_TESTS && @testset "large distortions" begin

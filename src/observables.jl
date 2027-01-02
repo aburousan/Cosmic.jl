@@ -129,7 +129,9 @@ function _matter_spectra(c, rec, zs, kinds; kmin, kmax, nk=nothing, lmax_γ=25, 
     _check_k_range(kmin, kmax)
     nk === nothing || nk >= 2 || throw(ArgumentError("nk must be at least 2"))
     bg = BackgroundCache(c, rec)
-    logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax)) :
+    # the cutoff of a light axion swings in k, and lies where the usual grid is thin
+    per_decade = get_species(c, LightAxion) === nothing ? 10.0 : 70.0
+    logk = nk === nothing ? log.(bao_k_grid(rec, kmin, kmax; per_decade)) :
            collect(range(log(kmin), log(kmax); length=nk))
     δm = zeros(promote_type(typeof(bg.κ̇(0.0) * bg.ℋ(0.0)), eltype(zs), typeof(_mg_one(mg))),
         length(logk), length(zs), length(kinds))

@@ -331,6 +331,15 @@ Below $10^(-20)$ eV the wave of an axion is as large as a galaxy, and matter on 
 #cell("lightaxion", fig: 74%)
 The field equation is solved for the background and for the fluctuations until the field swings a hundred times faster than the universe expands. Later both are averaged over the swings.
 
+== Sterile neutrinos
+
+A neutrino that feels only gravity is still made in the early universe if it mixes a little with the ordinary ones. With a lepton asymmetry the mixing passes through a resonance and much more is made.
+#func("sterile_neutrinos(c; m, sin2_2θ, flavor, asymmetry)")[
+  The spectrum and the density of a sterile neutrino of `m` keV, made between $10 thin #GeV$ and $10 thin #MeV$. `cosmology_args` puts it into a cosmology with its own spectrum.
+]
+#cell("sterile")
+The resonance is narrower than any practical grid of momenta, so it is integrated analytically over every cell.
+
 == Dark matter that scatters on baryons
 
 Dark matter that feels the protons is dragged along with the sound waves of the gas, and its small structures grow less:
@@ -410,6 +419,15 @@ If the release is not small, the spectrum changes the way in which light scatter
 ]
 #cell("large")
 
+== Distortions over the sky
+
+The distortion is not the same in every direction. Regions that are hotter or denser heat and cool at another rate, and motion and gravity shift their light.
+#func("distortion_spectra(c, r; lmax, f_NL, heat)")[
+  Spectra of $mu$ and $y$ over the sky, with each other and with the temperature and polarization. With `f_NL` the heat of the small waves follows the large waves. `heat(z)` is further heat that follows the dark matter.
+]
+#cell("sky", fig: 74%)
+The whole spectrum is solved for each wave, on a grid of frequencies, from $z = 4 times 10^6$ to today. The dip is a change of sign.
+
 // ======================================================================== 10
 = The cosmic infrared background
 
@@ -429,6 +447,9 @@ Gravity is not linear, so the CMB is a little non-Gaussian even if the universe 
 ]
 #cell("bispectrum")
 The equations contain all products of two first-order fields, recombination that runs faster in dense places, polarization, and the bending and delay of light on the way.
+
+Dark energy with another $w(a)$ is followed as a field, also at second order. `second_order_evolution` gives the waves themselves, and its two first-order waves can be of different kinds:
+#cell("kinds")
 
 // ======================================================================== 12
 = Derivatives and fits to data
@@ -489,7 +510,7 @@ Two kinds of checks stand behind the numbers in this manual.
 
 == What is not included
 
-- Second order works in flat space, with adiabatic starts and a cosmological constant.
+- Second order works in flat space, and the bispectrum is for adiabatic starts. Dark energy may have any $w(a)$ on one side of $-1$.
 - Light axions do not work together with modified gravity or decaying dark matter.
 - Graphics cards take over the projection of flat CMB spectra and the kernel of induced gravitational waves. The differential equations are solved on the processor.
 - An asymmetry between neutrinos and antineutrinos (`ξ_ν`, `ξ_νe`) acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.

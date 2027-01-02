@@ -79,11 +79,11 @@ Each step uses the result of the one before. If you change the neutrinos, the he
 | **First atoms** | HyRec-2020 and RECFAST, reionization, energy from dark matter, dark matter that scatters |
 | **Microwave background** | T, E, B, lensing, gravitational waves, vector modes, in flat and curved space |
 | **Matter** | linear and non-linear spectrum (HMcode, halofit, one loop), growth, halos |
-| **Dark matter** | relic density, axions from 10⁻³³ eV up, their isocurvature, smallest halos, warm dark matter |
+| **Dark matter** | relic density, axions from 10⁻³³ eV up, their isocurvature, smallest halos, warm dark matter, sterile neutrinos |
 | **Gravity** | Horndeski theories with stable functions, and gravitational waves with their own speed |
 | **Early universe** | inflation mode by mode, induced gravitational waves, primordial black holes |
 | **Second order** | intrinsic bispectrum of T and E and its bias on f_NL |
-| **More skies** | distortions of the CMB spectrum from heat and from photons, small or large; cosmic infrared background |
+| **More skies** | distortions of the CMB spectrum from heat and from photons, small or large, and their pattern on the sky; cosmic infrared background |
 | **Data** | Planck 2018, DESI and Pantheon+ likelihoods, fits with Hamiltonian Monte Carlo |
 | **For research** | exact derivatives of every result, multithreading, graphics cards for the heavy projections |
 
@@ -149,7 +149,7 @@ The [page on accuracy](docs/src/validation.md) has the details, and the tests re
 
 ## What is missing
 
-- Second order works in flat space, with adiabatic starts and a cosmological constant.
+- Second order works in flat space. It follows isocurvature waves too, but the bispectrum is for adiabatic ones.
 - The differential equations are solved on the processor. Graphics cards take over the projection of flat CMB spectra and the kernel of induced
   gravitational waves.
 - Light axions do not work together with modified gravity or decaying dark matter.
