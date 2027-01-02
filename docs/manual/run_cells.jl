@@ -9,10 +9,10 @@ update_theme!(fontsize=13, palette=(color=["#257de0", "#f47230", "#00b894", "#f2
     Lines=(linewidth=2,), Axis=(xgridcolor=(:black, 0.07), ygridcolor=(:black, 0.07), topspinevisible=false, rightspinevisible=false),
     Legend=(framevisible=false,))
 start = (i = findfirst(==("--from"), ARGS)) === nothing ? 1 : findfirst(x -> first(x) == ARGS[i+1], CELLS)
-only = (i = findfirst(==("--only"), ARGS)) === nothing ? nothing : split(ARGS[i+1], ",")
-results = start > 1 || only !== nothing ? JSON.parsefile("out/cells.json") : Dict{String,Any}()
+chosen = (i = findfirst(==("--only"), ARGS)) === nothing ? nothing : split(ARGS[i+1], ",")
+results = start > 1 || chosen !== nothing ? JSON.parsefile("out/cells.json") : Dict{String,Any}()
 for (n, (id, code)) in enumerate(CELLS)
-    (n < start || !(only === nothing || id in only)) && !(id in ("load", "tour")) && continue       # these two define what the others use
+    (n < start || !(chosen === nothing || id in chosen)) && !(id in ("load", "tour")) && continue       # these two define what the others use
     file = tempname()
     seconds = @elapsed value = open(io -> redirect_stdout(() -> include_string(Main, code, id), io), file, "w")
     figure = value isa Figure

@@ -8,7 +8,7 @@ function _standard_spectra()
     c = cosmology()
     rec = recombination(c)
     (; lensed_cmb_spectra(c, rec; lmax=2500)..., tensor=tensor_cmb_spectra(c, rec; r=0.01),
-        matter_power=matter_power_spectrum(c, rec))
+        matter_power=matter_power_spectrum(c, rec), distortion=thermalization_distortions(c, rec))
 end
 
 "How far the intrinsic bispectrum biases f_NL, for every ℓmax up to `ℓmax`. Needs a server, see [`intrinsic_bispectrum`](@ref)."
@@ -51,19 +51,26 @@ function generate_standard_results(; bias=false)
     _write_table("tensor.dat", "tensor_cmb_spectra for r = 0.01, C_l in muK^2", table(s.tensor, (:ℓ, :TT, :EE, :BB, :TE)))
     _write_table("matter.dat", "matter_power_spectrum at z = 0: ln(k Mpc) and the transfer function of delta",
         table(s.matter_power, (:logk, :δm)))
+    _write_table("distortion.dat", "thermalization_distortions: x = h nu / k T and the change of the photon occupation",
+        table(s.distortion, (:x, :Δn)))
     bias && _write_table("bias.dat", "fisher_fNL of intrinsic_bispectrum: bias on the local f_NL and its error, by l_max",
         _standard_bias())
     nothing
 end
 
 """
-    standard_results() -> (; cosmology, lensed, unlensed, tensor, matter_power)
+    standard_results() -> (; cosmology, lensed, unlensed, tensor, matter_power, distortion, fNL_bias)
 
-What the package gives for the default [`cosmology`](@ref), read from tables in a moment instead of computed in minutes. The objects are those that the functions return:
+What the package gives for the default [`cosmology`](@ref), read from tables in a moment instead of computed in minutes or,
+for `fNL_bias`, in six hours on a server. The objects are those that the functions return:
 
 - `lensed`, `unlensed`: `lensed_cmb_spectra(c, rec; lmax=2500)`
 - `tensor`: `tensor_cmb_spectra(c, rec; r=0.01)`; the spectra are proportional to r while the tilt is held
 - `matter_power`: `matter_power_spectrum(c, rec)`, for [`power`](@ref), [`σ8`](@ref), …
+- `distortion`: `x` and `Δn` of `thermalization_distortions(c, rec)`, the CMB spectrum minus a blackbody
+- `fNL_bias`: the bias of the intrinsic bispectrum on the local ``f_{\\rm NL}`` and the error `σ` of a noiseless sky with lensing variance, in T,
+  E and both, for every `ℓmax` from 2 to 2000; see [`fisher_fNL`](@ref). It was calculated once for ℓmax = 2000, and separate calculations for 100 and 200
+  differ from it by up to 0.012, because they place the multipoles differently
 
 For other parameters call the functions themselves: no table is scaled or interpolated to them.
 
@@ -71,6 +78,7 @@ For other parameters call the functions themselves: no table is scaled or interp
 s = standard_results()
 D_ℓ(s.lensed, :TT)
 power(s.matter_power, 0.1)
+s.fNL_bias.T[end]
 ```
 """
 function standard_results()
@@ -79,5 +87,7 @@ function standard_results()
     (; cosmology=c, lensed=LensedCMBSpectra(Int.(l.ℓ), l.TT, l.EE, l.TE, l.BB),
         unlensed=CMBSpectra(Int.(u.ℓ), u.TT, u.EE, u.TE, u.φφ, u.Tφ, u.Eφ),
         tensor=TensorCMBSpectra(Int.(t.ℓ), t.TT, t.EE, t.BB, t.TE),
-        matter_power=MatterPowerSpectrum(c, 0.0, m.logk, m.δm, TransferTable(m.logk, m.δm)))
+        matter_power=MatterPowerSpectrum(c, 0.0, m.logk, m.δm, TransferTable(m.logk, m.δm)),
+        distortion=_read_table("distortion.dat"),
+        fNL_bias=(b = _read_table("bias.dat"); merge(b, (; ℓmax=Int.(b.ℓmax)))))
 end

@@ -302,7 +302,8 @@ What checks it:
   the same μT, to 1% at ℓ = 2 and 0.2% at ℓ = 10. The short formula of the Sachs-Wolfe effect, ``-\frac{12}{25} f_{\rm NL}\,μ\,\frac{2πA_s}{ℓ(ℓ+1)}``, is 13% too large at ℓ = 2 and
   more at higher ℓ.
 
-Three things are not in it. Light of different temperatures mixes into a y of order ``Θ^2``, which is of second order in the fluctuations and larger than `yy` here, but has no correlation with T if
+Four things are not in it. All spectra contain what follows the large waves. The small waves also leave different amounts of heat in neighbouring places by chance, which adds to
+`μμ`, `yy` and `μy` but not to the correlations with T and E. Light of different temperatures mixes into a y of order ``Θ^2``, which is of second order in the fluctuations and larger than `yy` here, but has no correlation with T if
 the fluctuations are Gaussian. Hot gas in halos makes a much larger y later, see [`late_y_distortion`](@ref). And inside the horizon the heat of the sound waves is taken to follow
 the local age, which is exact for long waves only.
 

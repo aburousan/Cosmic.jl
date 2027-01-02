@@ -97,6 +97,7 @@ The results for the standard cosmology are stored in the package, for laptops an
 s = standard_results()
 D_ℓ(s.lensed, :TT)            # the CMB, without calculating it
 power(s.matter_power, 0.1)
+s.distortion.Δn               # the CMB spectrum minus a blackbody
 ```
 A table is used only for exactly these parameters. For any other universe everything is calculated.
 
@@ -443,10 +444,12 @@ Dust in galaxies absorbs starlight and shines in the infrared. The model puts ga
 
 Gravity is not linear, so the CMB is a little non-Gaussian even if the universe began perfectly Gaussian. This signal imitates primordial non-Gaussianity and has to be known to measure it.
 #func("intrinsic_bispectrum(c, r; ℓmax, polarization),  fisher_fNL(b)")[
-  The first solves the Einstein and Boltzmann equations at second order and returns the bispectrum. The second gives the bias `f_NL` on a measurement of the local shape and the error `σ`. Small `ℓmax` runs on a laptop. `ℓmax = 2000` needs a server and about an hour.
+  The first solves the Einstein and Boltzmann equations at second order and returns the bispectrum. The second gives the bias `f_NL` on a measurement of the local shape and the error `σ`. Small `ℓmax` runs on a laptop. `ℓmax = 2000` needs a server for about six hours.
 ]
 #cell("bispectrum")
 The equations contain all products of two first-order fields, recombination that runs faster in dense places, polarization, and the bending and delay of light on the way.
+`standard_results().fNL_bias` holds the values for every $ell_max$ up to 2000 in the standard cosmology, computed in advance:
+#cell("table", fig: 74%)
 
 Dark energy with another $w(a)$ is followed as a field, also at second order. `second_order_evolution` gives the waves themselves, and its two first-order waves can be of different kinds:
 #cell("kinds")
@@ -472,6 +475,10 @@ With exact derivatives a Fisher forecast is a few lines. The information in the 
 ]
 #cell("fit")
 `supernova_χ²`, `planck_lite_χ²` and `planck_lowℓ_χ²` are used in the same way, and the terms can be added. The data files are public and not part of the package.
+
+== Maps of the sky
+
+Cosmic.jl calculates spectra. Maps on the sphere are the work of #link("https://github.com/JuliaAstro/Healpix.jl")[Healpix.jl], which reads the files of Planck. `Examples/planck_map.jl` uses both: from two half-mission maps of SMICA and their mask to a power spectrum beside the prediction. Simulated skies come back from the same steps without a bias, to 0.1 to 0.4 % in every bin above $ell = 30$.
 
 == On a graphics card
 
@@ -507,6 +514,9 @@ Two kinds of checks stand behind the numbers in this manual.
 - As long as atoms are in equilibrium with the light, the number of free electrons follows from the Saha equation, to 1 part in $10^6$.
 - Matter that grows without pressure follows the growth equation, to 3 parts in $10^5$.
 - Halos of all masses together are as clustered as the matter they are made of.
+- A light axion of $10^(-28)$ eV gives the same matter spectrum when every swing of its field is followed until today, to 0.1 %.
+
+#figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5 % of the critical density, against the same universe with none.])
 
 == What is not included
 

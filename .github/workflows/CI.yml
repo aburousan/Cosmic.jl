@@ -29,7 +29,8 @@ jobs:
           - second_order
           - dark_matter early_universe
           - distortions
-          - matter inference
+          - matter
+          - inference
           - derivatives
         os:
           - ubuntu-latest

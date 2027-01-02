@@ -35,7 +35,27 @@ Against Table V of [DESI:2025zgx](@citet), with four chains of 1000 samples each
 | BAO + Pantheon+, w₀wₐ | w₀ | -0.888 ± 0.061 | -0.888 +0.055 -0.064 |
 | | wₐ | -0.19 ± 0.44 | -0.17 ± 0.46 |
 
-In the w₀wₐ fit 103 of the 4000 steps were divergent, so its tails are less certain than those of the other fits.
+The last fit was also done without a chain, by weighting independent draws with the likelihood: w₀ = -0.887 ± 0.061 and wₐ = -0.20 ± 0.44.
+
+If w₀ + wₐ is above 0, dark energy would rule the early universe, and the likelihood falls off a cliff. A sampler that runs into it reports divergences. The
+program therefore samples w₀ and w₀ + wₐ, with the cliff as the edge of the prior. The chain behind the table still sampled w₀ and wₐ themselves, and 103 of its 4000 steps
+were divergent; the numbers without a chain show that this did no harm.
+
+## Sky maps
+
+Cosmic.jl calculates spectra; maps on the sphere are the work of [Healpix.jl](https://github.com/JuliaAstro/Healpix.jl), which reads the files of Planck and does for Julia
+much of what healpy does for Python. `Examples/planck_map.jl` uses both. It reads the two half-mission maps of SMICA and their mask, takes the cross spectrum, undoes the
+mixing of multipoles by the mask, the beam and the pixels, and prints it beside the prediction. A few of its rows, in μK²:
+
+| ℓ | Planck map | Cosmic.jl | difference | scatter expected from one sky |
+|---|---|---|---|---|
+| 30 to 89 | 1676.7 | 1681.7 | -0.3% | 1.8% |
+| 210 to 269 | 5524.8 | 5552.3 | -0.5% | 0.9% |
+| 750 to 809 | 2404.4 | 2443.2 | -1.6% | 0.5% |
+| 1110 to 1169 | 1242.5 | 1246.5 | -0.3% | 0.4% |
+
+Twelve simulated skies sent through the same steps come back without a bias, to 0.1 to 0.4% in every bin above ℓ = 30. Between ℓ = 30 and 1000 the map is 0.7% lower than the default universe; the
+published band powers of Planck are (0.46 ± 0.19)% lower there, so most of this is the choice of the default parameters.
 
 ## Your own cosmology
 

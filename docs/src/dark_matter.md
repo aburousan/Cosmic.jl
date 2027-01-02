@@ -55,8 +55,8 @@ P = matter_power_spectrum(c, recombination(c))
 ```
 
 The field equation is solved for the background and for the perturbations until the field swings a hundred times faster than the universe expands. From there on both are
-averages over the swings: a fluid without pressure, whose waves have the exact beat frequency ``\sqrt{m^2+k^2/a^2}-m``. Changing the moment of the average by a factor of three
-changes the matter spectrum by less than 0.05%. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
+averages over the swings: a fluid without pressure, whose waves have the exact beat frequency ``\sqrt{m^2+k^2/a^2}-m``. Averaging three times later
+changes the matter spectrum by 0.05% at most. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
 `V_scf`, which takes another route, to one part in 10⁸.
 
 The suppression of the matter spectrum compared with axionCAMB [Hlozek:2014lca](@cite), for 5% of the critical density in axions. axionCAMB counts axions below 10⁻²⁵ eV
@@ -74,8 +74,17 @@ not as matter, so those rows are the spectrum of baryons and cold dark matter.
 |  | 0.65 | 0.7412 | 0.7559 |
 |  | 1.7 | 0.3568 | 0.3571 |
 
-axionCAMB changes to the fluid already at m = 3H. [Liu:2024yne](@citet) study what this does to its spectra: too much
-power near the cutoff, as here.
+axionCAMB changes to the fluid already at m = 3H. To see which of the two is right, the same universe was solved a third time for 10⁻²⁸ eV, with separate equations in the synchronous
+gauge that follow every swing of the field until today and take no average:
+
+| k (1/Mpc) | every swing | Cosmic.jl | axionCAMB |
+|---|---|---|---|
+| 0.0050 | 0.9644 | 0.9643 | 0.9747 |
+| 0.035 | 0.3330 | 0.3331 | 0.3462 |
+| 0.65 | 0.1851 | 0.1849 | 0.1909 |
+
+(Here k is exactly the number given; the rows of the first table are at the nearest k of a grid.) [Liu:2024yne](@citet) study the errors that the early change makes in the spectra of axionCAMB.
+For heavier axions, of 10⁻²³ to 10⁻²¹ eV, that are all of the dark matter, they too find that it gives slightly too much power.
 
 ### Fluctuations
 

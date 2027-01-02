@@ -293,6 +293,12 @@ end
     u = universe(V_scf=φ -> exp(-0.8φ), dV_scf=φ -> -0.8exp(-0.8φ))
     s = second_order_evolution(u, recombination(u; reionization=no_reionization), 2e-4, 3e-4, 2.5e-4)
     @test maximum(abs, s.constraint[s.a.>0.05]) < 1e-6
+    # in a flat potential it never moves, which is a cosmological constant
+    flat = universe(V_scf=φ -> 1.0, dV_scf=φ -> 0.0)
+    Φ_today(u) = second_order_evolution(u, recombination(u; reionization=no_reionization), 5e-4, 6e-4, 4e-4).Φ[end]
+    @test Φ_today(flat) ≈ Φ_today(universe()) rtol = 1e-6
+    # dark energy that is not negligible at the start is refused
+    @test_throws ArgumentError C.SecondOrderTimes(BackgroundCache(universe(w0=0.15), recombination(universe())))
     today(w) = (u = universe(w0=w); second_order_evolution(u, recombination(u; reionization=no_reionization), 5e-4, 6e-4, 4e-4).Φ[end])
     @test ForwardDiff.derivative(today, -0.8) ≈ (today(-0.79) - today(-0.81)) / 0.02 rtol = 2e-3
     @test today(-0.9999) ≈ today(-1.0) rtol = 1e-3

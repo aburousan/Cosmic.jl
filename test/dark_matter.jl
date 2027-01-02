@@ -198,6 +198,12 @@ end
     @test all(0 .<= o.f .<= 0.5) && sum(o.weights .* o.f) > 1000sum(o.weights .* o.fbar)
     fine = sterile_neutrinos(c; m=7.115, sin2_2θ=8e-12, flavor=:μ, asymmetry=Y, nq=1024, nt=8000)
     @test o.Ωh2 ≈ fine.Ωh2 rtol = 1e-3
+    # where the charge and the resonance move each other strongly, plain iteration does not settle
+    for Y in (2e-5, 1e-4)
+        strong = sterile_neutrinos(c; m=7.1, sin2_2θ=1e-10, asymmetry=Y)
+        @test strong.asymmetry + sum(strong.weights .* (strong.f .- strong.fbar)) ≈ Y rtol = 1e-8
+        @test strong.Ωh2 ≈ sterile_neutrinos(c; m=7.1, sin2_2θ=1e-10, asymmetry=Y, nq=1024, nt=8000).Ωh2 rtol = 5e-3
+    end
     # without an asymmetry the yield is proportional to the mixing, and both signs are alike
     a, b = (sterile_neutrinos(c; m=7.0, sin2_2θ=s) for s in (1e-10, 2e-10))
     @test b.Ωh2 ≈ 2a.Ωh2 rtol = 1e-3

@@ -199,8 +199,15 @@ function large_distortion(c::Cosmology, rec::RecombinationSolution; heat=z -> 0.
     v = [x ./ T_before; 1 / T_before]
     M = Diagonal([ones(nx); 0.0])
     sol = _finished(solve(ODEProblem(ODEFunction(rhs!; jac=jac!, mass_matrix=M), v, (hi, lo)), Rodas5P(autodiff=false);
-            reltol, abstol, dtmax=0.05, save_everystep=false, maxiters=10^6), "large distortion")
+            reltol, abstol, dtmax=0.05, maxiters=10^6, isoutofdomain=(v, _, _) -> any(<=(0), v)), "large distortion")
+    tbl = _load_compton_kernel_table()
+    for (s, v) in zip(sol.t, sol.u)
+        tbl.ltheta[1] <= log(_theta_gamma(c, expm1(s)) / v[end]) <= tbl.ltheta[end] && log(v[end] * xmax) <= tbl.lx[end] || throw(ArgumentError(
+            "at z = $(round(expm1(s); sigdigits=3)) the electrons leave the range for which scattering is tabulated: release less energy, or later, or lower xmax"))
+    end
     n = 1 ./ expm1.(sol.u[end][1:nx])
+    abs(dot(w, n) / E0 - 1) < 1e-6 + 1e-3 * abs(released) || throw(ArgumentError(
+        "the energy does not add up to that of the CMB today: the release is too sudden, spread it over more redshift"))
     d = distortion_from_spectrum(grid, n .- 1 ./ expm1.(x))
     (; x, n, T_e=1 / sol.u[end][end], released, T_before, N_eff=_N_eff_of(c) * (1 - released), d.μ, d.y)
 end
@@ -213,6 +220,6 @@ it. The photons were colder then, by ``(1-D)^{1/4}`` at the same expansion, so t
 as they decoupled.
 """
 function bbn_before_release(c::Cosmology, D; kwargs...)
-    0 <= D < 1 || throw(ArgumentError("D is a share of the energy of the CMB, between 0 and 1"))
+    D < 1 || throw(ArgumentError("D is a share of the energy of the CMB, below 1"))
     bbn(; ω_b=Ω_b(c) * c.h^2, ω_m=(Ω_b(c) + Ω_c(c)) * c.h^2, N_eff=_N_eff_of(c), ξ_ν=_electron_neutrino_xi(c), Tcmb=c.Tcmb * (1 - D)^(1 / 4), kwargs...)
 end

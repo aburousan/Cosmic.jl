@@ -75,3 +75,21 @@ keep(gw=(; g.f, Ω=g.Ωh²))
 keep(dist=(; ν, early=distortion_spectrum(c, r, ν), all=distortion_spectrum(c, r, ν; y_late=y)))
 k = exp.(range(log(1e-3), log(5); length=400)); cold = matter_power_spectrum(c, r; nk=400)
 keep(axion=(; k, curves=[(u = cosmology(m_axion=m, Ω_axion=0.03, Ω_c=Ω_c(c) - 0.03); P = matter_power_spectrum(u, recombination(u); nk=400); power.(Ref(P), k) ./ power.(Ref(cold), k)) for m in (1e-27, 1e-26, 1e-25, 1e-24)]))
+
+# results against data and against other calculations. ARGS: folder of the Planck 2018 plik_lite files, folder of the DESI DR2 files
+if length(ARGS) == 2
+    d = load_planck_lite(ARGS[1]); long = lensed_cmb_spectra(c, r; lmax=2508).lensed; best = planck_lite_bandpowers(d, long)
+    bins = [(; ℓ=(d.ℓmin[i] + d.ℓmax[i]) / 2, d=d.X[i], σ=d.σ[i], t=best[i], X=d.spectrum[i]) for i in eachindex(d.X)]
+    keep(planck=(; bins, ℓ=long.ℓ, TT=D_ℓ(long, :TT), EE=D_ℓ(long, :EE), TE=D_ℓ(long, :TE), χ²=planck_lite_χ²(d, long)))
+    bao = load_bao(joinpath.(ARGS[2], ("desi_gaussian_bao_ALL_GCcomb_mean.txt", "desi_gaussian_bao_ALL_GCcomb_cov.txt"))...)
+    C = inv(bao.invL) * inv(bao.invL)'; zs = collect(range(0.1, 2.5; length=120)); line(q) = Cosmic.BAOData(zs, zero(zs), fill(q, length(zs)), [1.0;;])
+    other = cosmology(; h=0.6690, Ω_b=0.0222 / 0.6690^2, Ω_c=0.3048 - (0.0222 + 0.06 / 93.14) / 0.6690^2, w0=-0.89, wa=-0.21); ro = recombination(other)
+    curves = Dict(q => bao_prediction(line(q), other, ro) ./ bao_prediction(line(q), c, r) for q in unique(bao.quantity))
+    keep(bao=(; bao.z, bao.quantity, ratio=bao.value ./ bao_prediction(bao, c, r), σ=sqrt.([C[i, i] for i in eachindex(bao.z)]) ./ bao_prediction(bao, c, r), zs, curves))
+end
+keep(bias=standard_results().fNL_bias)
+# sterile neutrinos of 7 keV, without and with a lepton asymmetry: q² f(q) of the two signs together
+keep(sterile=[(o = sterile_neutrinos(c; m=7.1, kws...); (; o.q, f=(o.f .+ o.fbar) ./ 2, o.Ωh2)) for kws in ((; sin2_2θ=1e-10), (; sin2_2θ=8e-12, asymmetry=9e-5))])
+# the same heat released at different times, as a change of the brightness x³Δn
+pulse(z0) = z -> 1e-5 * exp(-log(z / z0)^2 / 0.02) / (z * sqrt(0.02π)); quiet(x) = x^4 * exp(x) / expm1(x)^2
+keep(pulses=[(o = large_distortion(c, r; heat=pulse(z0), z_start=3z0, z_end=1e3, standard=false); (; z0, o.x, ΔI=o.x .^ 3 .* (o.n .- 1 ./ expm1.(o.x)))) for z0 in (1e4, 5e4, 1e5, 1e6)])

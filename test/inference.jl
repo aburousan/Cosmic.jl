@@ -238,4 +238,8 @@ end
     t = tensor_cmb_spectra(c, rec; r=0.01, ℓs=[2, 80])
     @test t.BB ≈ [s.tensor.BB[findfirst(==(l), s.tensor.ℓ)] for l in t.ℓ] rtol = 1e-3
     @test s.lensed.ℓ == 2:2500 && all(>(0), s.lensed.BB)
+    d = thermalization_distortions(c, rec)
+    @test d.x ≈ s.distortion.x
+    @test maximum(abs, d.x .^ 3 .* (d.Δn .- s.distortion.Δn)) < 1e-4 * maximum(abs, d.x .^ 3 .* d.Δn)
+    @test s.fNL_bias.ℓmax == 2:2000 && all(>(0), s.fNL_bias.σ_TE)
 end

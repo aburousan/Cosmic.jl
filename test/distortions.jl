@@ -167,24 +167,27 @@ end
 
 FULL_TESTS && @testset "distortions over the sky" begin
     C = Cosmic
-    c = cosmology()
-    r = recombination(c)
-    bg = BackgroundCache(c, r)
+    world(c) = (r = recombination(c); (c, r, BackgroundCache(c, r)))
+    c, r, bg = standard = world(cosmology())
     sight = range(log(C._SOURCE_A_MIN), 0.0; length=1500)
-    function prepare(heat; nx=128, z_start=4e6, sources=(;))
+    function prepare(heat; nx=128, z_start=4e6, sources=(;), in=standard)
+        c, r, bg = in
         xs = vcat(range(-log1p(z_start), first(sight); length=301)[1:end-1], sight)
         grid = C.thermalization_grid(c, r; nx)
         n = searchsortedlast(xs, -log1p(100.0))
         xs, C._mean_distortion(c, r, bg, grid, xs[1:n]; sources, heat), C._reading(grid)
     end
-    mode(k, xs) = solve_perturbations(c, bg, k; lmax_γ=35, lmax_ν=32, a_start=exp(xs[1]))
+    mode(k, xs, (c, r, bg)=standard) = solve_perturbations(c, bg, k; lmax_γ=35, lmax_ν=32, a_start=exp(xs[1]))
 
     # A wave longer than the horizon only puts a region ahead in time, whatever heats it: F₀ = (D Δn - S) δ_b/3
     decay(z) = 2e-13 * z / 1e4 / (1 + (z / 1e5)^2)
-    for heat in (z -> 0.0, decay)
-        xs, m, read = prepare(heat)
+    # dark matter that is disappearing at that time keeps the same clock
+    short = world(cosmology(Ω_dcdm_ini=1e-3, Γ_dcdm=5e7))
+    for (heat, place) in ((z -> 0.0, standard), (decay, standard), (decay, short))
+        c, r, bg = place
+        xs, m, read = prepare(heat; in=place)
         i = searchsortedlast(xs, -log1p(4000.0))
-        p = mode(2e-5, xs)
+        p = mode(2e-5, xs, place)
         o = C._distortion_sources(c, bg, p, xs[1:i], m, read, i + 1, 1; f_NL=0.0, lmax=12)
         g = bg.κ̇(xs[i]) * exp(-optical_depth(r, exp(-xs[i]) - 1))
         clock(j) = read * (m.DΔn[:, j] .- m.S[:, j]) .* p.sol(xs[j])[3] / 3
@@ -303,6 +306,8 @@ FULL_TESTS && @testset "large distortions" begin
     @test_throws ArgumentError bbn_before_release(c, 1.0)
     @test_throws ArgumentError large_distortion(c, r; heat=pulse(2.0, 1e5), z_start=2e5, z_end=2e4)
     @test_throws ArgumentError large_distortion(c, r; z_start=1e4, z_end=2e4)
+    # so much energy that the electrons leave the table of the kernel
+    @test_throws ArgumentError large_distortion(c, r; heat=pulse(0.9, 1e5), z_start=2e5, z_end=2e4, standard=false, nx=128)
 end
 
 FULL_TESTS && @testset "thermalization (derived μ, y)" begin

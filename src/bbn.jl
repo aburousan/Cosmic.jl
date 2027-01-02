@@ -1150,6 +1150,18 @@ function _stored_standard_bbn(key)
     nothing
 end
 
+"Solve the network again for every stored set of parameters and write the file that the package ships."
+function generate_standard_bbn()
+    solved = [(key, _solve_standard_bbn_key(key; use_store=false)) for (key, _) in _load_bbn_store()]
+    open(_BBN_STORE_FILE, "w") do io
+        println(io, "# Exact BBN network solutions at standard parameter points, from Cosmic.generate_standard_bbn().")
+        println(io, "# To be solved again after any change to the network, rates, or default parameters.")
+        println(io, "# columns: ω_b ω_m N_eff τ_n ω_k ω_de w0 wa  Y[1..$(length(NUCLIDES))]  Y_p Y_p_nucleon DH He3H Li7H")
+        foreach(((key, s),) -> println(io, join((key[1:8]..., s.Y..., s.Y_p, s.Y_p_nucleon, s.DH, s.He3H, s.Li7H), " ")), solved)
+    end
+    _BBN_STORE[] = nothing
+end
+
 _copy_bbn(b::BBNSolution) = BBNSolution(
     b.ω_b, b.N_eff, copy(b.Y), b.Y_p, b.Y_p_nucleon, b.DH, b.He3H, b.Li7H,
 )

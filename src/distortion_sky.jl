@@ -127,7 +127,7 @@ function _distortion_sources(c, bg, p, xs, m::_MeanDistortion, read, first_read,
     M = zeros(n, n)
     U, U1 = zeros(nx + 1, n), zeros(nx + 1, n)
     wide(R) = vcat(hcat(R, zeros(2)), [zeros(1, size(R, 2)) 1.0])
-    late = false
+    late, dcdm = false, _dcdm_params(c)
     out = zeros(3, n_out, 3)               # monopole, dipole and g Π by reading and node
     u = zeros(L.n)
     for (i, x) in enumerate(xs)
@@ -138,7 +138,8 @@ function _distortion_sources(c, bg, p, xs, m::_MeanDistortion, read, first_read,
         p.sol(u, x)
         φ, ψ, φ̇ = metric(u, x)
         δ_b, v, Θ0, δ_c = u[3], u[4] / k, u[L.iγ] / 4, u[1]
-        δ_d = L.has_dcdm ? u[L.idc] : δ_c     # what decays
+        # what decays, beyond the decay that the clock of the region already counts
+        δ_d = L.has_dcdm ? u[L.idc] - a * dcdm.Γ / (3ℋ_) * δ_b : δ_c
         # the electrons follow the clock of the baryons
         ionized(y) = log(n_e(rec, exp(-y) - 1)) + 3y
         δ_e = δ_b * (1 - (ionized(x + 1e-3) - ionized(x - 1e-3)) / 6e-3)

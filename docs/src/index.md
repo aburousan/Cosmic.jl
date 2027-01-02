@@ -85,6 +85,7 @@ The results for the default cosmology come with the package. They load at once, 
 s = standard_results()
 D_ℓ(s.lensed, :TT)                         # lensed spectra up to ℓ = 2500
 power(s.matter_power, 0.1)                 # linear P(k)
+s.fNL_bias.T[end]                          # bias of the intrinsic bispectrum on f_NL, six hours on a server
 ```
 
 They are the output of the functions above, and the tests compare the two. Other parameters need the functions themselves. Start Julia

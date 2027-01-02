@@ -1,5 +1,5 @@
 # Draws the figures of the README and the manual from figures.jls (see compute.jl): julia --project=ENV figures.jl [OUTDIR]
-using CairoMakie, Serialization
+using CairoMakie, DelimitedFiles, Serialization
 d = deserialize("figures.jls"); dir = isempty(ARGS) ? "." : ARGS[1]
 blue, orange, green, yellow, pink = "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
 ink, ink2 = "#1d2433", "#5b6475"
@@ -103,4 +103,35 @@ let fig = Figure(size=(1180, 720))
     q = d[:axion]; ax = Axis(fig[2, 3], xscale=log10, xlabel="k  [1/Mpc]", ylabel="P(k) / P(k) of cold dark matter", title="A light axion smooths small scales", xticks=powers(-3:0))
     for (y, color, m, at) in zip(q.curves, (pink, orange, green, blue), (-27, -26, -25, -24), 0.32:0.06:0.5); lines!(ax, q.k, y; color); label!(ax, 1.4e-3, at, rich("10", superscript("$m"), " eV"); color, align=(:left, :center)); end
     put("results.png", fig)
+end
+
+# ---- results beside data and beside other calculations
+let fig = Figure(size=(1180, 720)), big(x) = rich("10", superscript(string(x)))
+    q = d[:planck]; ax = Axis(fig[1, 1], xlabel="multipole ℓ", ylabel="ℓ(ℓ+1)Cℓ/2π  [μK²]", title="Microwave background and Planck 2018")
+    b = filter(x -> x.X == :TT, q.bins); D(x, v) = x.ℓ * (x.ℓ + 1) * v / 2π
+    lines!(ax, q.ℓ, q.TT; color=blue)
+    errorbars!(ax, [x.ℓ for x in b], [D(x, x.d) for x in b], [D(x, x.σ) for x in b]; color=(ink, 0.45), linewidth=1); scatter!(ax, [x.ℓ for x in b], [D(x, x.d) for x in b]; color=ink, markersize=4)
+    label!(ax, 1150, 4700, "χ² = $(round(q.χ²; digits=1)) for the\n$(length(q.bins)) numbers in T and E"; align=(:left, :center)); xlims!(ax, 0, 2520)
+    q = d[:bao]; ax = Axis(fig[1, 2], xlabel="redshift z", ylabel="distance / that of the standard universe", title="Distances to galaxies and DESI")
+    hlines!(ax, 1; color=ink2, linewidth=1)
+    for (key, color, name, at) in ((:DM_over_rs, blue, "across the sky", 0.945), (:DH_over_rs, orange, "along the line of sight", 0.93), (:DV_over_rs, green, "both together", 0.96))
+        i = findall(==(key), q.quantity); haskey(q.curves, key) && lines!(ax, q.zs, q.curves[key]; color, linewidth=1.8)
+        errorbars!(ax, q.z[i], q.ratio[i], q.σ[i]; color); scatter!(ax, q.z[i], q.ratio[i]; color, markersize=9); label!(ax, 2.45, at, name; color, align=(:right, :center))
+    end
+    label!(ax, 0.06, 1.043, "lines: best w₀wₐ fit to DESI\nand Pantheon+ supernovae"; align=(:left, :top), color=ink2); ylims!(ax, 0.922, 1.045)
+    q = d[:bias]; ax = Axis(fig[1, 3], xlabel="largest multipole used", ylabel=rich("bias on f", subscript("NL")), title="Second order imitates a primordial signal")
+    for (y, color, name) in ((q.T, blue, "temperature"), (q.E, orange, "polarization"), (q.TE, green, "both")); lines!(ax, q.ℓmax[49:end], y[49:end]; color, label=name); end; hlines!(ax, 0; color=ink2, linewidth=1); ylims!(ax, -2.3, 0.8); axislegend(ax; position=:rb, framevisible=false)
+    # 5 % axions in Cosmic.jl, in axionCAMB, and with every swing of the field followed (NaN where that was not calculated)
+    T = readdlm(joinpath(@__DIR__, "axion_check.dat"); comments=true); of(m) = (x = T[T[:, 1].==m, :]; e = .!isnan.(x[:, 5]); c = .!isnan.(x[:, 3]); (; k=x[c, 2], ours=x[c, 3], axioncamb=x[c, 4], kx=x[e, 2], every=x[e, 5]))
+    q = (; m28=of(1e-28), m26=of(1e-26)); ax = Axis(fig[2, 1], xscale=log10, xlabel="k  [1/Mpc]", ylabel="P(k) / P(k) of cold dark matter", title="5 % light axions, three calculations", xticks=powers(-3:0))
+    for (m, color, name) in ((:m28, pink, -28), (:m26, orange, -26))
+        x = q[m]; lines!(ax, x.k, x.ours; color); lines!(ax, x.k, x.axioncamb; color, linestyle=:dot); scatter!(ax, x.kx, x.every; color=ink, marker=:xcross, markersize=10)
+        label!(ax, 1.3e-3, name == -28 ? 0.62 : 0.72, rich(big(name), " eV"); color, align=(:left, :center))
+    end
+    label!(ax, 1.3e-3, 0.17, "line: Cosmic.jl\ndots: axionCAMB\n×: every swing"; align=(:left, :bottom), color=ink2)
+    q = d[:sterile]; ax = Axis(fig[2, 2], xlabel="momentum / temperature", ylabel="q² f(q), largest = 1", title="Sterile neutrinos of 7 keV")
+    for (x, color, name, at) in ((q[1], blue, "without a lepton asymmetry", 0.62), (q[2], orange, "with a lepton asymmetry", 0.9)); y = x.q .^ 2 .* x.f; lines!(ax, x.q, y ./ maximum(y); color); label!(ax, 11.8, at, name; color, align=(:right, :center)); end; xlims!(ax, 0, 12)
+    q = d[:pulses]; ax = Axis(fig[2, 3], xlabel="hν / kT", ylabel="x³ Δn  [10⁻⁵]", title="The same heat at different times"); hlines!(ax, 0; color=ink2, linewidth=1)
+    for (x, color, (a, e)) in zip(q, (pink, orange, green, blue), ((1, 4), (5, 4), (1, 5), (1, 6))); lines!(ax, x.x, x.ΔI .* 1e5; color, label=a == 1 ? rich("z = ", big(e)) : rich("z = $a×", big(e))); end; xlims!(ax, 0, 15); axislegend(ax; position=:rb, framevisible=false)
+    put("checks.png", fig)
 end

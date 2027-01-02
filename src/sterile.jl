@@ -198,10 +198,10 @@ function sterile_neutrinos(c::Cosmology; m, sin2_2θ, flavor=:e, asymmetry=0., q
     isnothing(i) && throw(ArgumentError("flavor must be :e, :μ or :τ"))
     qcd in (:entropy,:free,:none) || throw(ArgumentError("qcd must be :entropy, :free or :none"))
     _check_range("m",m,0,Inf; open=true,hint="mass in keV")
-    _check_range("sin2_2θ",sin2_2θ,0,1)
+    _check_range("sin2_2θ",sin2_2θ,0,0.05; hint="the rates are those of weak mixing")
     _check_range("asymmetry",asymmetry,-Inf,Inf)
     _check_range("T_hi",T_hi,0,Inf; open=true)
-    _check_range("T_lo",T_lo,0,T_hi; open=true)
+    _check_range("T_lo",T_lo,3,T_hi; open=true,hint="in MeV; below it the ordinary neutrinos decouple")
     _check_range("qmax",qmax,0,Inf; open=true)
     _check_range("qmin",qmin,0,qmax; open=true)
     for (name,n) in (("nq",nq),("nt",nt),("nr",nr),("order",order))
@@ -245,9 +245,8 @@ function sterile_neutrinos(c::Cosmology; m, sin2_2θ, flavor=:e, asymmetry=0., q
         for j in eachindex(q)
             D[j] = _GF^2*mid.T^5/2 * exp(rates.width(grid[j],t))
         end
-        # Both signs and all momenta see the same endpoint charge.
-        trial = Y
-        for iter in 1:20
+        # Both signs and all momenta see the same endpoint charge. This fills `next` and returns the charge left at the end.
+        function left(trial)
             change = zero(Y)
             for k in 1:2
                 amount = zero(Y)
@@ -269,20 +268,33 @@ function sterile_neutrinos(c::Cosmology; m, sin2_2θ, flavor=:e, asymmetry=0., q
                 end
                 change += sign*amount
             end
-            rem = Y-change
-            if abs(rem-trial) <= 1e-10*max(abs(Y0),1e-13)
-                Y = rem
-                break
-            end
-            iter == 20 && error("Sterile charge iteration failed. Increase nt.")
-            trial = rem
+            Y-change
         end
+        tolerance = 1e-10*max(abs(Y0),1e-13)
+        trial = Y
+        rem = left(trial)
+        for _ in 1:19
+            abs(rem-trial) <= tolerance && break
+            trial = rem
+            rem = left(trial)
+        end
+        if abs(rem-trial) > tolerance
+            # A resonance that answers strongly to the charge: bracket the solution instead. One step of Newton gives the derivatives.
+            gap(t) = _value(left(t)-t)
+            trial = oftype(Y,find_zero(gap,(-2abs(_value(Y)),2abs(_value(Y))),A42()))
+            step = 1e-6*abs(_value(Y))
+            slope = (gap(_value(trial)+step)-gap(_value(trial)-step))/2step
+            trial -= (left(trial)-trial)/slope
+            rem = left(trial)
+        end
+        Y = rem
         prev = lastpt
         F,next = next,F
     end
 
     # Continue the log spectrum with a falling exponential for the hierarchy.
     values = (F[:,1]+F[:,2])/2
+    all(>(0),values) || throw(ArgumentError("decrease qmax: the spectrum has vanished before it"))
     spline = cubic_spline_interpolation(grid,log.(values))
     tail = Interpolations.gradient(spline,last(grid))[1]
     tail < 0 || throw(ArgumentError("increase qmax to reach the falling tail"))

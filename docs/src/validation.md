@@ -7,6 +7,10 @@ CurrentModule = Cosmic
 What the code was compared with, the numbers that came out, and mistakes that looked right until they were checked. The structure of the source
 is at the end.
 
+![Cosmic.jl beside Planck, DESI, axionCAMB and its own checks](assets/checks.png)
+
+*Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5% of the critical density, against the same universe with none.*
+
 ## Validation
 
 **Against CAMB 1.6.5 and CLASS 3.3.4**, both run at high accuracy with the same cosmology
@@ -286,8 +290,8 @@ propagated by `bbn_mc` (500 draws):
 |---|---|---|
 | Y_p | 0.24569 | 0.24559 – 0.24579 |
 | D/H | 2.439e-5 | 2.412e-5 – 2.464e-5 |
-| ³He/H | 1.031e-5 | 1.019e-5 – 1.044e-5 |
-| ⁷Li/H | 5.49e-10 | 5.18e-10 – 5.63e-10 |
+| ³He/H | 1.039e-5 | 1.027e-5 – 1.052e-5 |
+| ⁷Li/H | 5.49e-10 | 5.19e-10 – 5.64e-10 |
 
 The value is the network at the central rates. The ⁷Li/H draws are skewed, with a long tail to
 low values, so their mean (5.34e-10) lies below it.

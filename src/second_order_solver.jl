@@ -59,8 +59,8 @@ struct DarkEnergyField{T}
     U1::Matrix{T}                  # a²U′, a²U″, a²U‴
     U2::Matrix{T}
     U3::Matrix{T}
-    r::Matrix{T}                   # φ_xx/φ_x and φ_xxx/φ_x with x = ln a
-    r2::Matrix{T}
+    w1::Matrix{T}                  # ℋφ_xx and ℋφ_xxx with x = ln a; ℋφ_x is v
+    w2::Matrix{T}
 end
 DarkEnergyField(ϵ, v...) = DarkEnergyField{promote_type(eltype.(v)...)}(ϵ, v...)
 Base.isempty(f::DarkEnergyField) = isempty(f.v)
@@ -78,9 +78,8 @@ function DarkEnergyField(c::Cosmology, xs::AbstractMatrix)
             φ, h, unit = de.field.φ(x), ℋ(c, exp(x)), 3 * (exp(x) * H0)^2
             v = exp(x) * H0 * de.field.speed(x)
             U1, U2, U3 = unit * dV(φ), unit * d2V(φ), unit * slope(d2V, φ)
-            pull = U1 / (h * v)
-            r = -(2 + q(x)) - pull
-            (v, U1, U2, U3, r, -slope(q, x) - (2 + q(x)) * r - pull * (2 - 2q(x)) - U2 / h^2)
+            w1 = -(2 + q(x)) * v - U1 / h
+            (v, U1, U2, U3, w1, -slope(q, x) * v - (2 + q(x)) * w1 - (2 - 2q(x)) * U1 / h - U2 * v / h^2)
         end)
     end
     above(x) = 1 + w(de, exp(x))
@@ -92,7 +91,7 @@ function DarkEnergyField(c::Cosmology, xs::AbstractMatrix)
     r(x) = s(x) - q(x)
     table(ϵ, map(xs) do x
         h, v = ℋ(c, exp(x)), exp(x) * Constants.H0_in_invMpc(c.h) * sqrt(3ϵ * above(x) * ρ_over_ρc0(de, exp(x)))
-        (v, -h * v * (s(x) + 2), h^2 * B(x), h^3 * (slope(B, x) + 2 * (q(x) - 1) * B(x)) / v, r(x), slope(r, x) + r(x)^2)
+        (v, -h * v * (s(x) + 2), h^2 * B(x), h^3 * (slope(B, x) + 2 * (q(x) - 1) * B(x)) / v, v * r(x), v * (slope(r, x) + r(x)^2))
     end)
 end
 
@@ -149,6 +148,9 @@ function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08
     ν = NeutrinoNodes(c, nq)
     all(a_start * y < 0.01q for (y, q) in zip(ν.y, ν.q)) || throw(ArgumentError(
         "a massive species is not relativistic at a_start = $a_start"))
+    de = _fld_species(c)
+    de === nothing || ρ_over_ρc0(de, a_start) < 1e-3 * E(c, a_start)^2 || throw(ArgumentError(
+        "second order starts from radiation, and this dark energy is not negligible at a_start = $a_start"))
     H0 = Constants.H0_in_invMpc(c.h)
     edges = [log(a_start)]
     step = dτ
@@ -448,7 +450,7 @@ function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes, ic=:ad
     y[L.iN+2] = 2 / 3 * (k * τ)^2 * ψ
     if ic !== :adiabatic
         # leading order in the matter of this species, ωτ = ρ_X/ρ_r, for S = 1. In this gauge nothing is divided by k²
-        ωτ = (ic === :cdi ? t.ρc[1] : t.ρb[1]) / t.ργ[1] * (1 - fν)
+        ωτ = (ic === :cdi ? bg.Ω.c : bg.Ω.b) * exp(t.x[1]) / bg.Ω.γ * (1 - fν)
         e = 4fν / 15
         φ, ψ = -ωτ * (1 + e) / (4 * (2 + e)), -ωτ * (1 - e) / (4 * (2 + e))
         fill!(y, 0.0)
@@ -472,7 +474,7 @@ function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes, ic=:ad
         f = DarkEnergyField(bg.cosmo, fill(t.x[1], 1, 1))
         N = -y[L.iI] / 4
         y[L.χ] = f.v[1] / bg.ℋ(t.x[1]) * N
-        y[L.p] = f.v[1] * (f.r[1] * N - ψ - 3y[L.g])
+        y[L.p] = f.w1[1] * N - f.v[1] * (ψ + 3y[L.g])
     end
     y
 end
@@ -1131,10 +1133,9 @@ function _so_initial!(Y, s::TriangleSet, L::HelicityLayout, g1, g2, t0::SecondOr
             # the field of a region that is ahead by N = -ln(1 + δ_γ)/4 in ln a
             f = t0.de
             N1, N2, N = -δR1 / 4, -δR2 / 4, -(I0 - δR1 * δR2) / 4
-            r = f.r[1]
-            Y[L.χ, q] = f.v[1] / ℋ * (N + r * N1 * N2)
-            Y[L.p, q] = f.v[1] * (r * N + f.r2[1] * N1 * N2 - ψ - 3φ + 3 * (ψ1 * ψ2 + ψ1 * φ2 + ψ2 * φ1 + φ1 * φ2) -
-                                  r * (N1 * (ψ2 + 3φ2) + N2 * (ψ1 + 3φ1)))
+            Y[L.χ, q] = (f.v[1] * N + f.w1[1] * N1 * N2) / ℋ
+            Y[L.p, q] = f.w1[1] * N + f.w2[1] * N1 * N2 - f.v[1] * (ψ + 3φ - 3 * (ψ1 * ψ2 + ψ1 * φ2 + ψ2 * φ1 + φ1 * φ2)) -
+                        f.w1[1] * (N1 * (ψ2 + 3φ2) + N2 * (ψ1 + 3φ1))
         end
     end
     Y

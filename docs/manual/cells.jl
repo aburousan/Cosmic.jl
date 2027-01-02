@@ -516,6 +516,17 @@ f = fisher_fNL(B)
 (bias_on_f_NL = f.f_NL, error_on_f_NL = f.σ)
 """,
 
+"table" => raw"""
+t2 = standard_results().fNL_bias
+fig = Figure(size=(560, 300))
+ax = Axis(fig[1, 1], xlabel="largest multipole used", ylabel="bias on f_NL")
+for (x, name) in ((t2.T, "temperature"), (t2.E, "polarization"), (t2.TE, "both"))
+    lines!(ax, t2.ℓmax[100:end], x[100:end]; label=name)
+end
+axislegend(ax; position=:lt)
+fig
+""",
+
 "kinds" => raw"""
 q = cosmology(m_ν = [0.0, 0.0, 0.0], w0 = -0.8)
 waves = [

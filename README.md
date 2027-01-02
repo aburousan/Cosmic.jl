@@ -84,12 +84,16 @@ Each step uses the result of the one before. If you change the neutrinos, the he
 | **Early universe** | inflation mode by mode, induced gravitational waves, primordial black holes |
 | **Second order** | intrinsic bispectrum of T and E and its bias on f_NL |
 | **More skies** | distortions of the CMB spectrum from heat and from photons, small or large, and their pattern on the sky; cosmic infrared background |
-| **Data** | Planck 2018, DESI and Pantheon+ likelihoods, fits with Hamiltonian Monte Carlo |
+| **Data** | Planck 2018, DESI and Pantheon+ likelihoods, fits with Hamiltonian Monte Carlo; sky maps together with [Healpix.jl](https://github.com/JuliaAstro/Healpix.jl) ([example](Examples/planck_map.jl)) |
 | **For research** | exact derivatives of every result, multithreading, graphics cards for the heavy projections |
 
 ![Sound waves in the early universe, and the spectrum in other universes](docs/src/assets/waves.png)
 
 ![Six results: matter, light elements, first atoms, gravitational waves, distortions, light axions](docs/src/assets/results.png)
+
+Beside real data and other calculations:
+
+![Planck, DESI, the bias of the second order on f_NL, light axions, sterile neutrinos, heat at different times](docs/src/assets/checks.png)
 
 Everything in the figures was calculated with Cosmic.jl and drawn with [Makie](https://makie.org)
 ([code](docs/figures)).
@@ -142,14 +146,15 @@ Compared with other codes run at high accuracy for the same cosmology:
 | Planck 2018 `plik_lite`, χ² for 613 numbers | 587.3, against 587.0 and 587.7 | CLASS, CAMB |
 
 Codes can share a mistake, so there are also checks that use no other code. For example, a distorted CMB spectrum
-carries exactly the heat that was put in (to 3 parts in 10⁸), atoms in equilibrium with the light follow the Saha equation (1 part in 10⁶), and a cold
+carries exactly the heat that was put in (to 3 parts in 10⁸), an axion of 10⁻²⁸ eV gives the same matter spectrum when every swing of its field is followed (to 0.1 %), atoms in equilibrium with the light follow the Saha equation (1 part in 10⁶), and a cold
 neutron decays with its measured lifetime. The spectral distortions also agree with the published table of CosmoTherm to 0.05 % at every frequency.
 
 The [page on accuracy](docs/src/validation.md) has the details, and the tests repeat them: `] test Cosmic`.
 
 ## What is missing
 
-- Second order works in flat space. It follows isocurvature waves too, but the bispectrum is for adiabatic ones.
+- Second order works in flat space. It follows isocurvature waves too, but the bispectrum is for adiabatic ones. Everything of first order works in
+  curved space, vector modes and gravitational waves included.
 - The differential equations are solved on the processor. Graphics cards take over the projection of flat CMB spectra and the kernel of induced
   gravitational waves.
 - Light axions do not work together with modified gravity or decaying dark matter.
