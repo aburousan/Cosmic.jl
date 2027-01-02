@@ -132,6 +132,10 @@ planck_lite_χ²(load_planck_lite("plik_lite_dir"), s)
 planck_lowℓ_χ²(load_planck_lowℓ("lowT_dir", "lowE_dir"), s)
 ```
 
+The EE likelihood is a table in steps of ``10^{-4}\,\mu{\rm K}^2``, and its value is that of the row in which ``D_\ell`` falls. Automatic derivatives
+are those of the smooth curve through the rows. A Hamiltonian sampler still draws from the table itself: its steps are
+reversible and keep the volume for any force that depends on the position alone, and the table decides what is accepted.
+
 ## BAO and supernovae
 
 `load_bao` and `load_supernovae` read the files that DESI and Pantheon+ publish, in the form kept by the Cobaya project.

@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }}
+    name: ${{ matrix.group }} (Julia ${{ matrix.version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -22,6 +22,15 @@ jobs:
         version:
           - '1.12'
           - '1.13'
+        group:
+          - background nucleosynthesis
+          - perturbations gravity
+          - cmb
+          - second_order
+          - dark_matter early_universe
+          - distortions
+          - matter inference
+          - derivatives
         os:
           - ubuntu-latest
         arch:
@@ -39,6 +48,7 @@ jobs:
           # CI runs the fast structural tests; the full physics-closure suite
           # (multi-hour) is run on a dedicated machine before releases.
           COSMIC_TEST_FULL: 'false'
+          COSMIC_TEST_GROUP: ${{ matrix.group }}
   full-physics:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Full physics closure - Julia 1.12 - Linux x64

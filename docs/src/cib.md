@@ -40,8 +40,9 @@ and any other extension of this package change the infrared background too. The 
 `CIBModel` and in the cosmology.
 
 The sampling noise of the galaxies, a constant at the multipoles of Planck, has to be added: it depends on which bright sources are masked. Maps are
-calibrated for a spectrum ``\nu I_\nu=`` const, and the model is multiplied by a colour correction for each map: 1.119, 1.097, 1.068, 0.995 at
-217, 353, 545 and 857 GHz for Planck and 0.960 at 3000 GHz for IRAS.
+calibrated for a spectrum ``\nu I_\nu=`` const, so a comparison needs a colour correction for each map: 1.119, 1.097, 1.068, 0.995 at
+217, 353, 545 and 857 GHz for Planck and 0.960 at 3000 GHz for IRAS. The functions return the sky itself unless the corrections are given,
+`cib_spectra(h; ν = [217, 353, 545, 857], colour = [1.119, 1.097, 1.068, 0.995])`.
 
 ## Against Planck
 

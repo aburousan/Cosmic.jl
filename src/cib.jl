@@ -125,21 +125,22 @@ end
 Base.sum(s::CIBSpectra) = s.one_halo .+ s.two_halo
 
 """
-    cib_spectra(halos, model = CIBModel(); ν = [217, 353, 545, 857], ℓs)
-    cib_spectra(c, rec, model = CIBModel(); ν, ℓs, kwargs...)
+    cib_spectra(halos, model = CIBModel(); ν = [217, 353, 545, 857], ℓs, colour = ones(length(ν)))
+    cib_spectra(c, rec, model = CIBModel(); ν, ℓs, colour, kwargs...)
 
 Spectra of the cosmic infrared background and its correlation with CMB lensing, as [`CIBSpectra`](@ref), for observed
 frequencies `ν` in GHz and multipoles `ℓs`. `sum(s)[i, a, b]` is the clustering part of C_ℓ at `ℓs[i]`; the shot noise of the
-galaxies is a constant to add. Measured maps are in the convention νI_ν = const, for which the model is
-multiplied by a colour correction at each frequency.
+galaxies is a constant to add. Without `colour` the result is the sky at exactly the frequencies `ν`. A measured map has a wide
+band and the convention νI_ν = const: give its colour corrections in `colour`, one for each frequency, to compare with it.
 
     C_ℓ = ∫ dχ/χ² a² j̄_ν j̄_ν′ P(k = (ℓ+½)/χ, z)
 
 The one-halo term pairs the central galaxy with satellites that follow the NFW profile, and the satellites with each other.
 """
 function cib_spectra(h::CIBHalos, m::CIBModel=CIBModel(); ν=[217.0, 353.0, 545.0, 857.0],
-    ℓs=unique(round.(Int, exp.(range(log(50), log(3000); length=30)))))
+    ℓs=unique(round.(Int, exp.(range(log(50), log(3000); length=30)))), colour=ones(length(ν)))
     c = h.cosmo
+    length(colour) == length(ν) && all(>(0), colour) || throw(ArgumentError("colour needs one positive number for each frequency"))
     all(>(0), ν) || throw(ArgumentError("the frequencies must be positive, in GHz"))
     all(>=(2), ℓs) || throw(ArgumentError("the multipoles must be at least 2"))
     nz, nM, nℓ, nν = length(h.z), length(h.M), length(ℓs), length(ν)
@@ -155,14 +156,14 @@ function cib_spectra(h::CIBHalos, m::CIBModel=CIBModel(); ν=[217.0, 353.0, 545.
             half * wy[i] * _subhalos(m, x) * _cib_luminosity(m, M * x) / 4π
         end
     end
-    T = typeof(central[1] * h.n[1] * m.L0 * m.T0)
+    T = typeof(central[1] * h.n[1] * m.L0 * m.T0 * first(colour))
     one, two, φ, avg = zeros(T, nℓ, nν, nν), zeros(T, nℓ, nν, nν), zeros(T, nℓ, nν), zeros(T, nν)
     poisson = 3 / 2 * Ω_m(c) * Constants.H0_in_invMpc(c.h)^2
     ρ̄ = _ρ_halo(c)
     for i in 1:nz
         a = 1 / (1 + h.z[i])
         r = _sinK(K, h.χ[i])
-        θ = [m.L0 * a^-m.δ * _cib_sed(m, f / a, m.T0 * a^-m.α) for f in ν]
+        θ = [m.L0 * a^-m.δ * _cib_sed(m, f / a, m.T0 * a^-m.α) * q for (f, q) in zip(ν, colour)]
         n, b = view(h.n, :, i), view(h.b, :, i)
         avg .+= h.dχ[i] * a * sum(n .* (central .+ satellite)) .* θ
         lens = poisson / a * r * _sinK(K, h.χs - h.χ[i]) / _sinK(K, h.χs)
@@ -193,5 +194,5 @@ function cib_spectra(h::CIBHalos, m::CIBModel=CIBModel(); ν=[217.0, 353.0, 545.
 end
 
 cib_spectra(c::Cosmology, rec::RecombinationSolution, m::CIBModel=CIBModel(); ν=[217.0, 353.0, 545.0, 857.0],
-    ℓs=unique(round.(Int, exp.(range(log(50), log(3000); length=30)))), kwargs...) =
-    cib_spectra(CIBHalos(c, rec; kwargs...), m; ν, ℓs)
+    ℓs=unique(round.(Int, exp.(range(log(50), log(3000); length=30)))), colour=ones(length(ν)), kwargs...) =
+    cib_spectra(CIBHalos(c, rec; kwargs...), m; ν, ℓs, colour)

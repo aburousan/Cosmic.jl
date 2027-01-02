@@ -108,7 +108,7 @@ at each momentum, and the asymmetry is used up; the result has 3.3×10⁻⁵ per
 The resonance is narrower than the distance between momenta on any practical grid. It is therefore integrated analytically over each cell and time step, and 512 momenta are enough:
 1024 change ``Ωh^2`` by less than 10⁻³. This matters. For m = 7.115 keV, sin²2θ = 8×10⁻¹² and the same initial asymmetry, the example that comes with the code of Venumadhav et al. [Venumadhav:2015pla](@cite) has
 ``Ωh^2 = 0.119``, and this function gives 0.171. Solved with sharp nodes in momentum, 1000 of them as in that code, the equations here give nearly the published spectrum (0.00152 against 0.00151 at ``p = T``), and the
-result still moves when the nodes or steps are changed. The collision rates that come with that code are also lower, by 5 to 25%.
+result still moves when the nodes or steps are changed. The collision rates that come with that code are not the same either. At ``p = 3T`` they are 10 to 18% lower than those here below 70 MeV and up to 20% higher around 250 MeV, and at ``p = T/10`` about half.
 
 The quarks are the uncertain part. `qcd = :free` and `:none` are the two extremes, and change ``Ωh^2`` by -1.3% and +2.8% for an asymmetry of 10⁻⁴.
 

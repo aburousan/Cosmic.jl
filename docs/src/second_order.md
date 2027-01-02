@@ -103,7 +103,7 @@ limit is used.
 
 * **Long modes.** A mode much longer than the horizon is a change of coordinates, so the
   second-order solution is a combination of derivatives of the first-order one. All variables of
-  the solver reproduce it. This is a test in `test/runtests.jl`.
+  the solver reproduce it. This is a test in `test/second_order.jl`.
 * **Long isocurvature modes.** A long wave in the dark matter or the baryons is a universe with more of them at the same photon temperature, so the second-order solution
   is known from first-order runs in two other universes. Through recombination all variables agree, the potentials to about ``10^{-4}``. This is a test as well. The start values are the leading order
   in ``\rho_m/\rho_r``. Starting ten times earlier changes the potentials today by less than ``10^{-7}``.

@@ -59,9 +59,10 @@ function _sterile_cut(y, a, b, c, channel, rule, L=0., R=0.; classical=false)
                     C = h-B
                     u = K*(1+(c^2-b^2)/s + beta*mu*t)/2
                     var = (K*beta)^2*(1-mu^2)*(1-t^2)/8
+                    # S = (ν·a)(b·c) and U = (ν·c)(a·b)
                     S = K*(s-b^2-c^2)/2
                     U = fusion ? u*(K-u+(s+b^2-c^2)/2)-var :
-                                 u*(u+(c^2-a^2-b^2)/2)+var
+                                 u*(u+(a^2+b^2-c^2)/2)+var
                     M = if channel == :self
                         S + 2U
                     elseif channel == :scatter
