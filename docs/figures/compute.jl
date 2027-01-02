@@ -83,9 +83,10 @@ if length(ARGS) == 2
     keep(planck=(; bins, ℓ=long.ℓ, TT=D_ℓ(long, :TT), EE=D_ℓ(long, :EE), TE=D_ℓ(long, :TE), χ²=planck_lite_χ²(d, long)))
     bao = load_bao(joinpath.(ARGS[2], ("desi_gaussian_bao_ALL_GCcomb_mean.txt", "desi_gaussian_bao_ALL_GCcomb_cov.txt"))...)
     C = inv(bao.invL) * inv(bao.invL)'; zs = collect(range(0.1, 2.5; length=120)); line(q) = Cosmic.BAOData(zs, zero(zs), fill(q, length(zs)), [1.0;;])
-    other = cosmology(; h=0.6690, Ω_b=0.0222 / 0.6690^2, Ω_c=0.3048 - (0.0222 + 0.06 / 93.14) / 0.6690^2, w0=-0.89, wa=-0.21); ro = recombination(other)
-    curves = Dict(q => bao_prediction(line(q), other, ro) ./ bao_prediction(line(q), c, r) for q in unique(bao.quantity))
-    keep(bao=(; bao.z, bao.quantity, ratio=bao.value ./ bao_prediction(bao, c, r), σ=sqrt.([C[i, i] for i in eachindex(bao.z)]) ./ bao_prediction(bao, c, r), zs, curves))
+    fit = cosmology(; h=0.6690, Ω_b=0.0222 / 0.6690^2, Ω_c=0.3048 - (0.0222 + 0.06 / 93.14) / 0.6690^2, w0=-0.89, wa=-0.21); rf = recombination(fit)
+    curves(u, ru) = Dict(q => bao_prediction(line(q), u, ru) for q in (:DM_over_rs, :DH_over_rs, :DV_over_rs))
+    keep(bao=(; bao.z, bao.quantity, bao.value, σ=sqrt.([C[i, i] for i in eachindex(bao.z)]), at_fit=bao_prediction(bao, fit, rf), zs,
+        fit=curves(fit, rf), standard=curves(c, r), χ²=(bao_χ²(bao, fit, rf), bao_χ²(bao, c, r))))
 end
 keep(bias=standard_results().fNL_bias)
 # sterile neutrinos of 7 keV, without and with a lepton asymmetry: q² f(q) of the two signs together

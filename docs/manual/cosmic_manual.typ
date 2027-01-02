@@ -516,7 +516,7 @@ Two kinds of checks stand behind the numbers in this manual.
 - Halos of all masses together are as clustered as the matter they are made of.
 - Light axions of $10^(-28)$ and $10^(-26)$ eV give the same matter spectrum when every swing of their field is followed until today, to 0.1 %.
 
-#figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5 % of the critical density, against the same universe with none. Last row: an asymmetry that begins in the electron neutrinos, helium for thermal neutrinos with the asymmetry $xi$, and dark matter that is partly axions, partly decaying or both.])
+#figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: the measured distances, a w₀wₐ universe fitted to DESI and the Pantheon+ supernovae (line) and the default universe (dashed); below, the data against the line. Axions: 5 % of the critical density, against the same universe with none. Last row: an asymmetry that begins in the electron neutrinos, helium for thermal neutrinos with the asymmetry $xi$, and dark matter that is partly axions, partly decaying or both.])
 
 == What is not included
 
