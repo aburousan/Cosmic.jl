@@ -492,3 +492,17 @@ end
     i = findfirst(==(20), one.ℓ)
     @test m.Cℓ[19] * (c.Tcmb * 1e6)^2 ≈ one.TT[i] rtol = 5e-3
 end
+
+@testset "what second order refuses" begin
+    c = cosmology(m_ν=Float64[], N_eff=3.044, Yp=0.2457)
+    r = recombination(c; reionization=no_reionization)
+    # the start does not matter where it is allowed; earlier, rounding errors would take over, and the constraint does not show it
+    today(ks...; kw...) = second_order_evolution(c, r, ks...; kw...).Φ[end]
+    @test today(0.03, 0.02, 0.025; a_start=3e-9) ≈ today(0.03, 0.02, 0.025) rtol = 1e-6
+    @test today(1e-5, 1e-5, 1.5e-5; a_start=1e-7) ≈ today(1e-5, 1e-5, 1.5e-5) rtol = 1e-4
+    @test_throws ArgumentError today(0.03, 0.02, 0.025; a_start=1e-11)
+    @test_throws ArgumentError today(1e-4, 1e-4, 1.5e-4; a_start=5e-9)
+    @test_throws ArgumentError Cosmic.SecondOrderTimes(BackgroundCache(c, r); a_start=1e-11)
+    w = cosmology(m_ν=Float64[], N_eff=3.044, Yp=0.2457, Ω_c=0.0, Ω_wdm=0.2607, m_wdm=3.0)
+    @test_throws ArgumentError second_order_evolution(w, recombination(w; reionization=no_reionization), 0.3, 0.2, 0.25; a_start=1e-11)
+end

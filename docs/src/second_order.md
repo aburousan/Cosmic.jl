@@ -227,7 +227,8 @@ limit is used.
 ## Limits
 
 Flat space, adiabatic and matter isocurvature initial conditions, photons, baryons, cold dark matter, neutrinos with or without mass,
-and dark energy with any ``w(a)`` on one side of -1; anything else is refused.
+and dark energy with any ``w(a)`` on one side of -1; anything else is refused. That includes warm dark matter: the equations of the massive neutrinos
+hold for it, but the numerical error of their second order grows as the particles become slow, and is of the size of the result above about 100 eV.
 
 The polarized spectra and the scattering during reionization are included. Reionization is a given
 function of time in the background, and its perturbation follows [`Reionization`](@ref): regions differ

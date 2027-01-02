@@ -553,6 +553,9 @@ number of slots. `ξ_ν` sets mass-slot degeneracies; `ξ_νe` separately sets t
 electron-flavour degeneracy entering BBN weak rates. When every slot has the
 same ξ, `ξ_νe` is inferred from it.
 
+`neutrinos` is a solved decoupling, of [`neutrino_decoupling`](@ref) or [`asymmetric_neutrino_decoupling`](@ref). Its spectra then give the density of the neutrinos at every time, their
+perturbations, and the weak rates of BBN. The lightest mass of `m_ν` belongs to ν₁, or to ν₃ if the two heavier ones are the close pair.
+
 `ΔN_eff` adds radiation that never interacts, on top of the neutrinos: a number, or the
 gravitational-wave background returned by [`sigw_spectrum`](@ref). Like `N_eff` it enters
 the expansion, BBN and the CMB. `τ_n` is the neutron lifetime in seconds used for BBN.
@@ -588,6 +591,7 @@ function cosmology(;
     ξ_ν=nothing,
     ξ_νe=nothing,
     ν_dist=nothing,
+    neutrinos=nothing,
     N_ν_slots=nothing,
     m_wdm=nothing,
     Ω_wdm=0.0,
@@ -641,6 +645,12 @@ function cosmology(;
 
     Ωγ = Constants.Ω_γ(Tcmb, h)
     photons = Photons(Ωγ)
+
+    if neutrinos !== nothing
+        all(isnothing, (ξ_ν, ξ_νe, ν_dist, N_ν_slots)) && N_eff == 3.044 && length(m_ν) <= 3 || throw(ArgumentError(
+            "`neutrinos` holds the spectra, the asymmetry and the energy of the three neutrinos: leave ξ_ν, ξ_νe, ν_dist, N_ν_slots and N_eff out; radiation on top is ΔN_eff"))
+        ν_dist = _mass_state_spectra(neutrinos, m_ν)
+    end
 
     # Split N_eff between massive and massless species. Each of the N_ν slots
     # carries N_eff/N_ν worth of density; slots with m > 0 get the phase-space
@@ -806,8 +816,11 @@ function cosmology(;
             float(n_s), float(k_pivot))
         seed = Cosmology(hv..., nothing, Tuple(all_species))
         N_eff_bbn = _N_eff_of(seed)
-        ξweak = _electron_neutrino_xi(seed)
-        if w_func === nothing && V_scf === nothing && iszero(ξweak) &&
+        ξweak = neutrinos === nothing ? _electron_neutrino_xi(seed) : 0.0
+        if neutrinos !== nothing
+            # the weak rates see the solved spectra, with their asymmetry
+            bbn_result = bbn(seed; τ_n, qke_history=neutrinos, ξ_νe=0.0)
+        elseif w_func === nothing && V_scf === nothing && iszero(ξweak) &&
             Ω_dcdm_ini <= 0
             # Cacheable exact composition: matter, curvature and the complete
             # CPL density history all enter the nuclear Friedmann rate. A

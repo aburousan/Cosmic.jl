@@ -184,7 +184,7 @@ The dashed line is the baryon density measured by the CMB. The lithium seen in o
 
 An excess of electron neutrinos, $xi = mu\/T > 0$, turns neutrons into protons, so less helium is made. Helium is the best measure of such an asymmetry.
 #cell("xi")
-In `cosmology(ξ_ν = ...)` the same number also changes the expansion and the CMB. If the flavours begin with different asymmetries, `asymmetric_neutrino_decoupling((ξ_e, ξ_μ, ξ_τ))` follows how oscillations and collisions mix them, and `bbn(qke_history = ...)` takes the result.
+In `cosmology(ξ_ν = ...)` the same number also changes the expansion and the CMB. If the flavours begin with different asymmetries, `asymmetric_neutrino_decoupling((ξ_e, ξ_μ, ξ_τ))` follows how oscillations and collisions mix them, and `cosmology(neutrinos = ...)` takes the result.
 
 == How many neutrinos
 

@@ -427,6 +427,20 @@ function _qke_profile(ygrid, values, q)
     _qke_distortion_profile(ygrid, distortions, q)
 end
 
+"Spectra of the mass states of a solved decoupling, in the order of the masses `m_ν` (eV) in `cosmology`."
+function _mass_state_spectra(h::FlavorDensityHistory, m_ν)
+    flavor_count(h) == 3 || throw(ArgumentError("`neutrinos` must hold three flavours"))
+    m = [collect(float.(m_ν)); zeros(3 - length(m_ν))]
+    light, middle, heavy = order = sortperm(m)
+    # normal order: ν₁ and ν₂ are the close pair and light; inverted: they are heavy and ν₃ is light
+    states = m[middle]^2 - m[light]^2 <= m[heavy]^2 - m[middle]^2 ? (1, 2, 3) : (3, 1, 2)
+    spectra = Vector{NeutrinoDistribution}(undef, 3)
+    for (slot, state) in zip(order, states)
+        spectra[slot] = qke_distribution(h, state)
+    end
+    spectra
+end
+
 """
     qke_distribution(history, state; basis=:mass, time=:final,
                      coordinate=:cosmic, N_eff_share=1)

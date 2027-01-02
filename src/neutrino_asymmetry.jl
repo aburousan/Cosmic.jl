@@ -86,7 +86,7 @@ function _asymmetric_rhs!(du, u, p::_AsymmetricProblem, lnx)
     x, z = exp(lnx), exp(u[end])
     Tcm = _ME_MEV / x
     T = z * Tcm
-    _electron_points!(d, x)
+    w = _electron_weights(d, lnx, z)
     bases, a = _asymmetric_matrices(p, u, Tcm, T)
     lnT = log(T)
     ρ, P = T^4 * d.plasma.ρ(lnT), T^4 * d.plasma.P(lnT)
@@ -100,7 +100,7 @@ function _asymmetric_rhs!(du, u, p::_AsymmetricProblem, lnx)
         local own, other = a[s], a[3-s]                # local: threads share any name that the function uses elsewhere
         local ϱ1 = own[i] * g.f0[i]
         local rate = 4 * _GF^2 * Tcm^5 / ((2π)^3 * g.y[i]^2) / (H * g.f0[i])
-        C[s][i] = rate * (_electron_collisions(d.scattering[i], d.annihilation[i], own, other, ϱ1, z, d.GL, d.GR) +
+        C[s][i] = rate * (_electron_collisions(view(w, :, :, :, i), own, other, ϱ1, d.GL, d.GR) +
                           _self_collisions(d.self[i], own, other, ϱ1))
     end
     # Collisions keep the number of neutrinos minus antineutrinos of each flavour. The quadrature does so up to its own error;
@@ -138,7 +138,8 @@ themselves are included, in the scheme of Froustey & Pitrou (arXiv:2110.11889). 
 momenta, too fast by then to matter, is averaged. If mixing starts late, for special combinations such as opposite asymmetries, the result can
 depend on `T_average`: compare two values.
 
-It takes minutes on many cores, longer for large asymmetries, which turn faster.
+It takes some minutes on 16 cores with the default settings, and about a quarter of that with `n = 20, points = 8`, which changes N_eff by 10⁻⁵. Small unequal
+asymmetries take longer than large ones.
 """
 function asymmetric_neutrino_decoupling(ξ; oscillations=true, sin²θ12=0.318, sin²θ23=0.574, sin²θ13=0.022, Δm²21=7.50e-5, Δm²31=2.55e-3,
     couplings=(0.727, -0.273, 0.233), order=3, T_start=20.0, T_end=0.01, T_average=2.2, n=40, points=16, reltol=1e-6, abstol=1e-8)
@@ -147,12 +148,11 @@ function asymmetric_neutrino_decoupling(ξ; oscillations=true, sin²θ12=0.318, 
         throw(ArgumentError("give one ξ or three, (ξ_e, ξ_μ, ξ_τ), none above 2 in size"))
     T_start > T_average > T_end || throw(ArgumentError("T_average must lie between T_start and T_end"))
     g = _DecouplingGrid(n)
-    empty_ = () -> [_Collision[] for _ in 1:n]
     rule = _gauss_rule(points)
     d = _DecouplingProblem(g, _Plasma(T_end / 2, 2T_start; order, thermal=[_MUONS]), _pmns(sin²θ12, sin²θ23, sin²θ13),
         SVector(0.0, Δm²21, Δm²31) .* 1e-12, oscillations,
         SDiagonal(couplings[1], couplings[2], couplings[2]), SDiagonal(couplings[3], couplings[3], couplings[3]),
-        rule, empty_(), empty_(), empty_(), Ref(NaN), Float64[])
+        rule, [_Collision[] for _ in 1:n], _ElectronWeights(Dict()), Float64[])
     for i in 1:n
         _self_points!(d.self[i], g, i, rule, g.y[end])
     end

@@ -148,6 +148,9 @@ function SecondOrderTimes(bg::BackgroundCache; a_start=1e-8, dτ=1.5, early=0.08
     ν = NeutrinoNodes(c, nq)
     all(a_start * y < 0.01q for (y, q) in zip(ν.y, ν.q)) || throw(ArgumentError(
         "a massive species is not relativistic at a_start = $a_start"))
+    # in the radiation era τ = 1/ℋ; before the background table begins it is not
+    isapprox(_value(bg.η(log(a_start)) * bg.ℋ(log(a_start))), 1; rtol=1e-2) || throw(ArgumentError(
+        "the background does not reach back to a_start = $a_start in the radiation era: start later, or give BackgroundCache an earlier x_min"))
     de = _fld_species(c)
     de === nothing || ρ_over_ρc0(de, a_start) < 1e-3 * E(c, a_start)^2 || throw(ArgumentError(
         "second order starts from radiation, and this dark energy is not negligible at a_start = $a_start"))
@@ -1233,6 +1236,7 @@ function _so_check_cosmology(c::Cosmology, rec::RecombinationSolution)
         "second order is formulated for flat space: with curvature the modes do not combine as k₁ + k₂ = k"))
     _dcdm_params(c) === nothing && rec.dm === nothing ||
         throw(ArgumentError("second order has photons, baryons, cold dark matter, neutrinos and dark energy"))
+    any(_is_warm, get_all_species(c, MassiveNeutrinos)) && throw(ArgumentError("second order does not include warm dark matter yet"))
 end
 
 "First-order wavenumbers: logarithmic up to `dk/dlnk`, then linear."
@@ -1267,7 +1271,12 @@ function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Re
     kinds = ic isa Tuple ? ic : (ic, ic)
     length(kinds) == 2 || throw(ArgumentError("ic is one kind of wave or a pair of them, not $ic"))
     foreach(_so_check_start, kinds)
-    bg = BackgroundCache(c, rec)
+    # a table that begins before the first wave does, with the usual spacing
+    x_min = min(log(1e-10), log(a_start) - 3)
+    bg = BackgroundCache(c, rec; x_min, n=ceil(Int, 6000 * x_min / log(1e-10)))
+    # measured: from 1e-8 on the start does not matter, earlier the rounding of very long waves grows until nothing is left of them
+    a_start >= 1e-8 || max(k1, k2, k) * _value(bg.η(log(a_start))) >= 1e-5 || throw(ArgumentError(
+        "a_start = $a_start is too early for waves this long: rounding errors would take over. Use 1e-8, the default"))
     t = SecondOrderTimes(bg; a_start, dτ, early, τ_free, growth, nq)
     massive = !isempty(t.ν.nodes)
     # four nodes tight around each leg read it exactly at the leg itself

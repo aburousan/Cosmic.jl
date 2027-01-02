@@ -193,7 +193,7 @@ end
             Cosmic._annihilation_points!(annihilation, grid, i, 0.5, rule, 30.0)
             f = grid.f0[i]
             @test maximum(abs, Cosmic._self_collisions(self, flat, flat, flat[i] * f)) < 1e-12
-            @test maximum(abs, Cosmic._electron_collisions(scattering, annihilation, flat, flat, flat[i] * f, 1.0, G...)) < 1e-12
+            @test maximum(abs, Cosmic._electron_collisions(Cosmic._electron_weights!(zeros(4, length(flat) + 1, 2), scattering, annihilation, 1.0), flat, flat, flat[i] * f, G...)) < 1e-12
             C = tr(Cosmic._self_collisions(self, bent, bent, bent[i] * f)) * grid.w3[i] / (grid.y[i]^2 * f)
             ΔE += C
             total += abs(C)
@@ -426,6 +426,19 @@ end
     @test b.Y_p ≈ bbn(ω_b=0.02242, ξ_ν=ξ, N_eff=qke_neff(alone)).Y_p rtol = 5e-4
     @test b.Y_p < bbn(ω_b=0.02242).Y_p - 0.01
     @test_throws ArgumentError bbn(ω_b=0.02242, qke_history=alone, ξ_ν=0.01)
+    # the same spectra in a cosmology: density, helium, and which mass belongs to which state
+    c = cosmology(neutrinos=alone, m_ν=[0.0, 0.0, 0.0])
+    @test Cosmic._N_eff_of(c) ≈ qke_neff(alone) rtol = 3e-4
+    @test c.Yp ≈ bbn(ω_b=Ω_b(c) * c.h^2, qke_history=alone).Y_p rtol = 1e-4
+    plain, solved = cosmology(), cosmology(neutrinos=standard_qke_history())
+    @test all(a -> isapprox(E(solved, a), E(plain, a); rtol=1e-5), (1e-8, 1e-5, 1e-2, 0.5))
+    @test solved.Yp ≈ plain.Yp rtol = 2e-5
+    state(k) = qke_distribution(alone, k).f0(3.0)
+    @test [s.f0(3.0) for s in Cosmic._mass_state_spectra(alone, [0.06, 0.0, 0.0])] == state.([3, 1, 2])
+    @test [s.f0(3.0) for s in Cosmic._mass_state_spectra(alone, [0.0, 0.05, 0.0508])] == state.([3, 1, 2])       # inverted
+    for bad in ((; ξ_ν=0.1), (; N_eff=3.5), (; m_ν=[0.1, 0.1, 0.1, 0.1]))
+        @test_throws ArgumentError cosmology(; neutrinos=alone, bad...)
+    end
     @test_throws ArgumentError asymmetric_neutrino_decoupling((0.1, 0.2))
     @test_throws ArgumentError asymmetric_neutrino_decoupling(3.0)
 end

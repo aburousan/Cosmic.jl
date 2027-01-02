@@ -195,44 +195,121 @@ end
 @inline _with_trace(A) = A + sum(A[k, k] for k in 1:3) * one(A)
 
 """
-Sum of G_F-independent collision terms at node `i` from electrons at the temperature z/a, without 4/((2π)³y₁²). `a` are the spectra
+Weights of both kinds of collisions with electrons at the temperature z/a for one momentum, from their points: `[l, 1, kind]` are the sums over all points of kernel × statistics for
+`l` = gain of the first and of the second kernel, loss of the first and of the second, and `[l, 1+i, kind]` the same times the weight with which the spectrum of the
+other neutrino is read at the node i. That neutrino enters linearly, so the matrices are multiplied only once.
+"""
+function _electron_weights!(w, scattering, annihilation, z)
+    fill!(w, 0.0)
+    fe(ε) = 1 / (exp(ε / z) + 1)
+    # ν(1) + e(2) → ν(3) + e(4), and ν(1) + ν̄(2) → e⁻(3) + e⁺(4)
+    _sum_points!(view(w, :, :, 1), scattering, Val(2), p -> (f2 = fe(p.e[1]); f4 = fe(p.e[3]); (f4 * (1 - f2), f2 * (1 - f4))))
+    _sum_points!(view(w, :, :, 2), annihilation, Val(1), p -> (f3 = fe(p.e[2]); f4 = fe(p.e[3]); (f3 * f4, (1 - f3) * (1 - f4))))
+    w
+end
+function _sum_points!(w, points, ::Val{K}, statistics::F) where {K,F}
+    @inbounds for p in points
+        gain, loss = statistics(p)
+        v = (p.k1 * gain, p.k2 * gain, p.k1 * loss, p.k2 * loss)
+        first_, c, f = p.at[K], p.c[K], 1 / (exp(p.e[K]) + 1)
+        for l in 1:4
+            w[l, 1] += v[l]
+        end
+        for m in 1:_STENCIL, l in 1:4
+            w[l, first_+m] += v[l] * f * c[m]
+        end
+    end
+end
+
+"""
+Sum of G_F-independent collision terms from electrons, without 4/((2π)³y₁²), with the weights `w` of [`_electron_weights!`](@ref). `a` are the spectra
 of the particles themselves and `b` those of their antiparticles. Electrons and positrons are equally many.
 """
-function _electron_collisions(scattering, annihilation, a, b, ϱ1, z, GL, GR)
+function _electron_collisions(w, a, b, ϱ1, GL, GR)
     I1 = one(ϱ1)
-    total = zero(ϱ1) * z
-    fe(ε) = 1 / (exp(ε / z) + 1)
-    for p in scattering
-        f2, f4 = fe(p.e[1]), fe(p.e[3])
-        ϱ3 = _read(a, p.at[2], p.c[2], p.e[2])
-        gain, loss = f4 * (1 - f2), f2 * (1 - f4)
-        # G ϱ₃ G' (1 - ϱ₁) f₄(1-f₂) - ϱ₁ G'(1 - ϱ₃) G f₂(1-f₄)
-        term(A, B) = gain * (A * ϱ3 * B * (I1 - ϱ1)) - loss * (ϱ1 * B * (I1 - ϱ3) * A)
-        total += p.k1 * (term(GL, GL) + term(GR, GR)) + p.k2 * (term(GR, GL) + term(GL, GR))
+    both(x1, x2) = GL * x1 * GL + GR * x1 * GR + GR * x2 * GL + GL * x2 * GR
+    g1, g2, l1, l2 = _read_sums(view(w, :, :, 1), a)
+    # G ϱ₃ G' (1 - ϱ₁) f₄(1-f₂) - ϱ₁ G'(1 - ϱ₃) G f₂(1-f₄)
+    total = both(g1, g2) * (I1 - ϱ1) - ϱ1 * both(w[3, 1, 1] * I1 - l1, w[4, 1, 1] * I1 - l2)
+    g1, g2, l1, l2 = _read_sums(view(w, :, :, 2), b)
+    # G (1 - ϱ₂) G' (1 - ϱ₁) f₃f₄ - G ϱ₂ G' ϱ₁ (1-f₃)(1-f₄)
+    _twice_symmetric(total + both(w[1, 1, 2] * I1 - g1, w[2, 1, 2] * I1 - g2) * (I1 - ϱ1) - both(l1, l2) * ϱ1)
+end
+function _read_sums(w, x)
+    g1 = g2 = l1 = l2 = zero(eltype(w)) * zero(x[1])
+    @inbounds for i in eachindex(x)
+        g1, g2, l1, l2 = g1 + w[1, i+1] * x[i], g2 + w[2, i+1] * x[i], l1 + w[3, i+1] * x[i], l2 + w[4, i+1] * x[i]
     end
-    for p in annihilation
-        f3, f4 = fe(p.e[2]), fe(p.e[3])
-        ϱ2 = _read(b, p.at[1], p.c[1], p.e[1])
-        gain, loss = f3 * f4, (1 - f3) * (1 - f4)
-        term(A, B) = gain * (A * (I1 - ϱ2) * B * (I1 - ϱ1)) - loss * (A * ϱ2 * B * ϱ1)
-        total += p.k1 * (term(GL, GL) + term(GR, GR)) + p.k2 * (term(GR, GL) + term(GL, GR))
+    g1, g2, l1, l2
+end
+
+# The weights are smooth in ln x and in z. They are calculated where they are needed on a grid of ln x, for five values of z around the present one,
+# and interpolated. The errors are far below those of the quadrature, see the tests.
+const _WEIGHT_STEP, _WEIGHT_Z = 0.03, 0.005
+mutable struct _ElectronWeights
+    at::Dict{Int,Tuple{Float64,Array{Float64,5}}}      # index in ln x => (middle z, weights [l, 1 or 1+i, kind, momentum, z])
+end
+
+function _weights_at!(d, j, z)
+    found = get(d.electrons.at, j, nothing)
+    found !== nothing && abs(z / found[1] - 1) <= _WEIGHT_Z && return found
+    n, x = length(d.grid.y), exp(j * _WEIGHT_STEP)
+    w = zeros(4, n + 1, 2, n, 5)
+    ymax = max(d.grid.y[end], 30.0)
+    Threads.@threads :greedy for i in 1:n
+        scattering, annihilation = _Collision[], _Collision[]
+        _scattering_points!(scattering, d.grid, i, x, d.rule, ymax)
+        _annihilation_points!(annihilation, d.grid, i, x, d.rule, ymax)
+        for k in 1:5
+            _electron_weights!(view(w, :, :, :, i, k), scattering, annihilation, z * (1 + (k - 3) * _WEIGHT_Z))
+        end
     end
-    _twice_symmetric(total)
+    filter!(p -> abs(p.first - j) <= 12, d.electrons.at)
+    d.electrons.at[j] = (z, w)
+end
+
+"Lagrange weights of the points 0, 1, …, N-1 at `t`."
+_lagrange_weights(t, ::Val{N}) where {N} = ntuple(m -> prod(k == m ? one(t) : (t - (k - 1)) / (m - k) for k in 1:N), Val(N))
+
+"Weights for every momentum at ln x and z, `[l, 1 or 1+i, kind, momentum]`."
+function _electron_weights(d, lnx, z)
+    s = lnx / _WEIGHT_STEP
+    first_ = floor(Int, s) - 3
+    along = _lagrange_weights(s - first_, Val(8))
+    n = length(d.grid.y)
+    out = zeros(typeof(1.0 * z), 4, n + 1, 2, n)
+    for m in 1:8
+        middle, w = _weights_at!(d, first_ + m - 1, _value(z))
+        across = _lagrange_weights((z / middle - 1) / _WEIGHT_Z + 2, Val(5))
+        for k in 1:5
+            c = along[m] * across[k]
+            @inbounds @simd for i in eachindex(out)
+                out[i] += c * w[i+(k-1)*length(out)]
+            end
+        end
+    end
+    out
 end
 
 function _self_collisions(points, a, b, ϱ1)
     I1 = one(ϱ1)
-    total = zero(ϱ1)
-    n1 = I1 - ϱ1
+    gain = loss = zero(ϱ1)
+    ϱ2 = ϱb2 = n2 = nb2 = zero(ϱ1)
+    y2 = NaN
     for p in points
-        ϱ2, ϱ3, ϱ4 = (_read(a, p.at[k], p.c[k], p.e[k]) for k in 1:3)
-        ϱb2, ϱb4 = a === b ? (ϱ2, ϱ4) : (_read(b, p.at[1], p.c[1], p.e[1]), _read(b, p.at[3], p.c[3], p.e[3]))
-        n2, n3, n4, nb2, nb4 = I1 - ϱ2, I1 - ϱ3, I1 - ϱ4, I1 - ϱb2, I1 - ϱb4
-        total += p.k1 * (n1 * ϱ3 * _with_trace(n2 * ϱ4) - ϱ1 * n3 * _with_trace(ϱ2 * n4))
-        total += p.k2 * (n1 * nb2 * _with_trace(ϱb4 * ϱ3) - ϱ1 * ϱb2 * _with_trace(nb4 * n3) +
-                         n1 * ϱ3 * _with_trace(ϱb4 * nb2) - ϱ1 * n3 * _with_trace(nb4 * ϱb2))
+        if p.e[1] != y2                                     # the same for a whole row of points
+            y2 = p.e[1]
+            ϱ2 = _read(a, p.at[1], p.c[1], y2)
+            ϱb2 = a === b ? ϱ2 : _read(b, p.at[1], p.c[1], y2)
+            n2, nb2 = I1 - ϱ2, I1 - ϱb2
+        end
+        ϱ3, ϱ4 = _read(a, p.at[2], p.c[2], p.e[2]), _read(a, p.at[3], p.c[3], p.e[3])
+        ϱb4 = a === b ? ϱ4 : _read(b, p.at[3], p.c[3], p.e[3])
+        n3, n4, nb4 = I1 - ϱ3, I1 - ϱ4, I1 - ϱb4
+        gain += ϱ3 * _with_trace(p.k1 * (n2 * ϱ4) + p.k2 * (ϱb4 * nb2)) + p.k2 * (nb2 * _with_trace(ϱb4 * ϱ3))
+        loss += n3 * _with_trace(p.k1 * (ϱ2 * n4) + p.k2 * (nb4 * ϱb2)) + p.k2 * (ϱb2 * _with_trace(nb4 * n3))
     end
-    _twice_symmetric(total) / 4
+    _twice_symmetric((I1 - ϱ1) * gain - ϱ1 * loss) / 4
 end
 
 # --- the evolution ---------------------------------------------------------------------------
@@ -266,9 +343,7 @@ struct _DecouplingProblem{P,Q}
     GR::SDiagonal{3,Float64}
     rule::Q
     self::Vector{Vector{_Collision}}
-    scattering::Vector{Vector{_Collision}}
-    annihilation::Vector{Vector{_Collision}}
-    at::Base.RefValue{Float64}        # the x of the electron points
+    electrons::_ElectronWeights
     Γ::Vector{Float64}                # decay rates of the relics out of equilibrium, MeV
 end
 
@@ -296,16 +371,6 @@ function _flavour_matrices(d::_DecouplingProblem, u, x, T)
     basis, [_Mat3{eltype(u)}(basis[i] * diagonal(i) * basis[i]') for i in 1:n]
 end
 
-function _electron_points!(d::_DecouplingProblem, x)
-    d.at[] == x && return
-    Threads.@threads :greedy for i in eachindex(d.grid.y)
-        ymax = max(d.grid.y[end], 30.0)
-        _scattering_points!(empty!(d.scattering[i]), d.grid, i, x, d.rule, ymax)
-        _annihilation_points!(empty!(d.annihilation[i]), d.grid, i, x, d.rule, ymax)
-    end
-    d.at[] = x
-end
-
 # u = (ϱ/f₀ - 1 on the diagonal in the oscillation basis, three per momentum; ln z; ρ_X x³ of each decaying
 # relic, MeV⁴), against ln x
 function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
@@ -313,7 +378,7 @@ function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
     z = exp(u[3n+1])
     Tcm = _ME_MEV / x
     T = z * Tcm
-    _electron_points!(d, x)
+    w = _electron_weights(d, lnx, z)
     basis, a = _flavour_matrices(d, u, x, _value(T))
     lnT = log(T)
     ρ, P = T^4 * d.plasma.ρ(lnT), T^4 * d.plasma.P(lnT)
@@ -323,7 +388,7 @@ function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
     H = sqrt(8π * _GN / 3 * (ρ + ρν + sum(ρX)))
     Threads.@threads :greedy for i in 1:n
         ϱ1 = a[i] * g.f0[i]
-        C = _electron_collisions(d.scattering[i], d.annihilation[i], a, a, ϱ1, z, d.GL, d.GR) +
+        C = _electron_collisions(view(w, :, :, :, i), a, a, ϱ1, d.GL, d.GR) +
             _self_collisions(d.self[i], a, a, ϱ1)
         rate = 4 * _GF^2 * Tcm^5 / ((2π)^3 * g.y[i]^2) / (H * g.f0[i])
         B = basis[i]' * C * basis[i]
@@ -372,12 +437,11 @@ function neutrino_decoupling(; oscillations=true, sin²θ12=0.318, sin²θ23=0.5
         r.m > 25T_end || throw(ArgumentError("a relic of $(r.m) MeV is still there at T_end = $T_end MeV"))
     end
     g = _DecouplingGrid(n)
-    empty_ = () -> [_Collision[] for _ in 1:n]
     rule = _gauss_rule(points)
     d = _DecouplingProblem(g, _Plasma(T_end / 2, 2T_start; order, thermal), _pmns(sin²θ12, sin²θ23, sin²θ13),
         SVector(0.0, Δm²21, Δm²31) .* 1e-12, oscillations,
         SDiagonal(couplings[1], couplings[2], couplings[2]), SDiagonal(couplings[3], couplings[3], couplings[3]),
-        rule, empty_(), empty_(), empty_(), Ref(NaN), [_HBAR_MEV_S / r.τ for r in decaying])
+        rule, [_Collision[] for _ in 1:n], _ElectronWeights(Dict()), [_HBAR_MEV_S / r.τ for r in decaying])
     for i in 1:n
         _self_points!(d.self[i], g, i, rule, g.y[end])
     end
