@@ -637,10 +637,10 @@ n→p (`direction = +1`) or p→n (`direction = -1`) conversion rate in 1/s.
     χ(E) = E_ν² · g_ν(E_ν, x_ν) · g(-E, x),   E_ν = E - s·q
 
 Temperatures in MeV. See the module docstring for why the χ(E) + χ(-E) form is the
-right way to write this. `distortion(E_ν)` is the relative departure of the
+right way to write this. `distortion(E_ν)`, with E_ν < 0 for a particle in the final state, is the relative departure of the
 ν_e spectrum from the thermal one, for the Born rate.
 """
-function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, distortion=nothing)
+function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, distortion=nothing, ξ_thermal=nothing)
     x = _ME_MEV / T_γ
     xν = _ME_MEV / T_ν
     s = direction
@@ -650,7 +650,7 @@ function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, disto
         # for E_ν < 0 the neutrino is in the final state and 1 - f(|E_ν|) counts
         fν = _fd(Eν, xν, s * ξ_ν)
         if distortion !== nothing
-            δ = distortion(abs(Eν))
+            δ = distortion(Eν)
             fν += Eν < 0 ? -(1 - fν) * δ : fν * δ
         end
         Eν^2 * fν * _fd(-E, x)
@@ -679,7 +679,7 @@ function weak_rate(T_γ, T_ν, τ_n; direction=1, thermal=true, ξ_ν=0.0, disto
     # Finite-temperature (plasma) QED correction. It vanishes at T = 0, so it does not
     # enter F_n -- it changes the rates without changing the decay they are normalised
     # against, and therefore does not cancel.
-    thermal && (acc += _thermal_lookup(T_γ, s, ξ_ν))
+    thermal && (acc += _thermal_lookup(T_γ, s, something(ξ_thermal, ξ_ν)))
 
     acc / (τ_n * _FN)
 end
@@ -916,8 +916,11 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
     # A nonzero ξ has its own finite-temperature QED correction. Build that
     # interpolation once before the threaded weak-rate loop so no worker can
     # accidentally reuse the shipped ξ=0 table or race its construction.
-    thermal_weak && !iszero(ξ_ν) &&
-        _thermal_lookup(T_of_T9(T9_start), 1, ξ_ν)
+    asymmetric = qke_history.antineutrinos !== nothing
+    asymmetric && !iszero(ξ_ν) && throw(ArgumentError("qke_history has its own lepton asymmetry: leave ξ_ν out"))
+    ξ_table = asymmetric ? _freeze_out_degeneracy(qke_history, qke_electron_flavor) : ξ_ν
+    thermal_weak && !iszero(ξ_table) &&
+        _thermal_lookup(T_of_T9(T9_start), 1, ξ_table)
     Threads.@threads for i in eachindex(lnT9s)
         Tγ = T_of_T9(exp(lnT9s[i]))
         _ρb[i] = baryon_density(Tγ)
@@ -1015,7 +1018,10 @@ function bbn(; ω_b=0.02242, ω_m=0.0, N_eff=nothing, τ_n=878.4, ξ_ν=0.0,
         nothing
     end
     Tγ_weak = T_of_T9(T9_weak)
-    ξ_term = if iszero(ξ_ν)
+    ξ_term = if asymmetric
+        T_e, ξ_e = _thermal_match(qke_history, qke_electron_flavor, Tγ_weak)
+        ξ_e * T_e / Tγ_weak
+    elseif iszero(ξ_ν)
         0.0
     else
         ξ_ν * qke_neutrino_temperature(qke_history, Tγ_weak; flavor=qke_electron_flavor) / Tγ_weak

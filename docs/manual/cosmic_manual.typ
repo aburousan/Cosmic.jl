@@ -184,7 +184,7 @@ The dashed line is the baryon density measured by the CMB. The lithium seen in o
 
 An excess of electron neutrinos, $xi = mu\/T > 0$, turns neutrons into protons, so less helium is made. Helium is the best measure of such an asymmetry.
 #cell("xi")
-In `cosmology(ξ_ν = ...)` the same number also changes the expansion and the CMB.
+In `cosmology(ξ_ν = ...)` the same number also changes the expansion and the CMB. If the flavours begin with different asymmetries, `asymmetric_neutrino_decoupling((ξ_e, ξ_μ, ξ_τ))` follows how oscillations and collisions mix them, and `bbn(qke_history = ...)` takes the result.
 
 == How many neutrinos
 
@@ -516,14 +516,13 @@ Two kinds of checks stand behind the numbers in this manual.
 - Halos of all masses together are as clustered as the matter they are made of.
 - Light axions of $10^(-28)$ and $10^(-26)$ eV give the same matter spectrum when every swing of their field is followed until today, to 0.1 %.
 
-#figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5 % of the critical density, against the same universe with none.])
+#figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5 % of the critical density, against the same universe with none. Last row: an asymmetry that begins in the electron neutrinos, helium for thermal neutrinos with the asymmetry $xi$, and dark matter that is partly axions, partly decaying or both.])
 
 == What is not included
 
 - An axion that swings fast while gravity is already modified is refused.
 - Second order works in flat space. Dark energy may have any $w(a)$ on one side of $-1$.
 - Graphics cards take over the projection of flat CMB spectra and the kernel of induced gravitational waves. The differential equations are solved on the processor.
-- An asymmetry between neutrinos and antineutrinos (`ξ_ν`, `ξ_νe`) acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.
 - The late $y$ distortion counts the gas in halos and the gas heated by reionization, not the gas that shocks between the halos.
 - The pressure of gas in halos, the non-linear matter spectrum and the infrared galaxies rest on fits to simulations or data. They are as good as those fits.
 

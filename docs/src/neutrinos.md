@@ -107,12 +107,32 @@ grid; no common-``f_0`` assumption is made.
 BBN charged-current rates require the electron-flavour chemical potential,
 which is not generally the same object as a list attached to mass slots.
 Cosmic infers `ξ_νe` only when every slot has a common ξ. For unequal values,
-pass `cosmology(ξ_νe=...)` explicitly; without a neutrino oscillation/QKE model
-there is no justified automatic mapping.
+pass `cosmology(ξ_νe=...)` explicitly, for example with the value that the next section gives.
 
 `TabulatedNu(f0, dlnf0)` accepts an arbitrary distribution — non-thermal
 relics, sterile admixtures — as callables for ``f_0(q)`` and
 ``d\ln f_0/d\ln q``.
+
+## A lepton asymmetry during decoupling
+
+If the three flavours begin with different asymmetries, oscillations and collisions bring them closer to each other before the light elements form, but not always all the way.
+[`asymmetric_neutrino_decoupling`](@ref) follows the spectra of neutrinos and antineutrinos through this, with the collision integrals of [`neutrino_decoupling`](@ref), the
+oscillations, and the potential that the neutrinos make for each other. That potential lets all momenta turn together. The scheme is that of [Froustey & Pitrou](@cite Froustey:2021azz).
+
+```julia
+h = asymmetric_neutrino_decoupling((0.1, 0.0, 0.01))       # ξ of ν_e, ν_μ, ν_τ at 20 MeV
+neutrino_degeneracy(h, 0.1)                                # (0.038, 0.034, 0.034) at T = 0.1 MeV
+qke_neff(h)                                                # 3.0458
+bbn(ω_b = 0.02242, qke_history = h).Y_p                    # 0.2368, against 0.2457 without an asymmetry
+```
+
+What checks it:
+- Two of the four cases in figure 10 of that paper. For (0.1, 0, 0.01) the excess of neutrinos, in the units of the figure, ends at 3.8, 3.4 and 3.4 here and near 3.9, 3.6 and 3.5 there, as read from the figure; for
+  (0, 0.005, 0.0005) at 0.160, 0.186 and 0.185 here and near 0.16, 0.19 and 0.19 there. Part of the difference is that the muons at 20 MeV, whose heat dilutes the asymmetry by 3%, are counted here.
+- With equal asymmetries the helium is that of thermal spectra with the same ``ξ``, to 2×10⁻⁵.
+- Without any asymmetry it gives the N_eff of [`neutrino_decoupling`](@ref) to 10⁻⁶. Collisions keep the number of each flavour and oscillations the sum of the three.
+
+The common rotation becomes faster and faster and is averaged below `T_average`.
 
 ## Massive neutrinos in the perturbations
 

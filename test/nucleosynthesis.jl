@@ -192,9 +192,9 @@ end
             Cosmic._scattering_points!(scattering, grid, i, 0.5, rule, 30.0)
             Cosmic._annihilation_points!(annihilation, grid, i, 0.5, rule, 30.0)
             f = grid.f0[i]
-            @test maximum(abs, Cosmic._self_collisions(self, flat, flat[i] * f)) < 1e-12
-            @test maximum(abs, Cosmic._electron_collisions(scattering, annihilation, flat, flat[i] * f, 1.0, G...)) < 1e-12
-            C = tr(Cosmic._self_collisions(self, bent, bent[i] * f)) * grid.w3[i] / (grid.y[i]^2 * f)
+            @test maximum(abs, Cosmic._self_collisions(self, flat, flat, flat[i] * f)) < 1e-12
+            @test maximum(abs, Cosmic._electron_collisions(scattering, annihilation, flat, flat, flat[i] * f, 1.0, G...)) < 1e-12
+            C = tr(Cosmic._self_collisions(self, bent, bent, bent[i] * f)) * grid.w3[i] / (grid.y[i]^2 * f)
             ΔE += C
             total += abs(C)
         end
@@ -395,4 +395,37 @@ end
 
     # cosmology(Yp = :bbn) must close the loop: helium consistent with its own ω_b
     @test 0.24 < c.Yp < 0.25
+end
+
+@testset "neutrino decoupling with a lepton asymmetry" begin
+    # a coarse grid and a late start, for speed
+    small = (; n=8, points=4, T_start=12.0, T_average=5.0, reltol=1e-5, abstol=1e-8)
+    g = Cosmic._DecouplingGrid(8)
+    w2 = Cosmic._moment_weights(g, 2) ./ g.f0
+    # 6∫(ϱ - ϱ̄)y²dy/2π², which is ξ for a small asymmetry and aT = 1
+    excess(h, j) = [6sum(w2[i] * real(h.rho[j, i, f, f] - h.antineutrinos[j, i, f, f]) for i in 1:8) / 2π^2 for f in 1:3]
+    none = asymmetric_neutrino_decoupling(0.0; small...)
+    usual = neutrino_decoupling(n=8, points=4, T_start=12.0)
+    @test qke_neff(none) ≈ qke_neff(usual) rtol = 2e-5
+    @test maximum(maximum(abs, excess(none, j)) for j in eachindex(none.x)) < 1e-12
+    # without oscillations each flavour keeps its number, and N_eff grows by 30/7 (ξ/π)² for each
+    alone = asymmetric_neutrino_decoupling((0.05, -0.02, 0.03); small..., oscillations=false)
+    @test excess(alone, 1) ≈ excess(alone, length(alone.x)) rtol = 1e-4
+    plain = neutrino_decoupling(n=8, points=4, T_start=12.0, oscillations=false)
+    @test qke_neff(alone) - qke_neff(plain) ≈ 30 / 7 * sum(abs2, neutrino_degeneracy(alone, 0.05)) / π^2 rtol = 0.05
+    # threads must not share anything: unequal flavours give the same numbers again
+    @test asymmetric_neutrino_decoupling((0.05, -0.02, 0.03); small..., oscillations=false).rho == alone.rho
+    # oscillations move it between the flavours and keep the sum; figure 10 of arXiv:2110.11889 ends near (0.16, 0.19, 0.19)/100
+    mixed = asymmetric_neutrino_decoupling((0.0, 0.005, 0.0005); small...)
+    first_, last_ = excess(mixed, 1), excess(mixed, length(mixed.x))
+    @test sum(first_) ≈ sum(last_) rtol = 1e-3
+    @test 100last_ ≈ [0.16, 0.19, 0.19] rtol = 0.05
+    # an excess of electron neutrinos makes less helium, as a thermal spectrum with the same ξ does
+    ξ = neutrino_degeneracy(alone, 1.0)[1]
+    b = bbn(ω_b=0.02242, qke_history=alone)
+    @test b.Y_p ≈ bbn(ω_b=0.02242, ξ_ν=ξ, N_eff=qke_neff(alone)).Y_p rtol = 5e-4
+    @test b.Y_p < bbn(ω_b=0.02242).Y_p - 0.01
+    @test_throws ArgumentError bbn(ω_b=0.02242, qke_history=alone, ξ_ν=0.01)
+    @test_throws ArgumentError asymmetric_neutrino_decoupling((0.1, 0.2))
+    @test_throws ArgumentError asymmetric_neutrino_decoupling(3.0)
 end

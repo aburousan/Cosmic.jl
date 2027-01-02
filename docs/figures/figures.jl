@@ -106,7 +106,7 @@ let fig = Figure(size=(1180, 720))
 end
 
 # ---- results beside data and beside other calculations
-let fig = Figure(size=(1180, 720)), big(x) = rich("10", superscript(string(x)))
+let fig = Figure(size=(1180, 1060)), big(x) = rich("10", superscript(string(x)))
     q = d[:planck]; ax = Axis(fig[1, 1], xlabel="multipole ℓ", ylabel="ℓ(ℓ+1)Cℓ/2π  [μK²]", title="Microwave background and Planck 2018")
     b = filter(x -> x.X == :TT, q.bins); D(x, v) = x.ℓ * (x.ℓ + 1) * v / 2π
     lines!(ax, q.ℓ, q.TT; color=blue)
@@ -133,5 +133,10 @@ let fig = Figure(size=(1180, 720)), big(x) = rich("10", superscript(string(x)))
     for (x, color, name, at) in ((q[1], blue, "without a lepton asymmetry", 0.62), (q[2], orange, "with a lepton asymmetry", 0.9)); y = x.q .^ 2 .* x.f; lines!(ax, x.q, y ./ maximum(y); color); label!(ax, 11.8, at, name; color, align=(:right, :center)); end; xlims!(ax, 0, 12)
     q = d[:pulses]; ax = Axis(fig[2, 3], xlabel="hν / kT", ylabel="x³ Δn  [10⁻⁵]", title="The same heat at different times"); hlines!(ax, 0; color=ink2, linewidth=1)
     for (x, color, (a, e)) in zip(q, (pink, orange, green, blue), ((1, 4), (5, 4), (1, 5), (1, 6))); lines!(ax, x.x, x.ΔI .* 1e5; color, label=a == 1 ? rich("z = ", big(e)) : rich("z = $a×", big(e))); end; xlims!(ax, 0, 15); axislegend(ax; position=:rb, framevisible=false)
+    q = d[:asymmetry]; ax = Axis(fig[3, 1], xscale=log10, xreversed=true, xlabel="temperature 1/a  [MeV]", ylabel="asymmetry ξ  [%]", title="Neutrino flavours share an asymmetry", xticks=[20, 10, 5, 2, 1])
+    for (y, color, name, at) in zip(q.N, (blue, green, orange), ("electron", "muon", "tau"), (8.6, 7.6, 6.6)); lines!(ax, q.T, y; color, linewidth=1.8); label!(ax, 1.05, at, name; color, align=(:right, :center)); end; xlims!(ax, 20, 1)
+    q = d[:helium]; ax = Axis(fig[3, 2], xlabel="asymmetry of electron neutrinos  ξ", ylabel="helium, share of the mass", title="and change the helium"); lines!(ax, q.ξ, q.Y; color=blue); i = argmin(abs.(q.ξ)); scatter!(ax, 0, q.Y[i]; color=ink, markersize=9); label!(ax, 0.006, q.Y[i], "no asymmetry"; align=(:left, :bottom), color=ink2)
+    q = d[:mixed]; ax = Axis(fig[3, 3], xscale=log10, xlabel="k  [1/Mpc]", ylabel="P(k) / P(k) of cold dark matter", title="Dark matter of several kinds", xticks=powers(-3:0))
+    for ((name, y), color) in zip(q.curves, (orange, blue, green)); lines!(ax, q.k, y; color, label=name); end; axislegend(ax; position=:lb, framevisible=false)
     put("checks.png", fig)
 end

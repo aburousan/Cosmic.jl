@@ -9,7 +9,8 @@ is at the end.
 
 ![Cosmic.jl beside Planck, DESI, axionCAMB and its own checks](assets/checks.png)
 
-*Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5% of the critical density, against the same universe with none.*
+*Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5% of the critical density, against the same universe with none. Last row: an asymmetry that begins in the electron neutrinos,
+helium for thermal neutrinos with the asymmetry ξ, and dark matter that is partly axions, partly decaying or both.*
 
 ## Validation
 

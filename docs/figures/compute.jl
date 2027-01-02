@@ -93,3 +93,14 @@ keep(sterile=[(o = sterile_neutrinos(c; m=7.1, kws...); (; o.q, f=(o.f .+ o.fbar
 # the same heat released at different times, as a change of the brightness x³Δn
 pulse(z0) = z -> 1e-5 * exp(-log(z / z0)^2 / 0.02) / (z * sqrt(0.02π)); quiet(x) = x^4 * exp(x) / expm1(x)^2
 keep(pulses=[(o = large_distortion(c, r; heat=pulse(z0), z_start=3z0, z_end=1e3, standard=false); (; z0, o.x, ΔI=o.x .^ 3 .* (o.n .- 1 ./ expm1.(o.x)))) for z0 in (1e4, 5e4, 1e5, 1e6)])
+# a lepton asymmetry that begins in one flavour: 600∫(ϱ - ϱ̄)y²dy/2π² against the temperature 1/a, and the helium it leaves
+h = asymmetric_neutrino_decoupling((0.1, 0.0, 0.01); n=20, points=8)
+g = Cosmic._DecouplingGrid(20); w = Cosmic._moment_weights(g, 2) ./ g.f0
+keep(asymmetry=(; T=Cosmic._ME_MEV ./ h.x, N=[[600sum(w[i] * real(h.rho[j, i, f, f] - h.antineutrinos[j, i, f, f]) for i in 1:20) / 2π^2 for j in eachindex(h.x)] for f in 1:3]))
+ξs = range(-0.1, 0.1; length=21); keep(helium=(; ξ=collect(ξs), Y=[bbn(ω_b=0.02242, ξ_ν=x).Y_p for x in ξs]))
+# dark matter that is partly a light axion and partly decays, against cold dark matter with the same start
+k = exp.(range(log(1e-3), log(3); length=250)); all_cold = matter_power_spectrum(c, r; nk=300)
+part(; kw...) = (u = cosmology(; kw...); power.(Ref(matter_power_spectrum(u, recombination(u); nk=300)), k) ./ power.(Ref(all_cold), k))
+keep(mixed=(; k, curves=[("5 % light axions", part(Ω_c=Ω_c(c) - 0.05, Ω_axion=0.05, m_axion=1e-26)),
+    ("5 % decaying", part(Ω_c=Ω_c(c) - 0.05, Ω_dcdm_ini=0.05, Γ_dcdm=100.0)),
+    ("both", part(Ω_c=Ω_c(c) - 0.1, Ω_axion=0.05, m_axion=1e-26, Ω_dcdm_ini=0.05, Γ_dcdm=100.0))]))

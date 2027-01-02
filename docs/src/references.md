@@ -17,6 +17,7 @@ If you use a part of Cosmic.jl in a paper, please cite the work it rests on as w
 ## Neutrinos
 
 - Quantum kinetic equations with oscillations and collisions: [Mangano:2005cc](@cite), [Froustey:2020mcq](@cite), [Bennett:2020zkv](@cite)
+- The same with a lepton asymmetry, and the scheme that averages the fast oscillations: [Froustey:2021azz](@cite)
 - Spectral distortions of the neutrinos in the weak rates: [Froustey:2019owm](@cite)
 - Corrections that are not included, and their size: [Jackson:2024gtr](@cite), [Drewes:2024wbw](@cite)
 - Interaction rates of neutrinos above 1.5 MeV: [Abazajian:2001nj](@cite)

@@ -35,6 +35,7 @@ include("neff.jl")
 include("bbn_expansion.jl")
 include("neutrino_qke.jl")
 include("neutrino_decoupling.jl")
+include("neutrino_asymmetry.jl")
 include("hyrec.jl")
 include("thermodynamics.jl")
 include("nuclear_deposition.jl")
@@ -109,7 +110,7 @@ export bbn, bbn_mc, rate_from_S_factor, BBNSolution, Y_He_bbn, primordial_bbn, w
 export thermal_weak_correction, generate_thermal_cache
 export qed_pressure, qed_energy_density, neff, N_eff_sm, nu_temperatures, scale_factor_at
 export ThermalRelic, DecayingRelic
-export FlavorDensityHistory, load_flavor_density_history, standard_qke_history, neutrino_decoupling,
+export FlavorDensityHistory, load_flavor_density_history, standard_qke_history, neutrino_decoupling, asymmetric_neutrino_decoupling, neutrino_degeneracy,
     validate_flavor_density_history, flavor_density_matrix, flavor_count,
     qke_photon_temperature, qke_scale_variable, qke_scale_factor,
     qke_neutrino_temperature,

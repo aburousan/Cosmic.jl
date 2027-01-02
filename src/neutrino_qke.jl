@@ -33,7 +33,7 @@ A momentum-dependent, Hermitian neutrino density-matrix history.
 
 Array dimensions are `rho[time, momentum, flavour, flavour]`.  `x = mₑa`,
 `y = pa`, `z = Tγa`, and `w` is FortEPiaNO's effective comoving neutrino
-temperature (1 in Cosmic's own solution).  `mass_occupation`, when present, contains the instantaneous
+temperature (1 in Cosmic's own solution). `antineutrinos` is the density matrix of the antineutrinos if it is another one.  `mass_occupation`, when present, contains the instantaneous
 matter/mass-basis diagonal occupations with dimensions
 `[time, momentum, state]`.  `momentum_weights`, when present, are the
 generalized Gauss--Laguerre weights for directly integrating `y³ ϱ` on the
@@ -50,14 +50,18 @@ struct FlavorDensityHistory{T<:AbstractFloat}
     momentum_weights::Union{Nothing,Vector{T}}
     source::String
     decoupling::DecouplingHistory
+    antineutrinos::Union{Nothing,Array{Complex{T},4}}
 end
 
-function FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source, ρX::Union{Nothing,AbstractVector})
+# with a lepton asymmetry `rho` is that of the neutrinos and `antineutrinos` the other half; the energy is their mean
+function FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source, ρX::Union{Nothing,AbstractVector},
+    antineutrinos=nothing)
     # ∫y³ϱ dy = (7π⁴/120) (T_ν a)⁴
-    zν = [(120 / (7π^4) * _qke_energy(y, real.(@view rho[j, :, i, i]), momentum_weights))^(1 / 4)
-          for j in eachindex(x), i in axes(rho, 3)]
+    energy(ϱ, j, i) = _qke_energy(y, real.(@view ϱ[j, :, i, i]), momentum_weights)
+    mean(j, i) = antineutrinos === nothing ? energy(rho, j, i) : (energy(rho, j, i) + energy(antineutrinos, j, i)) / 2
+    zν = [(120 / (7π^4) * mean(j, i))^(1 / 4) for j in eachindex(x), i in axes(rho, 3)]
     FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source,
-        DecouplingHistory(x, _ME_MEV .* z ./ x, _ME_MEV .* zν ./ x, ρX))
+        DecouplingHistory(x, _ME_MEV .* z ./ x, _ME_MEV .* zν ./ x, ρX), antineutrinos)
 end
 FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source) =
     FlavorDensityHistory(x, y, z, w, rho, mass_occupation, neff, momentum_weights, source, nothing)
@@ -353,8 +357,9 @@ function qke_occupation(h::FlavorDensityHistory, state::Integer, energy, Tγ;
 end
 
 function _qke_neff_integral(h::FlavorDensityHistory, x)
-    integral(j) = sum(_qke_energy(h.y, real.(@view h.rho[j, :, i, i]), h.momentum_weights)
-                      for i in axes(h.rho, 3))
+    halves = h.antineutrinos === nothing ? (h.rho,) : (h.rho, h.antineutrinos)
+    integral(j) = sum(_qke_energy(h.y, real.(@view ϱ[j, :, i, i]), h.momentum_weights)
+                      for i in axes(h.rho, 3), ϱ in halves) / length(halves)
     i0, i1, t = _qke_bracket(h.x, x, "x")
     z = _qke_linear(h.x, h.z, x)
     (11 / 4)^(4 / 3) / z^4 * (120 / (7π^4)) * ((1 - t) * integral(i0) + t * integral(i1))
@@ -484,10 +489,10 @@ function qke_distribution(h::FlavorDensityHistory, state::Integer;
 end
 
 "Ratio of a spectrum to 1/(e^y + 1), less one, at photon temperature `Tγ`; and `x` there."
-function _qke_flavor_spectrum(h::FlavorDensityHistory, flavor, Tγ)
+function _qke_flavor_spectrum(h::FlavorDensityHistory, flavor, Tγ, ϱ=h.rho)
     x = qke_scale_variable(h, Tγ)
     i0, i1, tx = _qke_bracket(h.x, clamp(x, first(h.x), last(h.x)), "x")
-    x, [((1 - tx) * real(h.rho[i0, i, flavor, flavor]) + tx * real(h.rho[i1, i, flavor, flavor])) /
+    x, [((1 - tx) * real(ϱ[i0, i, flavor, flavor]) + tx * real(ϱ[i1, i, flavor, flavor])) /
         _qke_fd0(h.y[i]) - 1 for i in eachindex(h.y)]
 end
 
@@ -505,10 +510,18 @@ function weak_rate(Tγ, h::FlavorDensityHistory, τn; direction=1, thermal=true,
         throw(ArgumentError("direction must be +1 (n→p) or -1 (p→n)"))
     1 <= flavor <= flavor_count(h) ||
         throw(BoundsError(1:flavor_count(h), flavor))
+    if h.antineutrinos !== nothing
+        iszero(ξ_ν) || throw(ArgumentError("this history has its own lepton asymmetry: leave ξ_ν out"))
+        return _asymmetric_weak_rate(Tγ, h, τn; direction, thermal, flavor)
+    end
     x, distortions = _qke_flavor_spectrum(h, flavor, Tγ)
     Tν = qke_neutrino_temperature(h, Tγ; flavor)
-    thermal_spectrum(E) = 1 / (exp(E * _ME_MEV / Tν) + 1)
-    distortion(E) = E * x > last(h.y) ? 0.0 :
-        first(_qke_distortion_profile(h.y, distortions, E * x)) / thermal_spectrum(E) - 1
+    distortion(Eν) = _spectral_distortion(h.y, distortions, x, abs(Eν), Tν, 0.0)
     weak_rate(Tγ, Tν, τn; direction, thermal, ξ_ν, distortion)
+end
+
+"Relative departure of a solved spectrum, at the energy `E` in electron masses, from the thermal one with `Tν` and `ξ`."
+function _spectral_distortion(y, distortions, x, E, Tν, ξ)
+    E * x > last(y) && return 0.0
+    first(_qke_distortion_profile(y, distortions, E * x)) * (exp(E * _ME_MEV / Tν - ξ) + 1) - 1
 end

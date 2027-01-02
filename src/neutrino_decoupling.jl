@@ -66,15 +66,21 @@ function _DecouplingGrid(n; ymax=30.0, scale=3.0)
     step = asinh(ymax / scale) / n
     y = [scale * sinh(step * i) for i in 1:n]
     g = _DecouplingGrid(y, 1 ./ (exp.(y) .+ 1), zeros(n), scale, step)
-    z, w = _gauss_rule(400)
-    for (zi, wi) in zip(z, w)
+    g.w3 .= _moment_weights(g, 3)
+    g
+end
+
+"Integration weights of ∫yᵖ f₀ a dy."
+function _moment_weights(g::_DecouplingGrid, p)
+    out = zeros(length(g.y))
+    for (zi, wi) in zip(_gauss_rule(400)...)
         q = 25 * (zi + 1)
         first_, c = _stencil(g, q)
         for m in 1:_STENCIL
-            g.w3[first_+m-1] += 25 * wi * q^3 / (exp(q) + 1) * c[m]
+            out[first_+m-1] += 25 * wi * q^p / (exp(q) + 1) * c[m]
         end
     end
-    g
+    out
 end
 
 "First node and Lagrange weights that interpolate a = ϱ/f₀ at `y`; constant beyond the last node."
@@ -188,8 +194,11 @@ end
 @inline _twice_symmetric(A) = A + A'
 @inline _with_trace(A) = A + sum(A[k, k] for k in 1:3) * one(A)
 
-"Sum of G_F-independent collision terms at node `i` from electrons at the temperature z/a, without 4/((2π)³y₁²)."
-function _electron_collisions(scattering, annihilation, a, ϱ1, z, GL, GR)
+"""
+Sum of G_F-independent collision terms at node `i` from electrons at the temperature z/a, without 4/((2π)³y₁²). `a` are the spectra
+of the particles themselves and `b` those of their antiparticles. Electrons and positrons are equally many.
+"""
+function _electron_collisions(scattering, annihilation, a, b, ϱ1, z, GL, GR)
     I1 = one(ϱ1)
     total = zero(ϱ1) * z
     fe(ε) = 1 / (exp(ε / z) + 1)
@@ -203,7 +212,7 @@ function _electron_collisions(scattering, annihilation, a, ϱ1, z, GL, GR)
     end
     for p in annihilation
         f3, f4 = fe(p.e[2]), fe(p.e[3])
-        ϱ2 = _read(a, p.at[1], p.c[1], p.e[1])
+        ϱ2 = _read(b, p.at[1], p.c[1], p.e[1])
         gain, loss = f3 * f4, (1 - f3) * (1 - f4)
         term(A, B) = gain * (A * (I1 - ϱ2) * B * (I1 - ϱ1)) - loss * (A * ϱ2 * B * ϱ1)
         total += p.k1 * (term(GL, GL) + term(GR, GR)) + p.k2 * (term(GR, GL) + term(GL, GR))
@@ -211,16 +220,17 @@ function _electron_collisions(scattering, annihilation, a, ϱ1, z, GL, GR)
     _twice_symmetric(total)
 end
 
-function _self_collisions(points, a, ϱ1)
+function _self_collisions(points, a, b, ϱ1)
     I1 = one(ϱ1)
     total = zero(ϱ1)
     n1 = I1 - ϱ1
     for p in points
         ϱ2, ϱ3, ϱ4 = (_read(a, p.at[k], p.c[k], p.e[k]) for k in 1:3)
-        n2, n3, n4 = I1 - ϱ2, I1 - ϱ3, I1 - ϱ4
+        ϱb2, ϱb4 = a === b ? (ϱ2, ϱ4) : (_read(b, p.at[1], p.c[1], p.e[1]), _read(b, p.at[3], p.c[3], p.e[3]))
+        n2, n3, n4, nb2, nb4 = I1 - ϱ2, I1 - ϱ3, I1 - ϱ4, I1 - ϱb2, I1 - ϱb4
         total += p.k1 * (n1 * ϱ3 * _with_trace(n2 * ϱ4) - ϱ1 * n3 * _with_trace(ϱ2 * n4))
-        total += p.k2 * (n1 * n2 * _with_trace(ϱ4 * ϱ3) - ϱ1 * ϱ2 * _with_trace(n4 * n3) +
-                         n1 * ϱ3 * _with_trace(ϱ4 * n2) - ϱ1 * n3 * _with_trace(n4 * ϱ2))
+        total += p.k2 * (n1 * nb2 * _with_trace(ϱb4 * ϱ3) - ϱ1 * ϱb2 * _with_trace(nb4 * n3) +
+                         n1 * ϱ3 * _with_trace(ϱb4 * nb2) - ϱ1 * n3 * _with_trace(nb4 * ϱb2))
     end
     _twice_symmetric(total) / 4
 end
@@ -313,8 +323,8 @@ function _decoupling_rhs!(du, u, d::_DecouplingProblem, lnx)
     H = sqrt(8π * _GN / 3 * (ρ + ρν + sum(ρX)))
     Threads.@threads :greedy for i in 1:n
         ϱ1 = a[i] * g.f0[i]
-        C = _electron_collisions(d.scattering[i], d.annihilation[i], a, ϱ1, z, d.GL, d.GR) +
-            _self_collisions(d.self[i], a, ϱ1)
+        C = _electron_collisions(d.scattering[i], d.annihilation[i], a, a, ϱ1, z, d.GL, d.GR) +
+            _self_collisions(d.self[i], a, a, ϱ1)
         rate = 4 * _GF^2 * Tcm^5 / ((2π)^3 * g.y[i]^2) / (H * g.f0[i])
         B = basis[i]' * C * basis[i]
         for k in 1:3
@@ -342,6 +352,8 @@ defaults are the values of Bennett et al. (their table 1). `order` is that of th
 [`qed_pressure`](@ref). `n` is the number of momenta. `T_start` and `T_end` are in MeV; the first is a temperature of the
 plasma, the second the comoving one that falls as 1/a, and the plasma ends 1.4 times hotter. QED corrections to the weak rates themselves are not
 included; Froustey et al. quote an estimate of -0.001 in N_eff for them.
+
+[`asymmetric_neutrino_decoupling`](@ref) does the same with a lepton asymmetry.
 
 `relics` are new particles that heat the electrons and photons, each a [`ThermalRelic`](@ref) or a
 [`DecayingRelic`](@ref). They lower N_eff, and `bbn(qke_history = …)` includes their energy density and the dilution of the

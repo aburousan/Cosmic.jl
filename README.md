@@ -75,7 +75,7 @@ Each step uses the result of the one before. If you change the neutrinos, the he
 |---|---|
 | **Any universe** | curvature, massive neutrinos, dark energy of any kind, warm or decaying dark matter, extra radiation |
 | **Light elements** | 62 nuclear reactions, calculated weak rates, error bars, your own nuclear rates |
-| **Neutrinos** | decoupling with oscillations, N_eff = 3.044 calculated, new light particles |
+| **Neutrinos** | decoupling with oscillations, N_eff = 3.044 calculated, unequal asymmetries between the flavours, new light particles |
 | **First atoms** | HyRec-2020 and RECFAST, reionization, energy from dark matter, dark matter that scatters |
 | **Microwave background** | T, E, B, lensing, gravitational waves, vector modes, in flat and curved space |
 | **Matter** | linear and non-linear spectrum (HMcode, halofit, one loop), growth, halos |
@@ -93,7 +93,7 @@ Each step uses the result of the one before. If you change the neutrinos, the he
 
 Beside real data and other calculations:
 
-![Planck, DESI, the bias of the second order on f_NL, light axions, sterile neutrinos, heat at different times](docs/src/assets/checks.png)
+![Planck, DESI, the bias of the second order on f_NL, light axions, sterile neutrinos, heat at different times, neutrino asymmetry, helium, mixed dark matter](docs/src/assets/checks.png)
 
 Everything in the figures was calculated with Cosmic.jl and drawn with [Makie](https://makie.org)
 ([code](docs/figures)).
@@ -158,7 +158,6 @@ The [page on accuracy](docs/src/validation.md) has the details, and the tests re
   curved space, vector modes and gravitational waves included.
 - The differential equations are solved on the processor. Graphics cards take over the projection of flat CMB spectra and the kernel of induced
   gravitational waves.
-- An asymmetry between neutrinos and antineutrinos acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.
 
 ## References
 
