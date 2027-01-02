@@ -56,8 +56,11 @@ P = matter_power_spectrum(c, recombination(c))
 
 The field equation is solved for the background and for the perturbations until the field swings a hundred times faster than the universe expands. From there on both are
 averages over the swings: a fluid without pressure, whose waves have the exact beat frequency ``\sqrt{m^2+k^2/a^2}-m``. Averaging three times later
-changes the matter spectrum by 0.05% at most. Together with decaying dark matter, or with dark energy from a potential, all histories are solved in turn until they agree on one
-expansion. In modified gravity the pressure of the swinging field enters the equation of the scalar; the Einstein equation that the solver does not use holds as well with axions as without. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
+changes the matter spectrum by 0.05% at most for 5% of the critical density in axions, and by 0.1% for 20%. Together with decaying dark matter, or with dark energy from a potential, all histories are solved in turn until they agree on one
+expansion. In modified gravity the pressure of
+the field enters the equation of the scalar. The Einstein equation that the solver does not use then holds to 10⁻⁵, and a wrong sign or a missing term in that pressure breaks it at 10⁻³ to 10⁻². This is
+for axions that are still followed as a field today, or that were averaged before gravity changed. In between, the scalar of gravity swings together with the axion, which the average does not contain, and the result
+could be wrong by 1%: this case is refused. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
 `V_scf`, which takes another route, to one part in 10⁸.
 
 The suppression of the matter spectrum compared with axionCAMB [Hlozek:2014lca](@cite), for 5% of the critical density in axions. axionCAMB counts axions below 10⁻²⁵ eV

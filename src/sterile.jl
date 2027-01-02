@@ -197,7 +197,7 @@ function sterile_neutrinos(c::Cosmology; m, sin2_2θ, flavor=:e, asymmetry=0., q
     i = findfirst(==(flavor), (:e,:μ,:τ))
     isnothing(i) && throw(ArgumentError("flavor must be :e, :μ or :τ"))
     qcd in (:entropy,:free,:none) || throw(ArgumentError("qcd must be :entropy, :free or :none"))
-    _check_range("m",m,0,Inf; open=true,hint="mass in keV")
+    _check_range("m",m,0,1000; open=true,hint="mass in keV, far below the temperature at which they are made")
     _check_range("sin2_2θ",sin2_2θ,0,0.05; hint="the rates are those of weak mixing")
     _check_range("asymmetry",asymmetry,-Inf,Inf)
     _check_range("T_hi",T_hi,0,Inf; open=true)

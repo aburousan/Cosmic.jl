@@ -520,6 +520,7 @@ Two kinds of checks stand behind the numbers in this manual.
 
 == What is not included
 
+- An axion that swings fast while gravity is already modified is refused.
 - Second order works in flat space. Dark energy may have any $w(a)$ on one side of $-1$.
 - Graphics cards take over the projection of flat CMB spectra and the kernel of induced gravitational waves. The differential equations are solved on the processor.
 - An asymmetry between neutrinos and antineutrinos (`ξ_ν`, `ξ_νe`) acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.

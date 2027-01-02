@@ -184,12 +184,13 @@ FULL_TESTS && @testset "Horndeski + massive ν / decaying CDM" begin
 end
 
 @testset "Horndeski gravity with a light axion" begin
-    # The Hamiltonian constraint (Bellini & Sawicki 2014, eq. 3.17) is not used by the solver. It is off by the shock of the
-    # moment when gravity changes, which dies away, and an axion must not add to it, swinging, averaged or still at rest.
+    # The Hamiltonian constraint (Bellini & Sawicki 2014, eq. 3.17) is not used by the solver. Gravity is modified from the
+    # start here, without the shock of a late beginning, so that a wrong pressure of the axion shows: it breaks the
+    # constraint at 10⁻³ to 10⁻².
+    c(m) = cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.0607, Ω_axion=0.2, m_axion=m)
+    early(c) = stable_basis_solve(c, HorndeskiEFT(D_kin=x -> 1.0, c_s2=x -> 0.05, α_B0=-0.1))
     function residual(c, k, xs)
-        de = first(s for s in c.species if s isa Cosmic.AbstractDarkEnergy)
-        Ω(x) = Cosmic.ρ_over_ρc0(de, exp(x)) / Cosmic.E(c, exp(x))^2
-        mg = stable_basis_solve(c, HorndeskiEFT(D_kin=Ω, c_s2=x -> 1.0, M_star2=x -> 1 + 0.05exp(3x), α_B0=0.3Ω(0.0)))
+        mg = early(c)
         p = solve_perturbations(c, BackgroundCache(c, recombination(c)), k; reltol=1e-10, abstol=1e-13, mg)
         map(xs) do x
             a, u, L = exp(x), p.sol(x), Cosmic._layout(p)
@@ -203,10 +204,19 @@ end
             sum(terms) / maximum(abs, terms)
         end
     end
-    xs = (-1.5, -0.5, 0.0)
-    cold = residual(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2607), 0.02, xs)
-    for m in (1e-26, 1e-30, 1e-32)
-        axion = residual(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2107, Ω_axion=0.05, m_axion=m), 0.02, xs)
-        @test all(abs.(axion) .< 1.5 .* abs.(cold) .+ 1e-5)
+    for (m, k) in ((1e-31, 0.005), (1e-32, 0.001))
+        @test maximum(abs, residual(c(m), k, (-2.0, -1.0, 0.0))) < 5e-5
     end
+    # the average over the swings is not valid while the scalar of gravity swings with them
+    heavy = c(1e-27)
+    @test_throws ArgumentError solve_perturbations(heavy, BackgroundCache(heavy, recombination(heavy)), 0.01; mg=early(heavy))
+    # averaged before gravity changes, a heavy axion is cold matter
+    function late(c)
+        de = first(s for s in c.species if s isa Cosmic.AbstractDarkEnergy)
+        Ω(x) = Cosmic.ρ_over_ρc0(de, exp(x)) / Cosmic.E(c, exp(x))^2
+        mg = stable_basis_solve(c, HorndeskiEFT(D_kin=Ω, c_s2=x -> 1.0, M_star2=x -> 1 + 0.05exp(3x), α_B0=0.3Ω(0.0)))
+        bg = BackgroundCache(c, recombination(c))
+        δ_matter_comoving(solve_perturbations(c, bg, 1e-3; mg), 1.0) / δ_matter_comoving(solve_perturbations(c, bg, 1e-3), 1.0)
+    end
+    @test late(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2107, Ω_axion=0.05, m_axion=1e-24)) ≈ late(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2607)) rtol = 5e-5
 end

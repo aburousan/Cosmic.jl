@@ -215,6 +215,7 @@ end
     @test sterile_neutrinos(c; m=7.0, sin2_2θ=0.0).Ωh2 == 0
     @test_throws ArgumentError sterile_neutrinos(c; m=-7.0, sin2_2θ=1e-10)
     @test_throws ArgumentError sterile_neutrinos(c; m=7.0, sin2_2θ=1e-10, flavor=:x)
+    @test_throws ArgumentError sterile_neutrinos(c; m=7100.0, sin2_2θ=1e-10)        # eV given for keV
 end
 
 @testset "light axions" begin

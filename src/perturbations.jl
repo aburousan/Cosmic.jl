@@ -1550,6 +1550,9 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     end
     axion = get_species(c, LightAxion)
     axion !== nothing && bg.drag !== nothing && throw(ArgumentError("a light axion together with dark matter that scatters is not supported"))
+    # the scalar of gravity swings with the pressure of the axion, and the average over the swings does not know that
+    axion !== nothing && mg !== nothing && mg.x_on < axion.x_fluid < log(a_end) && throw(ArgumentError(
+        "this axion swings fast while gravity is modified already (a = $(round(exp(axion.x_fluid); sigdigits=2))): only axions that do so before, or not until today, are supported"))
     L = Layout(lmax_γ, lmax_ν; lmax_m, nq, nmν, has_dcdm=dcdm !== nothing,
         has_fld=fld !== nothing, has_mg=mg !== nothing, has_axion=axion !== nothing)
     k = float(k)

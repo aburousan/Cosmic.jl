@@ -153,6 +153,7 @@ The [page on accuracy](docs/src/validation.md) has the details, and the tests re
 
 ## What is missing
 
+- An axion that swings fast while gravity is already modified is refused.
 - Second order works in flat space. It follows isocurvature waves and mixtures of them with the usual ones. Everything of first order works in
   curved space, vector modes and gravitational waves included.
 - The differential equations are solved on the processor. Graphics cards take over the projection of flat CMB spectra and the kernel of induced

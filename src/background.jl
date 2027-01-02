@@ -465,7 +465,8 @@ function _solve_axion_history(m, Ω, ρ_rest, h)
     guess = log(_value(Ω)) - 3 * min(isfinite(swing) ? _value(swing) : 0.0, 0.0)
     lnB = _root(y -> log(today(y) / Ω), (guess - 8, guess + 8); method=A42())
     sol = run(lnB)
-    xs = range(x0, x1; length=ceil(Int, (x1 - x0) / 1e-3))
+    # forty points for every radian of the fastest swings
+    xs = range(x0, x1; length=ceil(Int, (x1 - x0) * max(1000, 40 * min(_AXION_FLUID[], exp(1.0) * _value(μ)))))
     v = sol.(xs)
     T = promote_type(typeof(float(m)), typeof(float(Ω)), typeof(exp(lnB)))
     LightAxion{T,typeof(_smooth_table(xs, first.(v))),typeof(_smooth_table(xs, last.(v)))}(m, Ω, exp(lnB), x_fluid, isfinite(x_fluid) ? switch - x_fluid : 0.0,
