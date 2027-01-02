@@ -182,3 +182,31 @@ FULL_TESTS && @testset "Horndeski + massive ν / decaying CDM" begin
         @test !isapprox(pm.sol(0.0)[5], p0.sol(0.0)[5]; rtol = 1e-3)
     end
 end
+
+@testset "Horndeski gravity with a light axion" begin
+    # The Hamiltonian constraint (Bellini & Sawicki 2014, eq. 3.17) is not used by the solver. It is off by the shock of the
+    # moment when gravity changes, which dies away, and an axion must not add to it, swinging, averaged or still at rest.
+    function residual(c, k, xs)
+        de = first(s for s in c.species if s isa Cosmic.AbstractDarkEnergy)
+        Ω(x) = Cosmic.ρ_over_ρc0(de, exp(x)) / Cosmic.E(c, exp(x))^2
+        mg = stable_basis_solve(c, HorndeskiEFT(D_kin=Ω, c_s2=x -> 1.0, M_star2=x -> 1 + 0.05exp(3x), α_B0=0.3Ω(0.0)))
+        p = solve_perturbations(c, BackgroundCache(c, recombination(c)), k; reltol=1e-10, abstol=1e-13, mg)
+        map(xs) do x
+            a, u, L = exp(x), p.sol(x), Cosmic._layout(p)
+            m = Cosmic._metric_evaluator(p)(u, x)
+            b = Cosmic._metric_background(p.bg, nothing, p.fld, mg, x)
+            αB, αK, _, M2, dlnH, hm, _ = b.mg
+            H0 = Cosmic.Constants.H0_in_invMpc(c.h)
+            H, kk, v, v̇ = b.ℋ_ / a, (k / a)^2, u[L.img] / H0, u[L.img+1]
+            terms = (3 * (2 - αB) * H * m[3] / a, (6 - αK - 6αB) * H^2 * m[2], 2kk * m[1], -(αK + 3αB) * H^2 * v̇,
+                -(αB * kk - 3αB * dlnH * H^2 + 3 * (2dlnH + hm) * H^2) * H * v, 3H0^2 * m[11] / M2)
+            sum(terms) / maximum(abs, terms)
+        end
+    end
+    xs = (-1.5, -0.5, 0.0)
+    cold = residual(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2607), 0.02, xs)
+    for m in (1e-26, 1e-30, 1e-32)
+        axion = residual(cosmology(m_ν=Float64[], Yp=0.2457, Ω_c=0.2107, Ω_axion=0.05, m_axion=m), 0.02, xs)
+        @test all(abs.(axion) .< 1.5 .* abs.(cold) .+ 1e-5)
+    end
+end

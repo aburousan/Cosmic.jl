@@ -18,7 +18,7 @@ all its effort where nothing happens.
 
 using LinearAlgebra: BLAS
 using OrdinaryDiffEq: ODEProblem, ODEFunction, CompositeAlgorithm, solve, KenCarp4,
-    DP8, DiscreteCallback
+    DP8, DiscreteCallback, CallbackSet
 using SparseArrays: SparseMatrixCSC, sparse, nzrange, rowvals
 import QuadGK
 
@@ -528,9 +528,10 @@ _axion_background(::Nothing, a, averaged=nothing) = nothing
 # at the moment of the average both descriptions hold; `averaged` says which one the state is in
 function _axion_background(s::LightAxion, a, averaged=nothing)
     am = a * s.m * 1.602176634e-19 / (Constants.ħ_SI * Constants.c_SI) * Constants.Mpc_SI
-    (averaged === nothing ? !_is_field(s, a) : averaged[]) && return (; field=false, am, B=s.B, f=zero(s.Ω), p=zero(s.Ω), ρ=s.Ω / a^3)
+    (averaged === nothing ? !_is_field(s, a) : averaged[]) &&
+        return (; field=false, am, B=s.B, f=zero(s.Ω), p=zero(s.Ω), ρ=s.Ω / a^3, h=s.Ω / a^3)
     f, p = _field(s, a)
-    (; field=true, am, B=s.B, f, p, ρ=s.B * (f^2 + p^2))
+    (; field=true, am, B=s.B, f, p, ρ=s.B * (f^2 + p^2), h=2 * s.B * p^2)           # h = ρ + P
 end
 
 """
@@ -541,10 +542,21 @@ falling with the cold dark matter sees, whose clock is ahead by T = `θ_c`/k². 
     (2 * ax.B * (ax.p * q + ax.f * y - 3ℋ_ * ax.p^2 * θ_c / k^2), 2 * ax.B * ax.p * (k^2 / ax.am * y + ax.p * θ_c)) :
     (ax.ρ * y, ax.ρ * q)
 
+"Frequency of a light axion above its mass, squared speed of its waves after the average over the swings."
+_axion_speed²(k, am) = (r = k / am; (r / (1 + sqrt(1 + r^2)))^2)
+
+"Pressure of a light axion, its derivative by ln a, and its perturbation δP, units of ρ_c0; `y` and `q` as in `_axion_moments`."
+@inline function _axion_pressure(y, q, θ_c, k, ℋ_, ax)
+    ax.field || return (zero(ax.ρ), zero(ax.ρ), _axion_speed²(k, ax.am) * ax.ρ * (y + 3ℋ_ * q / k^2))
+    dP = -2 * ax.B * ax.p * (3 * ax.p + 2 * ax.am / ℋ_ * ax.f)
+    (ax.B * (ax.p^2 - ax.f^2), dP, 2 * ax.B * (ax.p * q - ax.f * y) + ℋ_ * dP * θ_c / k^2)
+end
+
 "Perturbed expansion 3(φ + ℋT)′ - θ_c for observers who fall with the cold dark matter."
 function _falling_expansion(u, k, K, a, ℋ_, H0, ψ, φ̇, b)
-    (; ργ, ρν, ρb, ρc, ρfld, wfld, ρPmν, ax) = b
-    slowing = 1.5 * H0^2 * a^2 * (4 / 3 * (ργ + ρν) + ρb + ρc + (1 + wfld) * ρfld + ρPmν + 2 * ax.B * ax.p^2) - K       # ℋ² - ℋ′
+    (; ργ, ρν, ρb, ρc, ρdc, ρdr, ρfld, wfld, ρPmν, ax, mg) = b
+    slowing = mg === nothing ?                                                                                   # ℋ² - ℋ′
+              1.5 * H0^2 * a^2 * (4 / 3 * (ργ + ρν + ρdr) + ρb + ρc + ρdc + (1 + wfld) * ρfld + ρPmν + ax.h) - K : -mg[5] * ℋ_^2
     3 * (φ̇ + ℋ_ * ψ - slowing * u[2] / k^2) - u[2]
 end
 
@@ -608,7 +620,7 @@ end
             # is why this block sits after all other species). Units: CLASS
             # densities are H0²·(ρ/ρ_c0), hence the explicit H0² factors.
             # (ρ̃+p̃)_tot without the fld; Pmν = Σ_mν(ρ+P) passed from the caller
-            ρpt = (4 / 3) * (ργ + ρν + ρdr) + ρb + ρc + ρdc + Pmν
+            ρpt = (4 / 3) * (ργ + ρν + ρdr) + ρb + ρc + ρdc + Pmν + (ax === nothing ? 0.0 : ax.h)
             θt = Θtot / ρpt
             x = (0.4 * k / ℋ_)^2 * cs2f
             Γf = x > 1e3 ? 0.0 : u[L.ifld]
@@ -689,7 +701,7 @@ second order) go through here, so they cannot disagree about which species exist
     if mgf !== nothing && x >= mgf.x_on
         M2 = mgf.M_star2(x)
         # matter (ρ+p) sums, in ρ/ρ_c0 units; DE is the scalar itself
-        rpm = (4 / 3) * (ργ + ρν + ρdr) + ρb + ρc + ρdc + ρPmν
+        rpm = (4 / 3) * (ργ + ρν + ρdr) + ρb + ρc + ρdc + ρPmν + (ax === nothing ? 0.0 : ax.h)
         # d ln H/dx = −(3/2)(ρ+p)_tot/ρ_tot takes *every* species, so the scalar's
         # own background (1+w)ρ belongs here as soon as w ≠ −1. The matter-only
         # enthalpy hm is a different quantity and must not contain it.
@@ -954,8 +966,7 @@ function _rhs!(du, u, p, x)
             du[iax] = inv * am * q
             du[iax+1] = inv * (-3ℋ_ * q - (k^2 / am + am) * y + p * _falling_expansion(u, k, K, a, ℋ_, H0, ψ, φ̇, b))
         else
-            r = k / am
-            cs2 = (r / (1 + sqrt(1 + r^2)))^2
+            cs2 = _axion_speed²(k, am)
             du[iax] = inv * (-q + 3φ̇ - 3ℋ_ * cs2 * y - 9ℋ_^2 * cs2 * q / k^2)
             du[iax+1] = inv * (-(1 - 3cs2) * ℋ_ * q + k^2 * (cs2 * y + ψ))
         end
@@ -984,7 +995,7 @@ function _rhs!(du, u, p, x)
             E2 = (ℋ_ / (a * H0))^2
             # Σρ_m over all matter, ρ/ρ_c0 units
             rr = ργ + ρν + ρb + ρc + ρdc + ρdr +
-                 (L.nmν > 0 ? bg.rhoP_mν(x) - bg.P_mν(x) : 0.0)
+                 (L.nmν > 0 ? bg.rhoP_mν(x) - bg.P_mν(x) : 0.0) + (b.ax === nothing ? 0.0 : b.ax.ρ)
             rhom = 3 * H0^2 * rr / M2                  # ρ̃_m, absolute
             # p̃̇_m: background matter pressure is radiation only (baryons are
             # pressureless in the background, matching E(a)), p ∝ a⁻⁴, plus
@@ -1035,6 +1046,13 @@ function _rhs!(du, u, p, x)
                 Pdr = ρdr / 3
                 dPdr_dx = (-4ρdr + a * dcdm.Γ / ℋ_ * ρdc) / 3
                 ptd += 3 * H0^2 * H * (dPdr_dx - αM * Pdr) / M2
+            end
+            if b.ax !== nothing
+                y, q = u[L.iax], u[L.iax+1]
+                Pax, dPax, δPax = _axion_pressure(y, q, u[2], k, ℋ_, b.ax)
+                Θt += _axion_moments(y, q, u[2], k, ℋ_, b.ax)[2]
+                dpm += 3 * H0^2 * δPax / M2
+                ptd += 3 * H0^2 * H * (dPax - αM * Pax) / M2
             end
             Pπ = -4.5 * H0^2 * a^2 * Σσv / (k^2 * M2)
             Pπd = -4.5 * H0^2 * a^2 * H / (k^2 * M2) *
@@ -1532,8 +1550,6 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
     end
     axion = get_species(c, LightAxion)
     axion !== nothing && bg.drag !== nothing && throw(ArgumentError("a light axion together with dark matter that scatters is not supported"))
-    axion !== nothing && (mg !== nothing || (fld !== nothing && fld.ppf)) && throw(ArgumentError(
-        "a light axion together with Horndeski gravity or dark energy that crosses w = -1 is not supported"))
     L = Layout(lmax_γ, lmax_ν; lmax_m, nq, nmν, has_dcdm=dcdm !== nothing,
         has_fld=fld !== nothing, has_mg=mg !== nothing, has_axion=axion !== nothing)
     k = float(k)
@@ -1579,7 +1595,7 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
             δx = axion.shift
             shift!(sign) = δx isa AbstractFloat || (du = similar(integ.u); _rhs!(du, integ.u, par, integ.t); integ.u .+= (sign * δx) .* du)
             shift!(1)
-            b = _metric_background(bg, dcdm, fld, nothing, integ.t + δx, averaged)
+            b = _metric_background(bg, dcdm, fld, mg, integ.t + δx, averaged)
             m = _metric(integ.u, L, k, K, H0c, G, mν, b)
             E = _falling_expansion(integ.u, k, K, b.a, b.ℋ_, H0c, m[2], m[3], b)
             integ.u[L.iax], integ.u[L.iax+1] = _axion_average(integ.u[L.iax], integ.u[L.iax+1], integ.u[2], k, b.ℋ_, E, b.ax)
@@ -1589,7 +1605,7 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
         cb = DiscreteCallback((u, t, integ) -> t == axion.x_fluid, average!; save_positions=(true, true))
     end
     if mg !== nothing && mg.x_on > x0
-        stops = [mg.x_on]
+        push!(stops, mg.x_on)
         # Adiabatic activation: before x_on the scalar is frozen at zero; the
         # physical adiabatic mode is the shared time shift, on which every
         # velocity potential is equal and its rate is pure time dilation:
@@ -1608,11 +1624,11 @@ function solve_perturbations(c::Cosmology, bg::BackgroundCache, k::Real;
             u = integ.u
             # GR potential at the switch, from every species' anisotropic stress
             ψ = _metric(u, L, k, K, H0c, G, mν,
-                _metric_background(bg, dcdm, nothing, nothing, integ.t))[2]
+                _metric_background(bg, dcdm, nothing, nothing, integ.t, averaged))[2]
             u[L.img] = -H0c * a * u[2] / k^2
             u[L.img+1] = -ψ
         end
-        cb = DiscreteCallback(cond, activate!; save_positions=(false, false))
+        cb = CallbackSet(cb, DiscreteCallback(cond, activate!; save_positions=(false, false)))
     end
     # Two integrators for one and the same system. While Thomson scattering is
     # faster than everything else the problem is stiff and needs the implicit one.

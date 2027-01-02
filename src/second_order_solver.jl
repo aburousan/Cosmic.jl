@@ -434,7 +434,11 @@ function _neutrino_fraction(bg, ν::NeutrinoNodes)
     ρν / (w * bg.Ω.γ + ρν)
 end
 
-"Initial state of a first-order mode: adiabatic per unit ℛ (Ma & Bertschinger eq. 98), or an isocurvature mode of `solve_perturbations`."
+"A mixture of kinds of waves, such as `(adiabatic = 1, cdi = 0.1)`: matter entropy that is 0.1 times ℛ everywhere."
+_so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes, ic::NamedTuple) =
+    sum(w .* _so_first_initial(L, k, bg, t, kind) for (kind, w) in pairs(ic))
+
+"Initial state of a first-order mode: adiabatic per unit ℛ (Ma & Bertschinger eq. 98), or `:cdi` or `:bi` per unit entropy of that matter."
 function _so_first_initial(L::HelicityLayout, k, bg, t::SecondOrderTimes, ic=:adiabatic)
     ν = t.ν.nodes
     fν = _neutrino_fraction(bg, ν)
@@ -1219,6 +1223,11 @@ end
 
 # --- one triangle, for inspection ---------------------------------------------------------
 
+function _so_check_start(ic)
+    all(in((:adiabatic, :cdi, :bi)), ic isa NamedTuple ? keys(ic) : (ic,)) ||
+        throw(ArgumentError("second order starts from :adiabatic, :cdi or :bi or a mixture like (adiabatic = 1, cdi = 0.1), not $ic"))
+end
+
 function _so_check_cosmology(c::Cosmology, rec::RecombinationSolution)
     iszero(spatial_curvature_K(c)) || throw(ArgumentError(
         "second order is formulated for flat space: with curvature the modes do not combine as k₁ + k₂ = k"))
@@ -1255,9 +1264,9 @@ function second_order_evolution(c::Cosmology, rec::RecombinationSolution, k1::Re
     m::Int=0, lmax=14, lmax_ν=17, lmax_src=9, with_δe=true, dτ=1.5, early=0.08, τ_free=650.0,
     growth=1.02, a_start=1e-8, nq=14, ic=:adiabatic)
     _so_check_cosmology(c, rec)
-    kinds = ic isa Symbol ? (ic, ic) : Tuple(ic)
-    length(kinds) == 2 && all(in((:adiabatic, :cdi, :bi)), kinds) || throw(ArgumentError(
-        "second order starts from :adiabatic, :cdi or :bi, or a pair of them, not $ic"))
+    kinds = ic isa Tuple ? ic : (ic, ic)
+    length(kinds) == 2 || throw(ArgumentError("ic is one kind of wave or a pair of them, not $ic"))
+    foreach(_so_check_start, kinds)
     bg = BackgroundCache(c, rec)
     t = SecondOrderTimes(bg; a_start, dτ, early, τ_free, growth, nq)
     massive = !isempty(t.ν.nodes)
@@ -2058,6 +2067,9 @@ growing outside, out to `r_far` times the horizon), `angular`, `angular_base` (t
 expanded up to multipole `angular_base + angular·min(k₁, k₃)` of the angle between k₁ and k₃),
 `dτ`, `step_max` (time steps, and the longest one at late times), `lmax`, `lmax_ν`, `lmax_src` (hierarchies), `nq` (momentum nodes of each massive neutrino). `block` distances are held in memory at a time.
 
+`ic` is the kind of the primordial waves. `(adiabatic = 1, cdi = α)` is matter entropy `S = αℛ`, fully correlated with the usual waves, as curvaton models
+have it. With `:cdi` or `:bi` alone the power spectrum of `c` is that of the entropy.
+
 The cost is large: with about 100 threads, ℓmax = 300 takes a minute or two, ℓmax = 2000 about half an hour and
 200 to 300 GB of memory.
 
@@ -2068,8 +2080,9 @@ function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::
     ℓs=multipole_nodes(ℓmax), kmax=nothing, dk=1.25e-3, dlnk=0.125, dk_first=1.5e-3, dlnk_first=0.15,
     kmin=1e-5, dq=nothing, q0=5e-4, taper=0.2, dr=nothing, r_width=700.0, r_far=1.5, angular=250.0,
     angular_base=6, dτ=3.0, τ_max=Inf, step_max=nothing, lmax_src=9, lmax=14, lmax_ν=lmax + 3, nq=14, with_δe=true, helicities=0:_LMAX_LOS,
-    polarization=false, block=48)
+    polarization=false, block=48, ic=:adiabatic)
     _so_check_cosmology(c, rec)
+    _so_check_start(ic)
     ℓs = collect(Int, ℓs)
     allunique(ℓs) && issorted(ℓs) && first(ℓs) == 2 && last(ℓs) == ℓmax && length(ℓs) >= 4 ||
         throw(ArgumentError("ℓs must increase from 2 to ℓmax and have at least 4 values"))
@@ -2094,7 +2107,7 @@ function intrinsic_bispectrum(c::Cosmology, rec::RecombinationSolution; ℓmax::
     ks = _so_k_grid(kmin, kmax; dk, dlnk)
     # k₂ reaches from nearly zero to 2kmax
     fo = first_order_modes(bg, t; ks=_so_k_grid(kmin / 30, 2.001kmax; dk=dk_first, dlnk=dlnk_first),
-        lmax, lmax_ν, lmax_src, with_δe)
+        lmax, lmax_ν, lmax_src, with_δe, ic)
 
     # the integrands oscillate in q with phases up to q(r + τ₀); stay well below 2π per step
     dq = something(dq, 3.8 / ((1 + r_far) * far))

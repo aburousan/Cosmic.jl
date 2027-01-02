@@ -475,3 +475,20 @@ end
     @test size(used .- fine) < 2e-2 * size(fine)
     @test size(coarse .- fine) > 5 * size(used .- fine)
 end
+
+@testset "mixtures of adiabatic and isocurvature waves" begin
+    c = cosmology(m_ν=Float64[], N_eff=3.044, Yp=0.2457)
+    r = recombination(c; reionization=no_reionization)
+    light(ic) = second_order_evolution(c, r, 0.03, 0.02, 0.025; ic).I[1:3, end-200:end]
+    α = 0.3
+    # a product of two first-order waves: each part of the mixture meets each part of the other
+    parts = light(:adiabatic) .+ α .* (light((:adiabatic, :cdi)) .+ light((:cdi, :adiabatic))) .+ α^2 .* light(:cdi)
+    mixed = light((adiabatic=1, cdi=α))
+    @test maximum(abs, mixed .- parts) < 1e-9 * maximum(abs, mixed)
+    @test_throws ArgumentError second_order_evolution(c, r, 0.03, 0.02, 0.025; ic=(adiabatic=1, tensor=1))
+    # Cℓ of the mixture is that of the first-order code
+    m = intrinsic_bispectrum(c, r; ℓmax=30, ic=(adiabatic=1, cdi=α))
+    one = cmb_spectra(c, r, PrimordialMatrix([:adiabatic, :cdi]; amp=c.A_s .* [1 α; α α^2], tilt=fill(c.n_s, 2, 2)); lmax=30)
+    i = findfirst(==(20), one.ℓ)
+    @test m.Cℓ[19] * (c.Tcmb * 1e6)^2 ≈ one.TT[i] rtol = 5e-3
+end

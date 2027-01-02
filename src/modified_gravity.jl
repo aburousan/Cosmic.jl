@@ -118,7 +118,7 @@ _planck_mass_run(m::HorndeskiFunctions, x) =
     x < m.xs[1] ? ForwardDiff.derivative(y -> log(m.M_star2(y)), x) : m.α_M(x)
 
 """
-    stable_basis_solve(c, spec; x_min = log(1e-6), nx = 1200) -> HorndeskiFunctions
+    stable_basis_solve(c, spec; x_min = log(1e-6), nx) -> HorndeskiFunctions
 
 Integrate the braiding Riccati equation backward from `spec.α_B0` at x = 0 and
 assemble the α-functions. Errors if the cosmology is curved, or if any of the
@@ -131,7 +131,7 @@ source of the Riccati equation vanishes and α_B → 0 dynamically — the ΛCDM
 limit is reached by construction rather than imposed by hand.
 """
 function stable_basis_solve(c::Cosmology, spec::HorndeskiEFT;
-    x_min=log(1e-6), nx=1200)
+    x_min=log(1e-6), nx=get_species(c, LightAxion) === nothing ? 1200 : 12000)
 
     any(s -> s isa Curvature, c.species) &&
         throw(ArgumentError("stable-basis Horndeski requires a flat cosmology"))

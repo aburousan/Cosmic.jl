@@ -254,7 +254,27 @@ end
     @test_throws ArgumentError cosmology(Ω_axion=0.05)
     @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=1e-3)
     @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=-1e-25)
-    @test_throws ArgumentError cosmology(Ω_axion=0.05, m_axion=1e-25, Ω_dcdm_ini=0.01, Γ_dcdm=100.0)
+    # with decaying matter: each history solves its own equation in the common expansion, also when dark energy is a field
+    d = cosmology(; base..., Ω_c=0.1607, Ω_axion=0.05, m_axion=1e-27, Ω_dcdm_ini=0.05, Γ_dcdm=100.0)
+    @test sum(Cosmic.ρ_over_ρc0(s, 1.0) for s in d.species) ≈ 1 rtol = 1e-12
+    parent, product, field = get_species.(Ref(d), (DecayingCDM, DecayRadiation, LightAxion))
+    slope(f, a) = (f(a * exp(1e-4)) - f(a * exp(-1e-4))) / 2e-4
+    for a in (1e-5, 1e-3, 0.5)
+        ρd, ρr = Cosmic.ρ_over_ρc0.((parent, product), a)
+        @test slope(x -> Cosmic.ρ_over_ρc0(parent, x), a) ≈ -(3 + parent.Γ / H_Mpc(d, a)) * ρd rtol = 1e-7
+        @test slope(x -> Cosmic.ρ_over_ρc0(product, x), a) ≈ -4ρr + parent.Γ / H_Mpc(d, a) * ρd atol = 1e-5 * ρr
+    end
+    mH = 1e-27 * 1.602176634e-19 / (Cosmic.Constants.ħ_SI * Cosmic.Constants.c_SI) * Cosmic.Constants.Mpc_SI / H_Mpc(d, 1e-3)
+    @test slope(x -> Cosmic._field(field, x)[1], 1e-3) ≈ mH * Cosmic._field(field, 1e-3)[2] atol = 1e-4
+    flat = cosmology(; base..., Ω_c=0.1607, Ω_axion=0.05, m_axion=1e-27, Ω_dcdm_ini=0.05, Γ_dcdm=100.0, V_scf=φ -> 1.0, dV_scf=φ -> 0.0)
+    @test all(a -> isapprox(E(flat, a), E(d, a); rtol=1e-10), (1e-5, 1e-3, 0.1, 1.0))
+    @test abs(Cosmic.energy_constraint_residual(mode(d, 0.05), 0.1)) < 3e-5
+    slow, stable = (cosmology(; base..., Ω_axion=0.05, m_axion=1e-26, kw...) for kw in ((; Ω_c=0.1607, Ω_dcdm_ini=0.05, Γ_dcdm=1e-6), (; Ω_c=0.2107)))
+    @test δ_matter_comoving(mode(slow, 0.05), 1.0) ≈ δ_matter_comoving(mode(stable, 0.05), 1.0) rtol = 1e-5
+    # with dark energy that crosses w = -1, a heavy axion is cold matter
+    cross(; kw...) = cosmology(; base..., w0=-0.8, wa=-0.6, kw...)
+    @test δ_matter_comoving(mode(cross(Ω_c=0.2107, Ω_axion=0.05, m_axion=1e-23), 1e-3), 1.0) ≈
+          δ_matter_comoving(mode(cross(Ω_c=0.2607), 1e-3), 1.0) rtol = 1e-5
     # the swings beyond the cutoff lie between the nodes of a thin grid
     c = cosmology(; base..., Ω_c=0.2107, Ω_axion=0.05, m_axion=1e-24)
     r = recombination(c)

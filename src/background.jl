@@ -741,64 +741,53 @@ function cosmology(;
     end
     if Ω_axion > 0
         m_axion === nothing && throw(ArgumentError("Ω_axion > 0 needs m_axion (the mass in eV)"))
-        Ω_dcdm_ini == 0 && V_scf === nothing || throw(ArgumentError("a light axion together with decaying dark matter or V_scf is not supported"))
     end
 
-    # Close the budget with dark energy, using densities evaluated today.
-    Ω_other = Ωγ + Ω_b + Ω_c + Ω_k + sum(Ω0(s) for s in ν_species; init=0.0)
-
-    # Optional decaying dark matter (dcdm → dark radiation). Its ρ histories are
-    # solved here (no closed form exists) and its realised today-densities join
-    # the budget before dark energy closes it.
-    dcdm_hist = nothing
-    Γmpc = 0.0
-    if Ω_dcdm_ini > 0
-        Γ_dcdm > 0 || throw(ArgumentError(
-            "Ω_dcdm_ini > 0 needs Γ_dcdm > 0 (km/s/Mpc); for stable DM use Ω_c"))
-        Γmpc = Γ_dcdm * Constants.km_SI / Constants.c_SI      # km/s/Mpc → 1/Mpc
-        static = (Photons(Ωγ), Baryons(Ω_b), ColdDarkMatter(Ω_c), ν_species...,
-            (Ω_k != 0 ? (Curvature(Ω_k),) : ())...)
-        ρ_static = a -> sum(ρ_over_ρc0(s, a) for s in static)
-        de_shape = if w_func !== nothing
-            a -> ρ_over_ρc0(GeneralDarkEnergy(1.0, w_func), a)
-        elseif w0 == -1.0 && wa == 0.0
-            a -> 1.0
-        else
-            a -> ρ_over_ρc0(W0WaDarkEnergy(1.0, w0, wa), a)
+    # Decaying matter, a light axion and a scalar field each have a history without a closed form, which depends on the density
+    # of everything else. Dark energy closes the budget today. With more than one of them they are solved in turn until they agree.
+    Ω_dcdm_ini > 0 && !(Γ_dcdm > 0) && throw(ArgumentError("Ω_dcdm_ini > 0 needs Γ_dcdm > 0 (km/s/Mpc); for stable DM use Ω_c"))
+    if V_scf !== nothing
+        dV_scf === nothing && throw(ArgumentError("V_scf needs dV_scf (the potential derivative dṼ/dφ)"))
+        (w0 == -1.0 && wa == 0.0 && w_func === nothing) || throw(ArgumentError("V_scf is exclusive with w0/wa/w_func — the field determines w(a)"))
+    end
+    static = (Photons(Ωγ), Baryons(Ω_b), ColdDarkMatter(Ω_c), ν_species..., (Ω_k != 0 ? (Curvature(Ω_k),) : ())...)
+    ρ_static(a) = sum(ρ_over_ρc0(s, a) for s in static)
+    dark_energy(Ω) = w_func !== nothing ? GeneralDarkEnergy(Ω, w_func) :
+                     w0 == -1.0 && wa == 0.0 ? CosmologicalConstant(Ω) : W0WaDarkEnergy(float.(promote(Ω, w0, wa))...)
+    Γmpc = Γ_dcdm * Constants.km_SI / Constants.c_SI      # km/s/Mpc → 1/Mpc
+    Ω_fixed = Ωγ + Ω_b + Ω_c + Ω_k + sum(Ω0(s) for s in ν_species; init=0.0) + Ω_axion
+    dcdm_hist, axion, de = nothing, nothing, nothing
+    coupled = count((Ω_dcdm_ini > 0, Ω_axion > 0, V_scf !== nothing)) > 1
+    for pass in 1:60
+        before = (dcdm_hist, axion, de)
+        ρ_axion(a) = Ω_axion == 0 ? 0.0 : before[2] === nothing ? Ω_axion / a^3 : ρ_over_ρc0(before[2], a)
+        if Ω_dcdm_ini > 0
+            de_shape = V_scf === nothing ? a -> ρ_over_ρc0(dark_energy(1.0), a) :
+                       before[3] === nothing ? a -> 1.0 : a -> ρ_over_ρc0(before[3], a) / ρ_over_ρc0(before[3], 1.0)
+            dcdm_hist = _solve_dcdm_history(Γmpc, float(Ω_dcdm_ini), a -> ρ_static(a) + ρ_axion(a), de_shape, h)
         end
-        dcdm_hist = _solve_dcdm_history(Γmpc, float(Ω_dcdm_ini), ρ_static, de_shape, h)
-        Ω_other += dcdm_hist.Ω_dcdm0 + dcdm_hist.Ω_dr0
+        decaying = dcdm_hist
+        ρ_decay(a) = decaying === nothing ? 0.0 : (x = log(a); exp(decaying.lnρd(x)) + exp(decaying.lnρr(x)))
+        Ω_DE = 1.0 - Ω_fixed - (dcdm_hist === nothing ? 0.0 : dcdm_hist.Ω_dcdm0 + dcdm_hist.Ω_dr0)
+        de = V_scf === nothing ? dark_energy(Ω_DE) : _solve_scf_history(V_scf, dV_scf, φ0_scf, a -> ρ_static(a) + ρ_decay(a) + ρ_axion(a), Ω_DE)
+        if Ω_axion > 0
+            field = de
+            axion = _solve_axion_history(m_axion, Ω_axion, a -> ρ_static(a) + ρ_decay(a) + ρ_over_ρc0(field, a), h)
+        end
+        coupled || break
+        if pass > 1
+            # what each of them is at a few moments, derivatives included
+            change = maximum((1e-6, 1e-4, 1e-2, 0.1, 0.5, 1.0)) do a
+                H² = ρ_static(a)
+                now, then = (sum(s === nothing ? 0.0 : ρ_over_ρc0(s, a) for s in (x[2], x[3])) +
+                             (x[1] === nothing ? 0.0 : exp(x[1].lnρd(log(a))) + exp(x[1].lnρr(log(a)))) for x in ((dcdm_hist, axion, de), before))
+                _magnitude((now - then) / H²)
+            end
+            change < 1e-9 && break
+        end
+        pass == 60 && error("decaying matter, axion and field did not settle on a common expansion")
     end
-
-    Ω_DE = 1.0 - Ω_other - Ω_axion
-
-    axion = nothing
-    if Ω_axion > 0
-        static = (Photons(Ωγ), Baryons(Ω_b), ColdDarkMatter(Ω_c), ν_species..., (Ω_k != 0 ? (Curvature(Ω_k),) : ())...,
-            w_func !== nothing ? GeneralDarkEnergy(Ω_DE, w_func) : W0WaDarkEnergy(float.(promote(Ω_DE, w0, wa))...))
-        axion = _solve_axion_history(m_axion, Ω_axion, a -> sum(ρ_over_ρc0(s, a) for s in static), h)
-    end
-
-    de = if V_scf !== nothing
-        # quintessence replaces the closure species: solve the Klein–Gordon
-        # background with the amplitude shot so ρ_scf(a=1) = Ω_DE exactly.
-        dV_scf === nothing && throw(ArgumentError(
-            "V_scf needs dV_scf (the potential derivative dṼ/dφ)"))
-        (w0 == -1.0 && wa == 0.0 && w_func === nothing) || throw(ArgumentError(
-            "V_scf is exclusive with w0/wa/w_func — the field determines w(a)"))
-        dcdm_hist === nothing || throw(ArgumentError(
-            "V_scf together with dcdm is not supported yet"))
-        static = (Photons(Ωγ), Baryons(Ω_b), ColdDarkMatter(Ω_c), ν_species...,
-            (Ω_k != 0 ? (Curvature(Ω_k),) : ())...)
-        _solve_scf_history(V_scf, dV_scf, φ0_scf,
-            a -> sum(ρ_over_ρc0(s, a) for s in static), Ω_DE)
-    elseif w_func !== nothing
-        GeneralDarkEnergy(Ω_DE, w_func)
-    elseif w0 == -1.0 && wa == 0.0
-        CosmologicalConstant(Ω_DE)
-    else
-        W0WaDarkEnergy(Ω_DE, w0, wa)
-    end
+    Ω_DE = Ω0(de)
 
     all_species = Species[photons, baryons, cdm]
     append!(all_species, ν_species)

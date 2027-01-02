@@ -146,18 +146,17 @@ Compared with other codes run at high accuracy for the same cosmology:
 | Planck 2018 `plik_lite`, χ² for 613 numbers | 587.3, against 587.0 and 587.7 | CLASS, CAMB |
 
 Codes can share a mistake, so there are also checks that use no other code. For example, a distorted CMB spectrum
-carries exactly the heat that was put in (to 3 parts in 10⁸), an axion of 10⁻²⁸ eV gives the same matter spectrum when every swing of its field is followed (to 0.1 %), atoms in equilibrium with the light follow the Saha equation (1 part in 10⁶), and a cold
+carries exactly the heat that was put in (to 3 parts in 10⁸), light axions of 10⁻²⁸ and 10⁻²⁶ eV give the same matter spectrum when every swing of their field is followed (to 0.1 %), atoms in equilibrium with the light follow the Saha equation (1 part in 10⁶), and a cold
 neutron decays with its measured lifetime. The spectral distortions also agree with the published table of CosmoTherm to 0.05 % at every frequency.
 
 The [page on accuracy](docs/src/validation.md) has the details, and the tests repeat them: `] test Cosmic`.
 
 ## What is missing
 
-- Second order works in flat space. It follows isocurvature waves too, but the bispectrum is for adiabatic ones. Everything of first order works in
+- Second order works in flat space. It follows isocurvature waves and mixtures of them with the usual ones. Everything of first order works in
   curved space, vector modes and gravitational waves included.
 - The differential equations are solved on the processor. Graphics cards take over the projection of flat CMB spectra and the kernel of induced
   gravitational waves.
-- Light axions do not work together with modified gravity or decaying dark matter.
 - An asymmetry between neutrinos and antineutrinos acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.
 
 ## References

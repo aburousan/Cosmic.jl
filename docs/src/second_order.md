@@ -62,7 +62,10 @@ factor in any one of the products that were tried raises this to between ``10^{-
 
 The primordial waves need not be adiabatic. `second_order_evolution(c, rec, k₁, k₂, k; ic = (:adiabatic, :cdi))` follows the product of an adiabatic wave and a wave
 in the cold dark matter alone, and `:bi` stands for the baryons. In the early universe the matter of such a region is ``\rho_X\propto\rho_\gamma^{3/4}(1+S_X)``, and it does not
-gravitate yet. The bispectrum is available for adiabatic waves only.
+gravitate yet.
+
+`intrinsic_bispectrum(c, rec; ic = (adiabatic = 1, cdi = 0.3))` gives the bispectrum when the matter entropy is 0.3 times the curvature everywhere, as curvaton models have it, and `ic = :cdi` that of
+entropy alone. A product of two mixed waves is the sum of the products of their parts to ``10^{-9}``.
 
 The electron density has its own perturbation, computed with the hydrogen model of the
 background recombination, following
@@ -223,7 +226,7 @@ limit is used.
 
 ## Limits
 
-Flat space, adiabatic initial conditions, photons, baryons, cold dark matter, neutrinos with or without mass,
+Flat space, adiabatic and matter isocurvature initial conditions, photons, baryons, cold dark matter, neutrinos with or without mass,
 and dark energy with any ``w(a)`` on one side of -1; anything else is refused.
 
 The polarized spectra and the scattering during reionization are included. Reionization is a given

@@ -514,14 +514,13 @@ Two kinds of checks stand behind the numbers in this manual.
 - As long as atoms are in equilibrium with the light, the number of free electrons follows from the Saha equation, to 1 part in $10^6$.
 - Matter that grows without pressure follows the growth equation, to 3 parts in $10^5$.
 - Halos of all masses together are as clustered as the matter they are made of.
-- A light axion of $10^(-28)$ eV gives the same matter spectrum when every swing of its field is followed until today, to 0.1 %.
+- Light axions of $10^(-28)$ and $10^(-26)$ eV give the same matter spectrum when every swing of their field is followed until today, to 0.1 %.
 
 #figure(image("../src/assets/checks.png", width: 100%), caption: [Results beside data and beside other calculations. Planck: the default parameters without any fit. DESI: points and lines relative to the default universe. Axions: 5 % of the critical density, against the same universe with none.])
 
 == What is not included
 
-- Second order works in flat space, and the bispectrum is for adiabatic starts. Dark energy may have any $w(a)$ on one side of $-1$.
-- Light axions do not work together with modified gravity or decaying dark matter.
+- Second order works in flat space. Dark energy may have any $w(a)$ on one side of $-1$.
 - Graphics cards take over the projection of flat CMB spectra and the kernel of induced gravitational waves. The differential equations are solved on the processor.
 - An asymmetry between neutrinos and antineutrinos (`ξ_ν`, `ξ_νe`) acts on nucleosynthesis, the expansion and the CMB, but not yet on neutrino decoupling.
 - The late $y$ distortion counts the gas in halos and the gas heated by reionization, not the gas that shocks between the halos.

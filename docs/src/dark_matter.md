@@ -56,7 +56,8 @@ P = matter_power_spectrum(c, recombination(c))
 
 The field equation is solved for the background and for the perturbations until the field swings a hundred times faster than the universe expands. From there on both are
 averages over the swings: a fluid without pressure, whose waves have the exact beat frequency ``\sqrt{m^2+k^2/a^2}-m``. Averaging three times later
-changes the matter spectrum by 0.05% at most. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
+changes the matter spectrum by 0.05% at most. Together with decaying dark matter, or with dark energy from a potential, all histories are solved in turn until they agree on one
+expansion. In modified gravity the pressure of the swinging field enters the equation of the scalar; the Einstein equation that the solver does not use holds as well with axions as without. An axion below about 10⁻³² eV has not started to swing yet and acts as dark energy; for a potential ``m^2φ^2/2`` the result is that of
 `V_scf`, which takes another route, to one part in 10⁸.
 
 The suppression of the matter spectrum compared with axionCAMB [Hlozek:2014lca](@cite), for 5% of the critical density in axions. axionCAMB counts axions below 10⁻²⁵ eV
@@ -74,14 +75,17 @@ not as matter, so those rows are the spectrum of baryons and cold dark matter.
 |  | 0.65 | 0.7412 | 0.7559 |
 |  | 1.7 | 0.3568 | 0.3571 |
 
-axionCAMB changes to the fluid already at m = 3H. To see which of the two is right, the same universe was solved a third time for 10⁻²⁸ eV, with separate equations in the synchronous
+axionCAMB changes to the fluid already at m = 3H. To see which of the two is right, the same universe was solved a third time, with separate equations in the synchronous
 gauge that follow every swing of the field until today and take no average:
 
-| k (1/Mpc) | every swing | Cosmic.jl | axionCAMB |
-|---|---|---|---|
-| 0.0050 | 0.9644 | 0.9643 | 0.9747 |
-| 0.035 | 0.3330 | 0.3331 | 0.3462 |
-| 0.65 | 0.1851 | 0.1849 | 0.1909 |
+| mass (eV) | k (1/Mpc) | every swing | Cosmic.jl | axionCAMB |
+|---|---|---|---|---|
+| 10⁻²⁸ | 0.0050 | 0.9644 | 0.9643 | 0.9747 |
+|  | 0.035 | 0.3330 | 0.3331 | 0.3462 |
+|  | 0.65 | 0.1851 | 0.1849 | 0.1909 |
+| 10⁻²⁶ | 0.035 | 0.9756 | 0.9757 | 0.9822 |
+|  | 0.092 | 0.6881 | 0.6885 | 0.7099 |
+|  | 0.65 | 0.1870 | 0.1870 | 0.1874 |
 
 (Here k is exactly the number given; the rows of the first table are at the nearest k of a grid.) [Liu:2024yne](@citet) study the errors that the early change makes in the spectra of axionCAMB.
 For heavier axions, of 10⁻²³ to 10⁻²¹ eV, that are all of the dark matter, they too find that it gives slightly too much power.
@@ -114,10 +118,26 @@ P = matter_power_spectrum(u, recombination(u); kmax = 60.0)                     
 Without a lepton asymmetry the yield is far too small for a mixing this weak: ``Ωh^2 = 0.0005``. With an asymmetry the mixing passes through a resonance
 at each momentum, and the asymmetry is used up; the result has 3.3×10⁻⁵ per entropy left.
 
-The resonance is narrower than the distance between momenta on any practical grid. It is therefore integrated analytically over each cell and time step, and 512 momenta are enough:
-1024 change ``Ωh^2`` by less than 10⁻³. This matters. For m = 7.115 keV, sin²2θ = 8×10⁻¹² and the same initial asymmetry, the example that comes with the code of Venumadhav et al. [Venumadhav:2015pla](@cite) has
-``Ωh^2 = 0.119``, and this function gives 0.171. Solved with sharp nodes in momentum, 1000 of them as in that code, the equations here give nearly the published spectrum (0.00152 against 0.00151 at ``p = T``), and the
-result still moves when the nodes or steps are changed. The collision rates that come with that code are not the same either. At ``p = 3T`` they are 10 to 18% lower than those here below 70 MeV and up to 20% higher around 250 MeV, and at ``p = T/10`` about half.
+The resonance is narrower than the distance between momenta on any practical grid. It is therefore integrated analytically over each cell and time step, and 512 momenta are enough: 2048 of them with
+four times as many steps change ``Ωh^2`` by less than 10⁻⁴.
+
+This is where the result differs from a published one. For m = 7.115 keV, sin²2θ = 8×10⁻¹² and the same initial asymmetry, the example that comes with the code of Venumadhav et al.
+[Venumadhav:2015pla](@cite) has ``Ωh^2 = 0.119``, and this function gives 0.171. Two tests tell why:
+
+* **Collision rates.** Those of that code are up to 40% lower or 30% higher than the ones here, but this hardly matters. At a narrow resonance the rate cancels, and only the speed at which the resonance is
+  crossed remains. With the published rates this function still gives 0.171, and rates three times smaller or ten times larger give 0.170 and 0.172. Without an asymmetry the yield is proportional to the rate.
+* **Momenta.** A second solver, which takes each momentum as a sharp value as that code does and averages nothing, depends on their number:
+
+| momenta | steps | ``Ωh^2``, rates of this package | ``Ωh^2``, published rates |
+|---|---|---|---|
+| 500 | 4000 | 0.127 | 0.141 |
+| 1000 | 16000 | 0.142 | 0.142 |
+| 2000 | 16000 | 0.152 | 0.155 |
+| 4000 | 32000 | 0.162 | 0.158 |
+| 8000 | 64000 | 0.172 | 0.165 |
+| 16000 | 128000 | 0.171 | |
+
+The published example uses 1000, for which this simple solver gives 0.142 and not 0.119, so the number of momenta is not the whole difference. The published code itself was not run.
 
 The quarks are the uncertain part. `qcd = :free` and `:none` are the two extremes, and change ``Ωh^2`` by -1.3% and +2.8% for an asymmetry of 10⁻⁴.
 
